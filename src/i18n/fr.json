@@ -140,5 +140,15 @@
   "Shrinks file size with zero loss in image quality. Best for contracts and records.": "Réduit la taille du fichier sans aucune perte de qualité. Idéal pour contrats et archives.",
   "Mild compression that cuts file size while keeping text and scans sharp.": "Compression douce réduisant la taille tout en gardant le texte net.",
   "Strongest compression for smallest storage footprint; photos may soften slightly.": "Compression maximale pour un encombrement minimal ; les photos peuvent légèrement s'adoucir.",
-  "%1 If this share is not mounted yet, click \"Open in Files to Sign In\" and try again.": "%1 Si ce partage n'est pas encore monté, cliquez sur « Ouvrir dans Fichiers pour se connecter » et réessayez."
+  "%1 If this share is not mounted yet, click \"Open in Files to Sign In\" and try again.": "%1 Si ce partage n'est pas encore monté, cliquez sur « Ouvrir dans Fichiers pour se connecter » et réessayez.",
+  "+ Add Language": "+ Ajouter une langue",
+  "Done": "Terminé",
+  "Filter languages...": "Filtrer les langues...",
+  "Download": "Télécharger",
+  "Downloading...": "Téléchargement...",
+  "Remove": "Supprimer",
+  "System": "Système",
+  "Selected: %1": "Sélection : %1",
+  "Installed OCR language: %1.": "Langue OCR installée : %1.",
+  "Removed OCR language: %1.": "Langue OCR supprimée : %1."
 }

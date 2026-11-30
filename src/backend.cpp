@@ -1289,6 +1289,86 @@ void Backend::openSmbSignIn() {
         setError(error);
 }
 
+QStringList Backend::availableOcrLangs() const {
+    if (!m_ocrLangsLoaded) {
+        m_availableOcrLangs = Archiver::availableOcrLangs();
+        m_ocrLangsLoaded = true;
+    }
+    return m_availableOcrLangs;
+}
+
+QVariantList Backend::ocrLanguageCatalog() const {
+    const QStringList installed = availableOcrLangs();
+    const QStringList userInstalled = Archiver::userInstalledOcrLangs();
+    const QList<OcrLanguageInfo> catalog = Archiver::ocrLanguageCatalog();
+    QVariantList list;
+    list.reserve(catalog.size());
+    for (const OcrLanguageInfo &info : catalog) {
+        QVariantMap map;
+        map.insert(QStringLiteral("code"), info.code);
+        map.insert(QStringLiteral("nativeName"), info.nativeName);
+        map.insert(QStringLiteral("englishName"), info.englishName);
+        map.insert(QStringLiteral("installed"), installed.contains(info.code));
+        map.insert(QStringLiteral("userInstalled"), userInstalled.contains(info.code));
+        list.append(map);
+    }
+    return list;
+}
+
+void Backend::refreshOcrLanguages() {
+    m_availableOcrLangs = Archiver::availableOcrLangs();
+    m_ocrLangsLoaded = true;
+    emit ocrLangsChanged();
+}
+
+void Backend::downloadOcrLanguage(const QString &code) {
+    const QString trimmed = code.trimmed();
+    if (!Archiver::isValidOcrLangCode(trimmed)) {
+        setError(tr("Invalid OCR language code: %1").arg(code));
+        return;
+    }
+    if (!m_downloadingOcrLang.isEmpty())
+        return;
+
+    clearMessages();
+    m_downloadingOcrLang = trimmed;
+    emit ocrLangDownloadChanged();
+
+    spawnBackgroundThread([this, trimmed]() {
+        QString error;
+        const bool ok = Archiver::downloadOcrLanguage(trimmed, &error);
+        QMetaObject::invokeMethod(this, [this, trimmed, ok, error]() {
+            m_downloadingOcrLang.clear();
+            emit ocrLangDownloadChanged();
+            if (m_shuttingDown.load())
+                return;
+            if (!ok) {
+                setError(error);
+                return;
+            }
+            refreshOcrLanguages();
+            emit ocrLangInstalled(trimmed);
+            setStatus(tr("Installed OCR language: %1.").arg(Archiver::ocrLanguageDisplayName(trimmed)));
+        }, Qt::QueuedConnection);
+    });
+}
+
+void Backend::removeOcrLanguage(const QString &code) {
+    const QString trimmed = code.trimmed();
+    if (trimmed.isEmpty())
+        return;
+    clearMessages();
+
+    QString error;
+    if (!Archiver::removeOcrLanguage(trimmed, &error)) {
+        setError(error);
+        return;
+    }
+    refreshOcrLanguages();
+    emit ocrLangRemoved(trimmed);
+    setStatus(tr("Removed OCR language: %1.").arg(Archiver::ocrLanguageDisplayName(trimmed)));
+}
+
 void Backend::startAiWorker(const QString &message, std::function<void(int generation)> work) {
     const int gen = ++m_aiGeneration;
     setAiBusyState(true, message);

@@ -100,7 +100,9 @@ class Backend : public QObject {
     Q_PROPERTY(QString aiModel READ aiModel NOTIFY settingsChanged)
     Q_PROPERTY(QString aiApiKey READ aiApiKey NOTIFY settingsChanged)
     Q_PROPERTY(bool aiAutoFillOnScan READ aiAutoFillOnScan NOTIFY settingsChanged)
-    Q_PROPERTY(QStringList availableOcrLangs READ availableOcrLangs CONSTANT)
+    Q_PROPERTY(QStringList availableOcrLangs READ availableOcrLangs NOTIFY ocrLangsChanged)
+    Q_PROPERTY(QVariantList ocrLanguageCatalog READ ocrLanguageCatalog NOTIFY ocrLangsChanged)
+    Q_PROPERTY(QString downloadingOcrLang READ downloadingOcrLang NOTIFY ocrLangDownloadChanged)
     Q_PROPERTY(QStringList recentSenders READ recentSenders NOTIFY settingsChanged)
 
     Q_PROPERTY(QString selectedSubfolder READ selectedSubfolder WRITE setSelectedSubfolder NOTIFY subfolderChanged)
@@ -202,7 +204,9 @@ public:
     QString aiModel() const { return m_settings.aiModel; }
     QString aiApiKey() const { return m_settings.aiApiKey; }
     bool aiAutoFillOnScan() const { return m_settings.aiAutoFillOnScan; }
-    QStringList availableOcrLangs() const { return Archiver::availableOcrLangs(); }
+    QStringList availableOcrLangs() const;
+    QVariantList ocrLanguageCatalog() const;
+    QString downloadingOcrLang() const { return m_downloadingOcrLang; }
     QStringList recentSenders() const { return m_settings.recentSenders; }
 
     QString selectedSubfolder() const;
@@ -269,6 +273,9 @@ public:
     Q_INVOKABLE void createSubfolder(const QString &name);
     Q_INVOKABLE void testConnection(const QString &overrideDest = {});
     Q_INVOKABLE void openSmbSignIn();
+    Q_INVOKABLE void refreshOcrLanguages();
+    Q_INVOKABLE void downloadOcrLanguage(const QString &code);
+    Q_INVOKABLE void removeOcrLanguage(const QString &code);
     Q_INVOKABLE void archiveDocument();
     Q_INVOKABLE void archiveAllDocuments();
     Q_INVOKABLE void copyDocumentPdfToClipboard();
@@ -312,6 +319,10 @@ signals:
     void aiBusyChanged();
     void preOcrChanged();
     void statusChanged();
+    void ocrLangsChanged();
+    void ocrLangDownloadChanged();
+    void ocrLangInstalled(const QString &code);
+    void ocrLangRemoved(const QString &code);
     void pickedFolderInSettings(const QString &path);
     void archiveSucceeded(const QString &location);
 
@@ -462,6 +473,9 @@ private:
     QString m_errorMessage;
     bool m_smbAuthNeeded = false;
     QString m_statusMessage;
+    mutable QStringList m_availableOcrLangs;
+    mutable bool m_ocrLangsLoaded = false;
+    QString m_downloadingOcrLang;
     QString m_lastArchivedLocation;
     QString m_lastExportedPdfPath;
     QString m_lastCopiedClipboardPdf;

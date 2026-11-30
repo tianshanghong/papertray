@@ -58,6 +58,25 @@ Dialog {
     property int selectedOptimizeLevel: 1
     property string selectedAiProvider: "auto"
     property string selectedOcrLangString: "eng"
+    property bool showLangBrowser: false
+    property string langFilterText: ""
+
+    function filteredCatalogLangs(filter, catalog) {
+        var f = (filter || "").trim().toLowerCase()
+        var items = catalog || []
+        if (f.length === 0)
+            return items
+        var matched = []
+        for (var i = 0; i < items.length; ++i) {
+            var it = items[i]
+            if (it.code.toLowerCase().indexOf(f) >= 0 ||
+                it.nativeName.toLowerCase().indexOf(f) >= 0 ||
+                it.englishName.toLowerCase().indexOf(f) >= 0) {
+                matched.push(it)
+            }
+        }
+        return matched
+    }
 
     function parseOcrLangCodes(str) {
         var parts = (str || "").split("+")
@@ -122,6 +141,15 @@ Dialog {
         case "nld": return "Nederlands"
         case "rus": return "Русский"
         case "pol": return "Polski"
+        case "swe": return "Svenska"
+        case "nor": return "Norsk"
+        case "fin": return "Suomi"
+        case "ukr": return "Українська"
+        case "heb": return "עברית"
+        case "tur": return "Türkçe"
+        case "vie": return "Tiếng Việt"
+        case "tha": return "ไทย"
+        case "hin": return "हिन्दी"
         default: return code
         }
     }
@@ -204,6 +232,9 @@ Dialog {
         aiEndpointField.text = backend.aiEndpoint
         aiApiKeyField.text = backend.aiApiKey
         aiAutoFillSwitch.checked = backend.aiAutoFillOnScan
+        showLangBrowser = false
+        langFilterText = ""
+        langFilterField.text = ""
         open()
     }
 
@@ -212,6 +243,23 @@ Dialog {
         function onPickedFolderInSettings(path) {
             if (dialog.opened && path.length > 0)
                 destField.text = path
+        }
+        function onOcrLangInstalled(code) {
+            if (!dialog.hasOcrLang(code))
+                dialog.toggleOcrLang(code)
+        }
+        function onOcrLangRemoved(code) {
+            var list = dialog.parseOcrLangCodes(dialog.selectedOcrLangString)
+            var idx = list.indexOf(code)
+            if (idx >= 0) {
+                list.splice(idx, 1)
+                if (list.length === 0) {
+                    var avail = backend.availableOcrLangs || []
+                    list.push(avail.length > 0 ? avail[0] : "eng")
+                }
+                dialog.selectedOcrLangString = list.join("+")
+                ocrLangFallbackField.text = dialog.selectedOcrLangString
+            }
         }
     }
 
@@ -431,21 +479,45 @@ Dialog {
             ColumnLayout {
                 Layout.fillWidth: true
                 spacing: 6
-                visible: (backend.availableOcrLangs || []).length > 0
 
-                Label {
-                    text: qsTr("Document Languages")
-                    font.pixelSize: 11
-                    font.weight: Font.Medium
-                    color: "#8c8e9b"
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 8
+
+                    Label {
+                        Layout.fillWidth: true
+                        text: qsTr("Document Languages")
+                        font.pixelSize: 11
+                        font.weight: Font.Medium
+                        color: "#8c8e9b"
+                    }
+
+                    AppButton {
+                        text: dialog.showLangBrowser ? qsTr("Done") : qsTr("+ Add Language")
+                        variant: "secondary"
+                        compact: true
+                        enabled: ocrSwitch.checked
+                        onClicked: {
+                            dialog.showLangBrowser = !dialog.showLangBrowser
+                            if (!dialog.showLangBrowser) {
+                                dialog.langFilterText = ""
+                                langFilterField.text = ""
+                            }
+                        }
+                    }
                 }
 
                 Flow {
                     Layout.fillWidth: true
                     spacing: 6
+                    visible: (backend.availableOcrLangs || []).length > 0
 
                     Repeater {
-                        model: dialog.opened ? dialog.buildChipLangList() : (backend.availableOcrLangs || [])
+                        model: {
+                            var _avail = backend.availableOcrLangs
+                            var _sel = dialog.selectedOcrLangString
+                            return dialog.opened ? dialog.buildChipLangList() : (_avail || [])
+                        }
 
                         delegate: AppButton {
                             required property string modelData
@@ -462,22 +534,122 @@ Dialog {
 
                 Label {
                     Layout.fillWidth: true
-                    text: qsTr("Selected: %1. Install additional tesseract-data-* packages to add languages.")
-                              .arg(dialog.selectedOcrLabelsSummary())
+                    visible: (backend.availableOcrLangs || []).length > 0
+                    text: qsTr("Selected: %1").arg(dialog.selectedOcrLabelsSummary())
                     font.pixelSize: 11
                     color: "#8b8c98"
                     wrapMode: Text.WordWrap
                 }
-            }
 
-            AppField {
-                id: ocrLangFallbackField
-                Layout.fillWidth: true
-                visible: (backend.availableOcrLangs || []).length === 0
-                inputEnabled: ocrSwitch.checked
-                label: qsTr("OCR Languages (e.g. eng, deu+eng)")
-                placeholderText: "eng"
-                onTextEdited: dialog.selectedOcrLangString = text.trim()
+                AppField {
+                    id: ocrLangFallbackField
+                    Layout.fillWidth: true
+                    visible: (backend.availableOcrLangs || []).length === 0
+                    inputEnabled: ocrSwitch.checked
+                    label: qsTr("OCR Languages (e.g. eng, deu+eng)")
+                    placeholderText: "eng"
+                    onTextEdited: function(newText) { dialog.selectedOcrLangString = newText.trim() }
+                }
+
+                Rectangle {
+                    Layout.fillWidth: true
+                    visible: dialog.showLangBrowser && ocrSwitch.checked
+                    implicitHeight: browserCol.implicitHeight + 16
+                    radius: Math.min(6, theme.radius)
+                    color: "#1b1d26"
+                    border.width: 1
+                    border.color: "#2b2d3b"
+
+                    ColumnLayout {
+                        id: browserCol
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.top: parent.top
+                        anchors.margins: 8
+                        spacing: 6
+
+                        AppField {
+                            id: langFilterField
+                            Layout.fillWidth: true
+                            compact: true
+                            placeholderText: qsTr("Filter languages...")
+                            onTextEdited: function(newText) { dialog.langFilterText = newText }
+                        }
+
+                        ListView {
+                            id: langCatalogView
+                            Layout.fillWidth: true
+                            implicitHeight: Math.min(210, Math.max(36, contentHeight))
+                            clip: true
+                            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                            model: dialog.filteredCatalogLangs(dialog.langFilterText, backend.ocrLanguageCatalog)
+
+                            delegate: Item {
+                                required property var modelData
+                                width: langCatalogView.width
+                                height: 36
+
+                                RowLayout {
+                                    anchors.fill: parent
+                                    anchors.leftMargin: 4
+                                    anchors.rightMargin: 4
+                                    spacing: 8
+
+                                    Label {
+                                        text: modelData.nativeName
+                                        font.pixelSize: 12
+                                        font.weight: Font.Medium
+                                        color: "#e6e7ef"
+                                    }
+
+                                    Label {
+                                        text: modelData.nativeName === modelData.englishName
+                                                  ? modelData.code
+                                                  : (modelData.englishName + " · " + modelData.code)
+                                        font.pixelSize: 11
+                                        color: "#8b8c98"
+                                        elide: Text.ElideRight
+                                        Layout.fillWidth: true
+                                    }
+
+                                    AppButton {
+                                        text: qsTr("Downloading...")
+                                        compact: true
+                                        variant: "secondary"
+                                        enabled: false
+                                        visible: backend.downloadingOcrLang === modelData.code
+                                    }
+
+                                    AppButton {
+                                        text: qsTr("Remove")
+                                        compact: true
+                                        variant: "ghost"
+                                        visible: backend.downloadingOcrLang !== modelData.code && modelData.userInstalled
+                                        onClicked: backend.removeOcrLanguage(modelData.code)
+                                    }
+
+                                    Label {
+                                        text: qsTr("System")
+                                        font.pixelSize: 11
+                                        color: "#727482"
+                                        rightPadding: 6
+                                        visible: backend.downloadingOcrLang !== modelData.code &&
+                                                 !modelData.userInstalled && modelData.installed
+                                    }
+
+                                    AppButton {
+                                        text: qsTr("Download")
+                                        compact: true
+                                        variant: "secondary"
+                                        visible: backend.downloadingOcrLang !== modelData.code && !modelData.installed
+                                        enabled: backend.downloadingOcrLang.length === 0
+                                        onClicked: backend.downloadOcrLanguage(modelData.code)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
 
             Flow {

@@ -1612,6 +1612,73 @@ private slots:
         QCOMPARE(Archiver::isSmbDestination(localPath), false);
     }
 
+    void userTessdataSyncDownloadAndRemove()
+    {
+        // Validation rejects unsafe or malformed OCR language codes.
+        QVERIFY(Archiver::isValidOcrLangCode(QStringLiteral("eng")));
+        QVERIFY(Archiver::isValidOcrLangCode(QStringLiteral("chi_sim")));
+        QVERIFY(Archiver::isValidOcrLangCode(QStringLiteral("chi_tra")));
+        QVERIFY(!Archiver::isValidOcrLangCode(QStringLiteral("../etc/passwd")));
+        QVERIFY(!Archiver::isValidOcrLangCode(QStringLiteral("EN")));
+        QVERIFY(!Archiver::isValidOcrLangCode(QStringLiteral("a")));
+        QVERIFY(!Archiver::isValidOcrLangCode(QStringLiteral("eng+deu")));
+
+        QTemporaryDir root;
+        const QString sysDir = root.filePath(QStringLiteral("sys_tessdata"));
+        const QString userDir = root.filePath(QStringLiteral("user_tessdata"));
+        QVERIFY(QDir().mkpath(sysDir + QStringLiteral("/configs")));
+        QVERIFY(QDir().mkpath(userDir));
+
+        write(sysDir + QStringLiteral("/eng.traineddata"), QByteArray(70000, 'E'));
+        write(sysDir + QStringLiteral("/osd.traineddata"), QByteArray(70000, 'O'));
+        write(sysDir + QStringLiteral("/pdf.ttf"), "TTF");
+        write(sysDir + QStringLiteral("/configs/pdf"), "cfg");
+
+        // Pre-create a broken symlink and a real user file to verify both are handled safely.
+        QFile::link(sysDir + QStringLiteral("/nonexistent.traineddata"),
+                    userDir + QStringLiteral("/stale.traineddata"));
+        write(userDir + QStringLiteral("/chi_sim.traineddata"), QByteArray(70000, 'U'));
+
+        QVERIFY(Archiver::syncUserTessdataDir(userDir, sysDir));
+        QVERIFY(!QFileInfo(userDir + QStringLiteral("/stale.traineddata")).isSymLink());
+        QVERIFY(QFileInfo(userDir + QStringLiteral("/eng.traineddata")).isSymLink());
+        QVERIFY(QFileInfo(userDir + QStringLiteral("/osd.traineddata")).isSymLink());
+        QVERIFY(QFileInfo(userDir + QStringLiteral("/pdf.ttf")).isSymLink());
+        QVERIFY(QFileInfo(userDir + QStringLiteral("/configs")).isSymLink());
+        QVERIFY(!QFileInfo(userDir + QStringLiteral("/chi_sim.traineddata")).isSymLink());
+
+        // User-installed list returns only real user traineddata files (not symlinks or osd).
+        QCOMPARE(Archiver::userInstalledOcrLangs(userDir), QStringList{QStringLiteral("chi_sim")});
+
+        // Undersized payload must be rejected without writing to userDir.
+        const QString tooSmallSrc = root.filePath(QStringLiteral("tiny.traineddata"));
+        write(tooSmallSrc, "TINY");
+        QString err;
+        QVERIFY(!Archiver::downloadOcrLanguage(QStringLiteral("jpn"), &err, userDir,
+                                               QUrl::fromLocalFile(tooSmallSrc).toString()));
+        QVERIFY(!err.isEmpty());
+        QVERIFY(!QFileInfo::exists(userDir + QStringLiteral("/jpn.traineddata")));
+
+        // Valid >= 64 KiB payload downloads atomically and appears in userInstalledOcrLangs.
+        const QString validSrc = root.filePath(QStringLiteral("valid_jpn.traineddata"));
+        write(validSrc, QByteArray(80 * 1024, 'J'));
+        err.clear();
+        QVERIFY2(Archiver::downloadOcrLanguage(QStringLiteral("jpn"), &err, userDir,
+                                              QUrl::fromLocalFile(validSrc).toString()),
+                 qPrintable(err));
+        QCOMPARE(Archiver::userInstalledOcrLangs(userDir),
+                 (QStringList{QStringLiteral("chi_sim"), QStringLiteral("jpn")}));
+
+        // System symlinked language cannot be removed; user language removes cleanly.
+        QVERIFY(!Archiver::removeOcrLanguage(QStringLiteral("eng"), &err, userDir, sysDir));
+        QVERIFY(!err.isEmpty());
+
+        err.clear();
+        QVERIFY2(Archiver::removeOcrLanguage(QStringLiteral("jpn"), &err, userDir, sysDir), qPrintable(err));
+        QCOMPARE(Archiver::userInstalledOcrLangs(userDir), QStringList{QStringLiteral("chi_sim")});
+        QVERIFY(!QFileInfo::exists(userDir + QStringLiteral("/jpn.traineddata")));
+    }
+
 private:
     static void write(const QString &path, const QByteArray &contents)
     {

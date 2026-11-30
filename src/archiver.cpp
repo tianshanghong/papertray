@@ -3,10 +3,14 @@
 
 #include <QDateTime>
 #include <QDir>
+#include <QEventLoop>
 #include <QFile>
 #include <QFileInfo>
 #include <QImage>
 #include <QLocale>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
+#include <QNetworkRequest>
 #include <QPageLayout>
 #include <QPageSize>
 #include <QPainter>
@@ -15,6 +19,7 @@
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <QStandardPaths>
+#include <QTimer>
 #include <QTransform>
 #include <QUrl>
 
@@ -276,6 +281,11 @@ QProcessEnvironment Archiver::enrichedEnvironment() {
             parts.append(p);
     }
     env.insert(QStringLiteral("PATH"), parts.join(QLatin1Char(':')));
+    if (!userInstalledOcrLangs().isEmpty()) {
+        const QString userDir = userTessdataDir();
+        syncUserTessdataDir(userDir);
+        env.insert(QStringLiteral("TESSDATA_PREFIX"), userDir);
+    }
     return env;
 }
 
@@ -422,6 +432,273 @@ QString Archiver::joinDestination(const QString &base, const QString &subfolder,
     if (!filename.trimmed().isEmpty())
         path = QDir(path).filePath(filename.trimmed());
     return QDir::cleanPath(path);
+}
+
+QList<OcrLanguageInfo> Archiver::ocrLanguageCatalog() {
+    static const QList<OcrLanguageInfo> catalog = {
+        {QStringLiteral("eng"), QStringLiteral("English"), QStringLiteral("English")},
+        {QStringLiteral("chi_sim"), QStringLiteral("简体中文"), QStringLiteral("Chinese (Simplified)")},
+        {QStringLiteral("chi_tra"), QStringLiteral("繁體中文"), QStringLiteral("Chinese (Traditional)")},
+        {QStringLiteral("jpn"), QStringLiteral("日本語"), QStringLiteral("Japanese")},
+        {QStringLiteral("kor"), QStringLiteral("한국어"), QStringLiteral("Korean")},
+        {QStringLiteral("deu"), QStringLiteral("Deutsch"), QStringLiteral("German")},
+        {QStringLiteral("fra"), QStringLiteral("Français"), QStringLiteral("French")},
+        {QStringLiteral("spa"), QStringLiteral("Español"), QStringLiteral("Spanish")},
+        {QStringLiteral("por"), QStringLiteral("Português"), QStringLiteral("Portuguese")},
+        {QStringLiteral("ita"), QStringLiteral("Italiano"), QStringLiteral("Italian")},
+        {QStringLiteral("nld"), QStringLiteral("Nederlands"), QStringLiteral("Dutch")},
+        {QStringLiteral("dan"), QStringLiteral("Dansk"), QStringLiteral("Danish")},
+        {QStringLiteral("swe"), QStringLiteral("Svenska"), QStringLiteral("Swedish")},
+        {QStringLiteral("nor"), QStringLiteral("Norsk"), QStringLiteral("Norwegian")},
+        {QStringLiteral("fin"), QStringLiteral("Suomi"), QStringLiteral("Finnish")},
+        {QStringLiteral("pol"), QStringLiteral("Polski"), QStringLiteral("Polish")},
+        {QStringLiteral("rus"), QStringLiteral("Русский"), QStringLiteral("Russian")},
+        {QStringLiteral("ukr"), QStringLiteral("Українська"), QStringLiteral("Ukrainian")},
+        {QStringLiteral("ara"), QStringLiteral("العربية"), QStringLiteral("Arabic")},
+        {QStringLiteral("heb"), QStringLiteral("עברית"), QStringLiteral("Hebrew")},
+        {QStringLiteral("tur"), QStringLiteral("Türkçe"), QStringLiteral("Turkish")},
+        {QStringLiteral("vie"), QStringLiteral("Tiếng Việt"), QStringLiteral("Vietnamese")},
+        {QStringLiteral("tha"), QStringLiteral("ไทย"), QStringLiteral("Thai")},
+        {QStringLiteral("hin"), QStringLiteral("हिन्दी"), QStringLiteral("Hindi")},
+    };
+    return catalog;
+}
+
+QString Archiver::ocrLanguageDisplayName(const QString &code) {
+    const QString trimmed = code.trimmed();
+    for (const OcrLanguageInfo &info : ocrLanguageCatalog()) {
+        if (info.code == trimmed)
+            return info.nativeName;
+    }
+    return trimmed;
+}
+
+QString Archiver::userTessdataDir() {
+    QString base = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation);
+    if (base.trimmed().isEmpty())
+        base = QDir::homePath() + QStringLiteral("/.local/share");
+    return QDir::cleanPath(QDir(base).filePath(QStringLiteral("papertray/tessdata")));
+}
+
+QString Archiver::findSystemTessdataDir() {
+    const QString userDir = QFileInfo(userTessdataDir()).canonicalFilePath();
+    QStringList candidates;
+    const QString envPrefix = qEnvironmentVariable("TESSDATA_PREFIX").trimmed();
+    if (!envPrefix.isEmpty())
+        candidates.append(envPrefix);
+    candidates << QStringLiteral("/usr/share/tessdata")
+               << QStringLiteral("/usr/share/tesseract-ocr/5/tessdata")
+               << QStringLiteral("/usr/share/tesseract-ocr/4.00/tessdata")
+               << QStringLiteral("/usr/share/tesseract/tessdata")
+               << QStringLiteral("/usr/local/share/tessdata");
+
+    for (const QString &cand : candidates) {
+        const QFileInfo dirInfo(cand);
+        if (!dirInfo.exists() || !dirInfo.isDir())
+            continue;
+        if (!userDir.isEmpty() && dirInfo.canonicalFilePath() == userDir)
+            continue;
+        if (QFileInfo::exists(QDir(cand).filePath(QStringLiteral("eng.traineddata"))) ||
+            !QDir(cand).entryList({QStringLiteral("*.traineddata")}, QDir::Files).isEmpty()) {
+            return QDir::cleanPath(cand);
+        }
+    }
+    return {};
+}
+
+QStringList Archiver::userInstalledOcrLangs(const QString &userDir) {
+    const QString effectiveDir = userDir.trimmed().isEmpty() ? userTessdataDir() : QDir::cleanPath(userDir);
+    const QDir dir(effectiveDir);
+    if (!dir.exists())
+        return {};
+
+    QStringList langs;
+    const QFileInfoList entries = dir.entryInfoList(
+        {QStringLiteral("*.traineddata")},
+        QDir::Files | QDir::NoDotAndDotDot,
+        QDir::Name | QDir::IgnoreCase);
+    for (const QFileInfo &fi : entries) {
+        if (fi.isSymLink())
+            continue;
+        const QString base = fi.completeBaseName();
+        if (!base.isEmpty() && base != QStringLiteral("osd"))
+            langs.append(base);
+    }
+    return langs;
+}
+
+bool Archiver::syncUserTessdataDir(const QString &userDir, const QString &systemDir) {
+    const QString uDir = userDir.trimmed().isEmpty() ? userTessdataDir() : QDir::cleanPath(userDir);
+    if (!QDir().mkpath(uDir))
+        return false;
+
+    const QDir u(uDir);
+    // Remove dangling symlinks first (for example if system packages changed).
+    const QFileInfoList existing = u.entryInfoList(
+        QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot | QDir::System);
+    for (const QFileInfo &fi : existing) {
+        if (fi.isSymLink() && !fi.exists())
+            QFile::remove(fi.filePath());
+    }
+
+    const QString sysDir = systemDir.trimmed().isEmpty() ? findSystemTessdataDir() : QDir::cleanPath(systemDir);
+    if (sysDir.isEmpty() || !QFileInfo::exists(sysDir))
+        return true;
+
+    const QString canonUser = QFileInfo(uDir).canonicalFilePath();
+    const QString canonSys = QFileInfo(sysDir).canonicalFilePath();
+    if (!canonUser.isEmpty() && canonUser == canonSys)
+        return true;
+
+    const QFileInfoList sysEntries = QDir(sysDir).entryInfoList(
+        QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot);
+    for (const QFileInfo &entry : sysEntries) {
+        const QString dstPath = u.filePath(entry.fileName());
+        const QFileInfo dstInfo(dstPath);
+        if (dstInfo.exists() || dstInfo.isSymLink())
+            continue;
+        QFile::link(entry.absoluteFilePath(), dstPath);
+    }
+    return true;
+}
+
+bool Archiver::isValidOcrLangCode(const QString &code) {
+    static const QRegularExpression codeRe(QStringLiteral(R"re(^[a-z]{3}(_[a-z]+)?$)re"));
+    return codeRe.match(code.trimmed()).hasMatch();
+}
+
+bool Archiver::downloadOcrLanguage(const QString &langCode, QString *errorOut,
+                                   const QString &targetDir, const QString &customUrl) {
+    const QString code = langCode.trimmed();
+    if (!isValidOcrLangCode(code)) {
+        if (errorOut)
+            *errorOut = QObject::tr("Invalid OCR language code: %1").arg(langCode);
+        return false;
+    }
+
+    const QString dirPath = targetDir.trimmed().isEmpty() ? userTessdataDir() : QDir::cleanPath(targetDir);
+    if (!QDir().mkpath(dirPath)) {
+        if (errorOut)
+            *errorOut = QObject::tr("Unable to create tessdata directory: %1").arg(dirPath);
+        return false;
+    }
+
+    const QUrl url(customUrl.trimmed().isEmpty()
+                       ? QStringLiteral("https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/main/%1.traineddata").arg(code)
+                       : customUrl.trimmed());
+    if (!url.isValid()) {
+        if (errorOut)
+            *errorOut = QObject::tr("Invalid download URL for language %1.").arg(code);
+        return false;
+    }
+
+    QNetworkAccessManager nam;
+    QNetworkRequest req(url);
+    req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+    req.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("Papertray"));
+
+    QNetworkReply *reply = nam.get(req);
+    QEventLoop loop;
+    QTimer timer;
+    timer.setSingleShot(true);
+    timer.setInterval(90000);
+    bool timedOut = false;
+
+    QObject::connect(&timer, &QTimer::timeout, &loop, [&]() {
+        timedOut = true;
+        reply->abort();
+        loop.quit();
+    });
+    QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
+
+    timer.start();
+    loop.exec();
+    timer.stop();
+
+    const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+    const auto netErr = reply->error();
+    const QString errStr = reply->errorString();
+    const QByteArray payload = reply->readAll();
+    reply->deleteLater();
+
+    if (timedOut) {
+        if (errorOut)
+            *errorOut = QObject::tr("Timed out downloading %1 language pack.").arg(ocrLanguageDisplayName(code));
+        return false;
+    }
+
+    const bool isHttp = url.scheme().startsWith(QStringLiteral("http"), Qt::CaseInsensitive);
+    if (netErr != QNetworkReply::NoError || (isHttp && (status < 200 || status >= 300))) {
+        if (errorOut) {
+            *errorOut = QObject::tr("Failed to download %1 (%2).")
+                            .arg(ocrLanguageDisplayName(code), errStr.isEmpty() ? QString::number(status) : errStr);
+        }
+        return false;
+    }
+
+    constexpr qint64 kMinTrainedDataBytes = 64 * 1024;
+    if (payload.size() < kMinTrainedDataBytes) {
+        if (errorOut)
+            *errorOut = QObject::tr("Downloaded %1 language pack is incomplete or invalid.")
+                            .arg(ocrLanguageDisplayName(code));
+        return false;
+    }
+
+    const QString finalPath = QDir(dirPath).filePath(code + QStringLiteral(".traineddata"));
+    const QString tmpPath = finalPath + QStringLiteral(".%1.tmp").arg(QDateTime::currentMSecsSinceEpoch());
+    QFile out(tmpPath);
+    if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate) || out.write(payload) != payload.size() || !out.flush()) {
+        out.close();
+        QFile::remove(tmpPath);
+        if (errorOut)
+            *errorOut = QObject::tr("Failed to write language pack to %1").arg(dirPath);
+        return false;
+    }
+    out.close();
+
+    QFile::remove(finalPath);
+    if (!QFile::rename(tmpPath, finalPath)) {
+        QFile::remove(tmpPath);
+        if (errorOut)
+            *errorOut = QObject::tr("Unable to install downloaded language pack: %1").arg(finalPath);
+        return false;
+    }
+
+    syncUserTessdataDir(dirPath);
+    return true;
+}
+
+bool Archiver::removeOcrLanguage(const QString &langCode, QString *errorOut,
+                                 const QString &targetDir, const QString &systemDir) {
+    const QString code = langCode.trimmed();
+    if (!isValidOcrLangCode(code)) {
+        if (errorOut)
+            *errorOut = QObject::tr("Invalid OCR language code: %1").arg(langCode);
+        return false;
+    }
+
+    const QString dirPath = targetDir.trimmed().isEmpty() ? userTessdataDir() : QDir::cleanPath(targetDir);
+    const QString targetPath = QDir(dirPath).filePath(code + QStringLiteral(".traineddata"));
+    const QFileInfo fi(targetPath);
+
+    if (!fi.exists() && !fi.isSymLink()) {
+        if (errorOut)
+            *errorOut = QObject::tr("Language %1 is not installed in your user library.").arg(code);
+        return false;
+    }
+    if (fi.isSymLink()) {
+        if (errorOut)
+            *errorOut = QObject::tr("System-installed language %1 cannot be removed here.").arg(ocrLanguageDisplayName(code));
+        return false;
+    }
+    if (!QFile::remove(targetPath)) {
+        if (errorOut)
+            *errorOut = QObject::tr("Failed to remove language pack %1.").arg(targetPath);
+        return false;
+    }
+
+    syncUserTessdataDir(dirPath, systemDir);
+    return true;
 }
 
 QStringList Archiver::availableOcrLangs() {

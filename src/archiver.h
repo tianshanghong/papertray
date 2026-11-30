@@ -17,6 +17,12 @@ struct PageItem {
     QString enhanceMode; // "", "none", "document", "bw"
 };
 
+struct OcrLanguageInfo {
+    QString code;
+    QString nativeName;
+    QString englishName;
+};
+
 struct OcrOptions {
     QString language;
     bool autoRotate = true;
@@ -44,6 +50,18 @@ public:
     static QString displayDestination(const QString &dest);
     static QString joinDestination(const QString &base, const QString &subfolder,
                                    const QString &filename = {});
+
+    static QList<OcrLanguageInfo> ocrLanguageCatalog();
+    static QString ocrLanguageDisplayName(const QString &code);
+    static QString userTessdataDir();
+    static QString findSystemTessdataDir();
+    static QStringList userInstalledOcrLangs(const QString &userDir = {});
+    static bool syncUserTessdataDir(const QString &userDir = {}, const QString &systemDir = {});
+    static bool isValidOcrLangCode(const QString &code);
+    static bool downloadOcrLanguage(const QString &langCode, QString *errorOut,
+                                    const QString &targetDir = {}, const QString &customUrl = {});
+    static bool removeOcrLanguage(const QString &langCode, QString *errorOut,
+                                  const QString &targetDir = {}, const QString &systemDir = {});
 
     static QStringList availableOcrLangs();
     static QString detectDefaultOcrLang();

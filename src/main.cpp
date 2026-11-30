@@ -19,7 +19,7 @@ int main(int argc, char *argv[]) {
 
     QGuiApplication app(argc, argv);
     app.setApplicationName(QStringLiteral("papertray"));
-    app.setApplicationVersion(QStringLiteral("0.5.4"));
+    app.setApplicationVersion(QStringLiteral("0.5.5"));
 
     if (headless)
         return runHeadlessCli(app);

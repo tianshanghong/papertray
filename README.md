@@ -51,7 +51,7 @@ Open **Settings** (`Ctrl+,`) to configure:
 - **Default Subfolder**: Optional subfolder automatically selected on startup.
 - **Filename Template**: Defaults to `{date}_{subject}_{sender}` (supports `{date}`, `{title}` / `{subject}`, `{party}` / `{sender}`).
 - **Scan Enhancements**: Configure automatic deskewing, blank-page skipping during scan, and default tone enhancement (`Original`, `Whiten Paper`, or `Crisp B&W`).
-- **OCR & PDF Output**: Toggle OCR (PDF/A), configure Tesseract languages (e.g., `eng`, `deu+eng`, `chi_sim+eng`), orientation auto-rotate (`90°/180°`), OCR deskew, background cleanup (`Off`, `OCR pass only`, `Clean final PDF`), and compression optimization (`0`–`3`).
+- **OCR & PDF Output**: Toggle OCR (PDF/A), pick document languages with human-readable chips (or download extra languages in-app in one click via `tessdata_fast` without root), configure sideways auto-rotation, OCR tilt fix, background cleanup (`Off`, `Improve OCR only`, `Also clean saved PDF`), and PDF compression (`No compression`, `Lossless`, `Balanced`, `Compact`).
 - **AI Auto-Naming**: Choose `Auto (System / Local)` (uses installed CLIs, optional Omarchy Agents config, and local Ollama), `Antigravity CLI (agy)`, `Claude CLI`, `Codex CLI`, or any `OpenAI / Ollama API` endpoint and model.
 
 ## Headless CLI

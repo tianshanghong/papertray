@@ -228,5 +228,15 @@
   "Shrinks file size with zero loss in image quality. Best for contracts and records.": "Reducerer filstørrelsen uden kvalitetstab. Bedst til kontrakter og arkiv.",
   "Mild compression that cuts file size while keeping text and scans sharp.": "Mild komprimering som mindsker filstørrelsen og holder teksten skarp.",
   "Strongest compression for smallest storage footprint; photos may soften slightly.": "Kraftigste komprimering for mindst pladsforbrug; fotos kan blive lidt blødere.",
-  "%1 If this share is not mounted yet, click \"Open in Files to Sign In\" and try again.": "%1 Hvis denne deling ikke er monteret endnu, klik på \"Åbn i Filer for at logge ind\" og prøv igen."
+  "%1 If this share is not mounted yet, click \"Open in Files to Sign In\" and try again.": "%1 Hvis denne deling ikke er monteret endnu, klik på \"Åbn i Filer for at logge ind\" og prøv igen.",
+  "+ Add Language": "+ Tilføj sprog",
+  "Done": "Færdig",
+  "Filter languages...": "Filtrér sprog...",
+  "Download": "Hent",
+  "Downloading...": "Henter...",
+  "Remove": "Fjern",
+  "System": "System",
+  "Selected: %1": "Valgt: %1",
+  "Installed OCR language: %1.": "OCR-sprog installeret: %1.",
+  "Removed OCR language: %1.": "OCR-sprog fjernet: %1."
 }

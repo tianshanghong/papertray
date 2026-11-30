@@ -224,5 +224,15 @@
   "Shrinks file size with zero loss in image quality. Best for contracts and records.": "零畫質損失地縮小檔案體積，適合合約與重要檔案。",
   "Mild compression that cuts file size while keeping text and scans sharp.": "適度壓縮可顯著縮小檔案，同時維持文字銳利清晰。",
   "Strongest compression for smallest storage footprint; photos may soften slightly.": "最強壓縮以節省空間，相片或彩色背景可能略微柔和。",
-  "%1 If this share is not mounted yet, click \"Open in Files to Sign In\" and try again.": "%1 若此共享尚未掛載，請點擊「在檔案管理員中登入」後再試一次。"
+  "%1 If this share is not mounted yet, click \"Open in Files to Sign In\" and try again.": "%1 若此共享尚未掛載，請點擊「在檔案管理員中登入」後再試一次。",
+  "+ Add Language": "+ 新增語言",
+  "Done": "完成",
+  "Filter languages...": "搜尋語言（如 日語 / jpn / German）...",
+  "Download": "下載",
+  "Downloading...": "下載中...",
+  "Remove": "移除",
+  "System": "系統內建",
+  "Selected: %1": "已選：%1",
+  "Installed OCR language: %1.": "已安裝 OCR 語言：%1。",
+  "Removed OCR language: %1.": "已移除 OCR 語言：%1。"
 }

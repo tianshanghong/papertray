@@ -254,5 +254,15 @@
   "Shrinks file size with zero loss in image quality. Best for contracts and records.": "画质零损失的无损瘦身，适合合同、证件与重要档案。",
   "Mild compression that cuts file size while keeping text and scans sharp.": "轻度压缩显著减小体积，文字与扫描件依然清晰。",
   "Strongest compression for smallest storage footprint; photos may soften slightly.": "压缩率最高以节省存储空间，照片或背景细节可能会轻微变柔和。",
-  "%1 If this share is not mounted yet, click \"Open in Files to Sign In\" and try again.": "%1 如果该共享尚未挂载，请点击“在文件管理器中登录”完成挂载后重试。"
+  "%1 If this share is not mounted yet, click \"Open in Files to Sign In\" and try again.": "%1 如果该共享尚未挂载，请点击“在文件管理器中登录”完成挂载后重试。",
+  "+ Add Language": "+ 添加语言",
+  "Done": "完成",
+  "Filter languages...": "搜索语言（如 日语 / jpn / German）...",
+  "Download": "下载",
+  "Downloading...": "下载中...",
+  "Remove": "卸载",
+  "System": "系统自带",
+  "Selected: %1": "已选：%1",
+  "Installed OCR language: %1.": "已安装 OCR 语言：%1。",
+  "Removed OCR language: %1.": "已卸载 OCR 语言：%1。"
 }

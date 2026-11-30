@@ -145,5 +145,15 @@
   "Shrinks file size with zero loss in image quality. Best for contracts and records.": "Verkleinert die Datei völlig verlustfrei. Ideal für Verträge und wichtige Belege.",
   "Mild compression that cuts file size while keeping text and scans sharp.": "Sanfte Komprimierung für kleinere Dateien bei weiterhin scharfem Text.",
   "Strongest compression for smallest storage footprint; photos may soften slightly.": "Stärkste Komprimierung für minimalen Speicherbedarf; Fotos werden leicht weicher.",
-  "%1 If this share is not mounted yet, click \"Open in Files to Sign In\" and try again.": "%1 Falls diese Freigabe noch nicht eingebunden ist, klicken Sie auf „In Dateien anmelden“ und versuchen Sie es erneut."
+  "%1 If this share is not mounted yet, click \"Open in Files to Sign In\" and try again.": "%1 Falls diese Freigabe noch nicht eingebunden ist, klicken Sie auf „In Dateien anmelden“ und versuchen Sie es erneut.",
+  "+ Add Language": "+ Sprache hinzufügen",
+  "Done": "Fertig",
+  "Filter languages...": "Sprachen filtern...",
+  "Download": "Herunterladen",
+  "Downloading...": "Lädt...",
+  "Remove": "Entfernen",
+  "System": "System",
+  "Selected: %1": "Ausgewählt: %1",
+  "Installed OCR language: %1.": "OCR-Sprache installiert: %1.",
+  "Removed OCR language: %1.": "OCR-Sprache entfernt: %1."
 }

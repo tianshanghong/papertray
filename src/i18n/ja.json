@@ -140,5 +140,15 @@
   "Shrinks file size with zero loss in image quality. Best for contracts and records.": "画質を一切落とさずに容量を削減します。契約書や重要書類に最適です。",
   "Mild compression that cuts file size while keeping text and scans sharp.": "文字の鮮明さを保ちつつファイルサイズを軽く圧縮します。",
   "Strongest compression for smallest storage footprint; photos may soften slightly.": "容量を最小限に抑える強圧縮です（写真や背景が少し柔らかくなる場合があります）。",
-  "%1 If this share is not mounted yet, click \"Open in Files to Sign In\" and try again.": "%1 共有が未マウントの場合は「ファイルマネージャーでサインイン」を開いてから再試行してください。"
+  "%1 If this share is not mounted yet, click \"Open in Files to Sign In\" and try again.": "%1 共有が未マウントの場合は「ファイルマネージャーでサインイン」を開いてから再試行してください。",
+  "+ Add Language": "+ 言語を追加",
+  "Done": "完了",
+  "Filter languages...": "言語を検索...",
+  "Download": "ダウンロード",
+  "Downloading...": "取得中...",
+  "Remove": "削除",
+  "System": "システム",
+  "Selected: %1": "選択中: %1",
+  "Installed OCR language: %1.": "OCR 言語をインストールしました: %1",
+  "Removed OCR language: %1.": "OCR 言語を削除しました: %1"
 }

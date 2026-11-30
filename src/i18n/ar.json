@@ -155,5 +155,15 @@
   "Shrinks file size with zero loss in image quality. Best for contracts and records.": "يقلل حجم الملف بدون أي فقدان في جودة الصورة. مثالي للعقود والسجلات.",
   "Mild compression that cuts file size while keeping text and scans sharp.": "ضغط معتدل يقلل الحجم مع الحفاظ على وضوح النصوص.",
   "Strongest compression for smallest storage footprint; photos may soften slightly.": "أقوى ضغط لتقليل المساحة؛ قد تصبح الصور أنعم قليلاً.",
-  "%1 If this share is not mounted yet, click \"Open in Files to Sign In\" and try again.": "%1 إذا لم يكن هذا المجلد متصلاً بعد، اضغط \"فتح في الملفات لتسجيل الدخول\" ثم أعد المحاولة."
+  "%1 If this share is not mounted yet, click \"Open in Files to Sign In\" and try again.": "%1 إذا لم يكن هذا المجلد متصلاً بعد، اضغط \"فتح في الملفات لتسجيل الدخول\" ثم أعد المحاولة.",
+  "+ Add Language": "+ إضافة لغة",
+  "Done": "تم",
+  "Filter languages...": "تصفية اللغات...",
+  "Download": "تنزيل",
+  "Downloading...": "جارٍ التنزيل...",
+  "Remove": "إزالة",
+  "System": "النظام",
+  "Selected: %1": "المحدد: %1",
+  "Installed OCR language: %1.": "تم تثبيت لغة OCR: %1.",
+  "Removed OCR language: %1.": "تمت إزالة لغة OCR: %1."
 }
