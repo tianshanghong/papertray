@@ -2,6 +2,7 @@
 
 #include "ainamer.h"
 #include "archiver.h"
+#include "enhancer.h"
 #include "filepicker.h"
 #include "scanner.h"
 
@@ -57,6 +58,9 @@ class Backend : public QObject {
     Q_PROPERTY(int selectedPageIndex READ selectedPageIndex WRITE selectPage NOTIFY selectedPageChanged)
     Q_PROPERTY(QString selectedPreviewUrl READ selectedPreviewUrl NOTIFY selectedPageChanged)
     Q_PROPERTY(int selectedPageRotation READ selectedPageRotation NOTIFY selectedPageChanged)
+    Q_PROPERTY(double selectedPageFineAngle READ selectedPageFineAngle NOTIFY selectedPageChanged)
+    Q_PROPERTY(QString selectedPageEnhanceMode READ selectedPageEnhanceMode NOTIFY selectedPageChanged)
+    Q_PROPERTY(bool selectedPageHasEnhancement READ selectedPageHasEnhancement NOTIFY selectedPageChanged)
     Q_PROPERTY(bool canCombineSides READ canCombineSides NOTIFY pagesChanged)
     Q_PROPERTY(bool canUndo READ canUndo NOTIFY historyChanged)
     Q_PROPERTY(bool canRedo READ canRedo NOTIFY historyChanged)
@@ -78,9 +82,16 @@ class Backend : public QObject {
     Q_PROPERTY(bool isSmbArchive READ isSmbArchive NOTIFY settingsChanged)
     Q_PROPERTY(QString defaultSubfolder READ defaultSubfolder NOTIFY settingsChanged)
     Q_PROPERTY(QString namingTemplate READ namingTemplate NOTIFY settingsChanged)
+    Q_PROPERTY(bool autoDeskew READ autoDeskew NOTIFY settingsChanged)
+    Q_PROPERTY(QString defaultEnhanceMode READ defaultEnhanceMode NOTIFY settingsChanged)
+    Q_PROPERTY(bool skipBlankPages READ skipBlankPages NOTIFY settingsChanged)
     Q_PROPERTY(bool ocrEnabled READ ocrEnabled WRITE setOcrEnabled NOTIFY settingsChanged)
     Q_PROPERTY(QString ocrLanguage READ ocrLanguage NOTIFY settingsChanged)
     Q_PROPERTY(bool ocrClean READ ocrClean NOTIFY settingsChanged)
+    Q_PROPERTY(bool ocrAutoRotate READ ocrAutoRotate NOTIFY settingsChanged)
+    Q_PROPERTY(bool ocrDeskew READ ocrDeskew NOTIFY settingsChanged)
+    Q_PROPERTY(QString ocrCleanMode READ ocrCleanMode NOTIFY settingsChanged)
+    Q_PROPERTY(int ocrOptimize READ ocrOptimize NOTIFY settingsChanged)
     Q_PROPERTY(QString aiProvider READ aiProvider NOTIFY settingsChanged)
     Q_PROPERTY(QString aiEndpoint READ aiEndpoint NOTIFY settingsChanged)
     Q_PROPERTY(QString aiModel READ aiModel NOTIFY settingsChanged)
@@ -103,6 +114,7 @@ class Backend : public QObject {
     Q_PROPERTY(bool smbAuthNeeded READ smbAuthNeeded NOTIFY statusChanged)
     Q_PROPERTY(QString statusMessage READ statusMessage NOTIFY statusChanged)
     Q_PROPERTY(QString lastArchivedLocation READ lastArchivedLocation NOTIFY statusChanged)
+    Q_PROPERTY(QString lastExportedPdfPath READ lastExportedPdfPath NOTIFY statusChanged)
 
 public:
     explicit Backend(const QString &configDirectory = {}, FilePicker *picker = nullptr,
@@ -144,6 +156,9 @@ public:
     int selectedPageIndex() const { return m_selectedPageIndex; }
     QString selectedPreviewUrl() const;
     int selectedPageRotation() const;
+    double selectedPageFineAngle() const;
+    QString selectedPageEnhanceMode() const;
+    bool selectedPageHasEnhancement() const;
     bool canCombineSides() const { return m_pages.size() >= 2 && (m_pages.size() % 2) == 0; }
     bool canUndo() const { return !m_undoStack.isEmpty(); }
     bool canRedo() const { return !m_redoStack.isEmpty(); }
@@ -168,10 +183,17 @@ public:
     bool isSmbArchive() const { return Archiver::isSmbDestination(m_archiveDestination); }
     QString defaultSubfolder() const { return m_defaultSubfolder; }
     QString namingTemplate() const { return m_namingTemplate; }
+    bool autoDeskew() const { return m_autoDeskew; }
+    QString defaultEnhanceMode() const { return m_defaultEnhanceMode; }
+    bool skipBlankPages() const { return m_skipBlankPages; }
     bool ocrEnabled() const { return m_ocrEnabled; }
     void setOcrEnabled(bool enabled);
     QString ocrLanguage() const { return m_ocrLanguage; }
     bool ocrClean() const { return m_ocrClean; }
+    bool ocrAutoRotate() const { return m_ocrAutoRotate; }
+    bool ocrDeskew() const { return m_ocrDeskew; }
+    QString ocrCleanMode() const { return m_ocrCleanMode; }
+    int ocrOptimize() const { return m_ocrOptimize; }
     QString aiProvider() const { return m_aiProvider; }
     QString aiEndpoint() const { return m_aiEndpoint; }
     QString aiModel() const { return m_aiModel; }
@@ -195,6 +217,7 @@ public:
     bool smbAuthNeeded() const { return m_smbAuthNeeded; }
     QString statusMessage() const { return m_statusMessage; }
     QString lastArchivedLocation() const { return m_lastArchivedLocation; }
+    QString lastExportedPdfPath() const { return m_lastExportedPdfPath; }
 
     Q_INVOKABLE void initialize();
     Q_INVOKABLE void refreshScanners();
@@ -210,6 +233,14 @@ public:
 
     Q_INVOKABLE void selectPage(int index);
     Q_INVOKABLE void rotatePage(int index, int deltaDegrees);
+    Q_INVOKABLE void setPageFineAngle(int index, double degrees);
+    Q_INVOKABLE void nudgePageFineAngle(int index, double deltaDegrees);
+    Q_INVOKABLE void setPageEnhanceMode(int index, const QString &mode);
+    Q_INVOKABLE void applyEnhanceModeToAll(const QString &mode);
+    Q_INVOKABLE void resetPageEnhancements(int index);
+    Q_INVOKABLE void autoDeskewPage(int index);
+    Q_INVOKABLE void autoDeskewAllPages();
+    Q_INVOKABLE void removeBlankPages();
     Q_INVOKABLE void movePage(int fromIndex, int toIndex);
     Q_INVOKABLE void deletePage(int index);
     Q_INVOKABLE void toggleSplitAtPage(int index);
@@ -230,12 +261,16 @@ public:
                                   const QString &aiProvider = {}, const QString &aiEndpoint = {},
                                   const QString &aiModel = {}, const QString &aiApiKey = {},
                                   bool aiAutoFillOnScan = true);
+    Q_INVOKABLE void saveAllSettings(const QVariantMap &settings);
     Q_INVOKABLE void refreshSubfolders();
     Q_INVOKABLE void createSubfolder(const QString &name);
     Q_INVOKABLE void testConnection(const QString &overrideDest = {});
     Q_INVOKABLE void openSmbSignIn();
     Q_INVOKABLE void archiveDocument();
     Q_INVOKABLE void archiveAllDocuments();
+    Q_INVOKABLE void copyDocumentPdfToClipboard();
+    Q_INVOKABLE void copyLastArchivedPdf();
+    Q_INVOKABLE void saveDocumentPdfAs();
     Q_INVOKABLE void openLastArchived();
     Q_INVOKABLE void clearMessages();
 
@@ -249,6 +284,7 @@ public:
     void simulateStreamedScanForTesting(const QStringList &paths);
     void setPreOcrPdfForTesting(int pageId, const QString &pdfPath);
     void runChainedWorkersForTesting();
+    static QString preOcrCacheKey(const PageItem &page, const OcrOptions &opts);
     static QString preOcrCacheKey(const PageItem &page, const QString &ocrLang, bool ocrClean);
     QString configFilePath() const { return m_configFilePath; }
     static QString defaultArchivePath();
@@ -277,7 +313,16 @@ signals:
     void archiveSucceeded(const QString &location);
 
 private:
-    enum class PickerPurpose { ImportFiles, ArchiveFolder };
+    enum class PickerPurpose { ImportFiles, ArchiveFolder, SavePdfAs };
+
+    struct ArchiveJobItem {
+        int anchorPageId = 0;
+        QList<PageItem> pages;
+        QString directSourcePdf;
+        QString destDir;
+        QString filename;
+        QString sender;
+    };
 
     struct DocMeta {
         QString date;
@@ -308,9 +353,14 @@ private:
 
     struct PreOcrTask {
         PageItem page;
-        QString lang;
-        bool clean = true;
+        OcrOptions ocrOpts;
         QString cacheKey;
+    };
+
+    struct AnalyzeTask {
+        PageItem page;
+        bool checkSkew = false;
+        bool checkBlank = false;
     };
 
     void loadSettings();
@@ -319,6 +369,8 @@ private:
     void syncImageProvider();
     void addImportedImagePaths(const QStringList &imagePaths, int dpi, const QString &sourcePdfPath);
     void interleaveBacks(int frontCount, bool reverseBacks);
+    void removePageAtIndexInternal(int index);
+    void removeBlankPagesInternal(bool showStatusIfNone);
 
     QList<DocRange> computeDocumentRanges() const;
     int docIndexForPage(int pageIndex, const QList<DocRange> &ranges) const;
@@ -330,7 +382,12 @@ private:
     void applyDocumentSplits(const QList<AiDocSplit> &splits);
     void removePagesForAnchorIds(const QSet<int> &anchorIds);
 
+    OcrOptions buildOcrOptionsForPage(const PageItem &page, int jobs = 0) const;
+    OcrOptions buildOcrOptionsForPages(const QList<PageItem> &pages, int jobs = 0) const;
+
     void handleStreamedPage(const QString &path, int dpi, bool enqueueBackground);
+    void enqueueAnalysisOrBackgroundForPage(const PageItem &page, bool checkBlank);
+    void pumpAnalyzeQueue();
     void enqueueBackgroundWorkForPage(const PageItem &page);
     void enqueueBackgroundWorkForAllPages();
     void pumpPreviewOcrQueue();
@@ -342,6 +399,12 @@ private:
     void startAiWorker(const QString &message, std::function<void(int generation)> work);
 
     void startWorker(const QString &message, std::function<void()> work);
+    ArchiveJobItem buildActiveArchiveJob(bool includeDestination) const;
+    QString clipboardStagingDir() const;
+    QString stagePdfForClipboard(const QString &sourcePdfPath, const QString &desiredFilename,
+                                 QString *errorOut) const;
+    bool copyLocalFileToClipboard(const QString &absFilePath, QString *errorOut);
+    void saveDocumentPdfToPath(const QString &targetPath);
     void setBusyState(bool busy, const QString &message = {});
     void setAiBusyState(bool busy, const QString &message = {});
     void setError(const QString &message, bool authNeeded = false);
@@ -349,6 +412,7 @@ private:
     void recordRecentSender(const QString &senderName);
 
     QString m_configDir;
+    bool m_customConfigDir = false;
     QString m_configFilePath;
     QTemporaryDir m_workDir;
     PageImageProvider *m_imageProvider = nullptr;
@@ -388,9 +452,16 @@ private:
     QString m_archiveDestination;
     QString m_defaultSubfolder;
     QString m_namingTemplate = QStringLiteral("{date}_{subject}_{sender}");
+    bool m_autoDeskew = true;
+    QString m_defaultEnhanceMode = QStringLiteral("none");
+    bool m_skipBlankPages = false;
     bool m_ocrEnabled = true;
     QString m_ocrLanguage;
     bool m_ocrClean = true;
+    bool m_ocrAutoRotate = true;
+    bool m_ocrDeskew = true;
+    QString m_ocrCleanMode = QStringLiteral("ocr");
+    int m_ocrOptimize = 1;
     QString m_aiProvider = QStringLiteral("auto");
     QString m_aiEndpoint;
     QString m_aiModel;
@@ -415,7 +486,12 @@ private:
     bool m_pipelineArmed = false;
     QStringList m_streamedScanPaths;
     bool m_streamedScanSnapshotPushed = false;
+    int m_streamedSkippedBlanks = 0;
     int m_earlyAiTriggeredAnchorId = 0;
+
+    QList<AnalyzeTask> m_analyzeQueue;
+    QSet<int> m_analyzeInFlight;
+    int m_analyzeRunning = 0;
 
     QList<PreviewOcrTask> m_previewOcrQueue;
     QSet<QString> m_previewOcrInFlight;
@@ -431,6 +507,8 @@ private:
     bool m_smbAuthNeeded = false;
     QString m_statusMessage;
     QString m_lastArchivedLocation;
+    QString m_lastExportedPdfPath;
+    QString m_lastCopiedClipboardPdf;
 
     QPointer<QThread> m_workerThread;
 };

@@ -16,6 +16,10 @@ Button {
     rightPadding: compact ? 8 : 12
     topPadding: 0
     bottomPadding: 0
+    topInset: 0
+    bottomInset: 0
+    leftInset: 0
+    rightInset: 0
     font.pixelSize: compact ? 12 : 13
     font.weight: variant === "primary" || variant === "danger" || active ? Font.DemiBold : Font.Medium
 

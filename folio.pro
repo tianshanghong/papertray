@@ -9,6 +9,7 @@ HEADERS += \
     src/archiver.h \
     src/backend.h \
     src/cli.h \
+    src/enhancer.h \
     src/filepicker.h \
     src/portalfilepicker.h \
     src/scanner.h \
@@ -21,6 +22,7 @@ SOURCES += \
     src/archiver.cpp \
     src/backend.cpp \
     src/cli.cpp \
+    src/enhancer.cpp \
     src/portalfilepicker.cpp \
     src/scanner.cpp \
     src/theme.cpp \

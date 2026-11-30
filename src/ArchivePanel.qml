@@ -531,12 +531,28 @@ Rectangle {
                             wrapMode: Text.WrapAnywhere
                         }
 
-                        FolioButton {
-                            text: qsTr("Open Archive Folder")
-                            variant: "secondary"
-                            compact: true
-                            visible: backend.lastArchivedLocation.length > 0
-                            onClicked: backend.openLastArchived()
+                        Flow {
+                            Layout.fillWidth: true
+                            spacing: 6
+                            visible: backend.lastArchivedLocation.length > 0 || backend.lastExportedPdfPath.length > 0
+
+                            FolioButton {
+                                text: qsTr("Open Archive Folder")
+                                variant: "secondary"
+                                compact: true
+                                visible: backend.lastArchivedLocation.length > 0
+                                onClicked: backend.openLastArchived()
+                            }
+
+                            FolioButton {
+                                text: qsTr("Copy PDF")
+                                variant: "secondary"
+                                compact: true
+                                visible: backend.lastExportedPdfPath.length > 0
+                                enabled: !backend.busy
+                                tooltipText: qsTr("Copy generated PDF file to clipboard")
+                                onClicked: backend.copyLastArchivedPdf()
+                            }
                         }
                     }
                 }
@@ -546,7 +562,7 @@ Rectangle {
         // Pinned footer CTA
         Rectangle {
             Layout.fillWidth: true
-            height: 66
+            implicitHeight: footerCol.implicitHeight + 20
             color: "#151519"
 
             Rectangle {
@@ -557,40 +573,75 @@ Rectangle {
                 color: "#22222b"
             }
 
-            FolioButton {
+            ColumnLayout {
+                id: footerCol
                 anchors.fill: parent
-                anchors.margins: 12
-                visible: backend.documentCount <= 1
-                text: qsTr("Archive PDF")
-                variant: "primary"
-                shortcutHint: "Ctrl+↵"
-                enabled: !backend.busy && backend.pageCount > 0
-                onClicked: backend.archiveDocument()
-            }
+                anchors.margins: 10
+                spacing: 6
 
-            RowLayout {
-                anchors.fill: parent
-                anchors.margins: 12
-                spacing: 8
-                visible: backend.documentCount > 1
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 6
 
-                FolioButton {
-                    text: qsTr("This Only")
-                    variant: "secondary"
-                    enabled: !backend.busy && backend.pageCount > 0
-                    tooltipText: qsTr("Archive only the currently selected document")
-                    onClicked: backend.archiveDocument()
+                    FolioButton {
+                        Layout.fillWidth: true
+                        text: qsTr("Copy PDF")
+                        variant: "secondary"
+                        compact: true
+                        enabled: !backend.busy && backend.pageCount > 0
+                        tooltipText: qsTr("Copy generated PDF file to clipboard (Ctrl+Shift+C)")
+                        onClicked: backend.copyDocumentPdfToClipboard()
+                    }
+
+                    FolioButton {
+                        Layout.fillWidth: true
+                        text: qsTr("Save As...")
+                        variant: "secondary"
+                        compact: true
+                        enabled: !backend.busy && backend.pageCount > 0
+                        tooltipText: qsTr("Save a PDF copy to another folder (Ctrl+Shift+S)")
+                        onClicked: backend.saveDocumentPdfAs()
+                    }
                 }
 
-                FolioButton {
+                Item {
                     Layout.fillWidth: true
-                    text: {
-                        var _l = translator.language
-                        return qsTr("Archive All %n PDFs", "", backend.documentCount)
+                    implicitHeight: 38
+
+                    FolioButton {
+                        anchors.fill: parent
+                        visible: backend.documentCount <= 1
+                        text: qsTr("Archive PDF")
+                        variant: "primary"
+                        shortcutHint: "Ctrl+↵"
+                        enabled: !backend.busy && backend.pageCount > 0
+                        onClicked: backend.archiveDocument()
                     }
-                    variant: "primary"
-                    enabled: !backend.busy && backend.pageCount > 0
-                    onClicked: backend.archiveAllDocuments()
+
+                    RowLayout {
+                        anchors.fill: parent
+                        spacing: 8
+                        visible: backend.documentCount > 1
+
+                        FolioButton {
+                            text: qsTr("This Only")
+                            variant: "secondary"
+                            enabled: !backend.busy && backend.pageCount > 0
+                            tooltipText: qsTr("Archive only the currently selected document")
+                            onClicked: backend.archiveDocument()
+                        }
+
+                        FolioButton {
+                            Layout.fillWidth: true
+                            text: {
+                                var _l = translator.language
+                                return qsTr("Archive All %n PDFs", "", backend.documentCount)
+                            }
+                            variant: "primary"
+                            enabled: !backend.busy && backend.pageCount > 0
+                            onClicked: backend.archiveAllDocuments()
+                        }
+                    }
                 }
             }
         }

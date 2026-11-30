@@ -10,18 +10,76 @@ Dialog {
     width: Math.min(parent ? parent.width - 32 : 560, 560)
     height: Math.min(parent ? parent.height - 32 : 660, formLayout.implicitHeight + 130)
     title: qsTr("Settings")
+    Material.theme: Material.Dark
+    Material.background: "#15161d"
     Material.roundedScale: theme.radius
+    padding: 0
+    topPadding: 0
+    bottomPadding: 0
 
+    background: Rectangle {
+        color: "#15161d"
+        border.width: 1
+        border.color: "#2b2d3b"
+        radius: Math.min(8, theme.radius)
+    }
+
+    header: Item {
+        implicitHeight: 50
+
+        Label {
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            anchors.leftMargin: 18
+            anchors.rightMargin: 18
+            text: dialog.title
+            font.pixelSize: 16
+            font.weight: Font.DemiBold
+            color: "#f2f2f6"
+            elide: Text.ElideRight
+        }
+
+        Rectangle {
+            anchors.bottom: parent.bottom
+            anchors.left: parent.left
+            anchors.right: parent.right
+            height: 1
+            color: "#242632"
+        }
+    }
+
+    readonly property var enhanceModeKeys: ["none", "document", "bw"]
+    readonly property var cleanModeKeys: ["off", "ocr", "final"]
+    readonly property var optimizeKeys: [0, 1, 2, 3]
     readonly property var aiProviderKeys: ["auto", "agy", "claude", "codex", "openai"]
+    property string selectedEnhanceMode: "none"
+    property string selectedCleanMode: "ocr"
+    property int selectedOptimizeLevel: 1
     property string selectedAiProvider: "auto"
 
     function openWithCurrent() {
         destField.text = backend.archiveDestination
         defaultSubfolderField.text = backend.defaultSubfolder
         templateField.text = backend.namingTemplate
+
+        autoDeskewSwitch.checked = backend.autoDeskew
+        skipBlankSwitch.checked = backend.skipBlankPages
+        selectedEnhanceMode = backend.defaultEnhanceMode.length > 0 ? backend.defaultEnhanceMode : "none"
+        var eIdx = enhanceModeKeys.indexOf(selectedEnhanceMode)
+        defaultEnhanceCombo.currentIndex = eIdx >= 0 ? eIdx : 0
+
         ocrSwitch.checked = backend.ocrEnabled
         ocrLangField.text = backend.ocrLanguage
-        ocrCleanSwitch.checked = backend.ocrClean
+        ocrAutoRotateSwitch.checked = backend.ocrAutoRotate
+        ocrDeskewSwitch.checked = backend.ocrDeskew
+        selectedCleanMode = backend.ocrCleanMode.length > 0 ? backend.ocrCleanMode : "ocr"
+        var cIdx = cleanModeKeys.indexOf(selectedCleanMode)
+        ocrCleanModeCombo.currentIndex = cIdx >= 0 ? cIdx : 1
+        selectedOptimizeLevel = backend.ocrOptimize
+        var oIdx = optimizeKeys.indexOf(selectedOptimizeLevel)
+        ocrOptimizeCombo.currentIndex = oIdx >= 0 ? oIdx : 1
+
         selectedAiProvider = backend.aiProvider.length > 0 ? backend.aiProvider : "auto"
         var pIdx = aiProviderKeys.indexOf(selectedAiProvider)
         aiProviderCombo.currentIndex = pIdx >= 0 ? pIdx : 0
@@ -41,15 +99,20 @@ Dialog {
     }
 
     contentItem: Flickable {
+        id: settingsFlick
         clip: true
-        contentWidth: width
+        leftMargin: 18
+        rightMargin: 8
+        topMargin: 14
+        bottomMargin: 14
+        contentWidth: width - 26
         contentHeight: formLayout.implicitHeight
         flickableDirection: Flickable.VerticalFlick
         ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
         ColumnLayout {
             id: formLayout
-            width: parent.width
+            width: settingsFlick.width - 26
             spacing: 12
 
             RowLayout {
@@ -135,20 +198,81 @@ Dialog {
                 }
             }
 
-            RowLayout {
+            // Scan Enhancements section
+            Rectangle {
+                Layout.fillWidth: true
+                height: 1
+                color: "#262834"
+            }
+
+            Label {
+                text: qsTr("Scan Enhancements")
+                font.pixelSize: 12
+                font.weight: Font.DemiBold
+                color: "#d8dae4"
+            }
+
+            Flow {
                 Layout.fillWidth: true
                 spacing: 16
 
                 FolioSwitch {
-                    id: ocrSwitch
-                    text: qsTr("Enable OCR (PDF/A)")
+                    id: autoDeskewSwitch
+                    text: qsTr("Auto-deskew scanned pages")
                 }
 
                 FolioSwitch {
-                    id: ocrCleanSwitch
-                    text: qsTr("Clean scan background")
-                    enabled: ocrSwitch.checked
+                    id: skipBlankSwitch
+                    text: qsTr("Skip blank pages on scan")
                 }
+            }
+
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 4
+
+                Label {
+                    text: qsTr("Default Scan Enhancement")
+                    font.pixelSize: 11
+                    font.weight: Font.Medium
+                    color: "#8c8e9b"
+                }
+
+                FolioCombo {
+                    id: defaultEnhanceCombo
+                    Layout.fillWidth: true
+                    model: {
+                        var _l = translator.language
+                        return [
+                            qsTr("Original"),
+                            qsTr("Whiten Paper"),
+                            qsTr("Crisp B&W")
+                        ]
+                    }
+                    onActivated: function(idx) {
+                        if (idx >= 0 && idx < dialog.enhanceModeKeys.length)
+                            dialog.selectedEnhanceMode = dialog.enhanceModeKeys[idx]
+                    }
+                }
+            }
+
+            // OCR & PDF Output section
+            Rectangle {
+                Layout.fillWidth: true
+                height: 1
+                color: "#262834"
+            }
+
+            Label {
+                text: qsTr("OCR & PDF Output")
+                font.pixelSize: 12
+                font.weight: Font.DemiBold
+                color: "#d8dae4"
+            }
+
+            FolioSwitch {
+                id: ocrSwitch
+                text: qsTr("Enable OCR (PDF/A)")
             }
 
             FolioField {
@@ -157,6 +281,91 @@ Dialog {
                 inputEnabled: ocrSwitch.checked
                 label: qsTr("OCR Languages (e.g. chi_sim+eng)")
                 placeholderText: "chi_sim+eng"
+            }
+
+            Flow {
+                Layout.fillWidth: true
+                spacing: 16
+
+                FolioSwitch {
+                    id: ocrAutoRotateSwitch
+                    text: qsTr("Auto-rotate orientation (90°/180°)")
+                    enabled: ocrSwitch.checked
+                }
+
+                FolioSwitch {
+                    id: ocrDeskewSwitch
+                    text: qsTr("OCR deskew")
+                    enabled: ocrSwitch.checked
+                }
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 10
+
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: 1
+                    spacing: 4
+
+                    Label {
+                        text: qsTr("Background Cleanup")
+                        font.pixelSize: 11
+                        font.weight: Font.Medium
+                        color: "#8c8e9b"
+                    }
+
+                    FolioCombo {
+                        id: ocrCleanModeCombo
+                        Layout.fillWidth: true
+                        enabled: ocrSwitch.checked
+                        model: {
+                            var _l = translator.language
+                            return [
+                                qsTr("Off"),
+                                qsTr("OCR pass only"),
+                                qsTr("Clean final PDF")
+                            ]
+                        }
+                        onActivated: function(idx) {
+                            if (idx >= 0 && idx < dialog.cleanModeKeys.length)
+                                dialog.selectedCleanMode = dialog.cleanModeKeys[idx]
+                        }
+                    }
+                }
+
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: 1
+                    spacing: 4
+
+                    Label {
+                        text: qsTr("PDF Compression")
+                        font.pixelSize: 11
+                        font.weight: Font.Medium
+                        color: "#8c8e9b"
+                    }
+
+                    FolioCombo {
+                        id: ocrOptimizeCombo
+                        Layout.fillWidth: true
+                        enabled: ocrSwitch.checked
+                        model: {
+                            var _l = translator.language
+                            return [
+                                qsTr("None (0)"),
+                                qsTr("Lossless (1)"),
+                                qsTr("Balanced (2)"),
+                                qsTr("Compact (3)")
+                            ]
+                        }
+                        onActivated: function(idx) {
+                            if (idx >= 0 && idx < dialog.optimizeKeys.length)
+                                dialog.selectedOptimizeLevel = dialog.optimizeKeys[idx]
+                        }
+                    }
+                }
             }
 
             // AI Auto-Naming section
@@ -257,12 +466,23 @@ Dialog {
         }
     }
 
-    footer: Item {
+    footer: Rectangle {
         implicitHeight: 54
+        color: "#15161d"
+        radius: Math.min(8, theme.radius)
+
+        Rectangle {
+            anchors.top: parent.top
+            anchors.left: parent.left
+            anchors.right: parent.right
+            height: 1
+            color: "#242632"
+        }
+
         RowLayout {
             anchors.fill: parent
-            anchors.leftMargin: 16
-            anchors.rightMargin: 16
+            anchors.leftMargin: 18
+            anchors.rightMargin: 18
             spacing: 8
 
             Item { Layout.fillWidth: true }
@@ -281,18 +501,24 @@ Dialog {
     }
 
     onAccepted: {
-        backend.saveSettings(
-            destField.text,
-            defaultSubfolderField.text,
-            templateField.text,
-            ocrSwitch.checked,
-            ocrLangField.text,
-            ocrCleanSwitch.checked,
-            dialog.selectedAiProvider,
-            aiEndpointField.text,
-            aiModelField.text,
-            aiApiKeyField.text,
-            aiAutoFillSwitch.checked
-        )
+        backend.saveAllSettings({
+            archiveDestination: destField.text,
+            defaultSubfolder: defaultSubfolderField.text,
+            namingTemplate: templateField.text,
+            autoDeskew: autoDeskewSwitch.checked,
+            defaultEnhanceMode: dialog.selectedEnhanceMode,
+            skipBlankPages: skipBlankSwitch.checked,
+            ocrEnabled: ocrSwitch.checked,
+            ocrLanguage: ocrLangField.text,
+            ocrAutoRotate: ocrAutoRotateSwitch.checked,
+            ocrDeskew: ocrDeskewSwitch.checked,
+            ocrCleanMode: dialog.selectedCleanMode,
+            ocrOptimize: dialog.selectedOptimizeLevel,
+            aiProvider: dialog.selectedAiProvider,
+            aiEndpoint: aiEndpointField.text,
+            aiModel: aiModelField.text,
+            aiApiKey: aiApiKeyField.text,
+            aiAutoFillOnScan: aiAutoFillSwitch.checked
+        })
     }
 }

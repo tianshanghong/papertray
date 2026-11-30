@@ -70,11 +70,43 @@ PortalFilePicker::PortalFilePicker(QObject *parent) : FilePicker(parent) {
 }
 
 void PortalFilePicker::pickImportFiles(const QString &title) {
-    openRequest(title, false, true);
+    QVariantMap options;
+    options.insert(QStringLiteral("directory"), false);
+    options.insert(QStringLiteral("multiple"), true);
+    const QList<PortalFilter> filters{
+        {tr("Documents and images"),
+         {{0, QStringLiteral("*.pdf")},
+          {0, QStringLiteral("*.PDF")},
+          {0, QStringLiteral("*.png")},
+          {0, QStringLiteral("*.jpg")},
+          {0, QStringLiteral("*.jpeg")},
+          {0, QStringLiteral("*.tif")},
+          {0, QStringLiteral("*.tiff")}}},
+        {tr("All files"), {{0, QStringLiteral("*")}}}
+    };
+    options.insert(QStringLiteral("filters"), QVariant::fromValue(filters));
+    sendPortalRequest(RequestKind::OpenFiles, QStringLiteral("OpenFile"), title, options);
 }
 
 void PortalFilePicker::pickFolder(const QString &title) {
-    openRequest(title, true, false);
+    QVariantMap options;
+    options.insert(QStringLiteral("directory"), true);
+    options.insert(QStringLiteral("multiple"), false);
+    sendPortalRequest(RequestKind::OpenFolder, QStringLiteral("OpenFile"), title, options);
+}
+
+void PortalFilePicker::pickSaveFile(const QString &title, const QString &suggestedName) {
+    QVariantMap options;
+    options.insert(QStringLiteral("current_name"),
+                   suggestedName.trimmed().isEmpty() ? QStringLiteral("Document.pdf") : suggestedName.trimmed());
+    const QList<PortalFilter> filters{
+        {tr("PDF documents"),
+         {{0, QStringLiteral("*.pdf")},
+          {0, QStringLiteral("*.PDF")}}},
+        {tr("All files"), {{0, QStringLiteral("*")}}}
+    };
+    options.insert(QStringLiteral("filters"), QVariant::fromValue(filters));
+    sendPortalRequest(RequestKind::SaveFile, QStringLiteral("SaveFile"), title, options);
 }
 
 void PortalFilePicker::disconnectRequest() {
@@ -90,7 +122,8 @@ void PortalFilePicker::disconnectRequest() {
     m_requestPath.clear();
 }
 
-void PortalFilePicker::openRequest(const QString &title, bool directory, bool multiple) {
+void PortalFilePicker::sendPortalRequest(RequestKind kind, const QString &method, const QString &title,
+                                         QVariantMap options) {
     disconnectRequest();
 
     auto bus = QDBusConnection::sessionBus();
@@ -99,7 +132,7 @@ void PortalFilePicker::openRequest(const QString &title, bool directory, bool mu
         return;
     }
 
-    m_expectingDirectory = directory;
+    m_requestKind = kind;
     const QString token = QStringLiteral("folio_%1_%2")
                               .arg(QCoreApplication::applicationPid())
                               .arg(++m_counter);
@@ -110,7 +143,7 @@ void PortalFilePicker::openRequest(const QString &title, bool directory, bool mu
 
     m_requestPath = QStringLiteral("/org/freedesktop/portal/desktop/request/%1/%2").arg(sender, token);
 
-    // Connect before sending OpenFile so a fast portal reply cannot race past us.
+    // Connect before sending request so a fast portal reply cannot race past us.
     bus.connect(
         QStringLiteral("org.freedesktop.portal.Desktop"),
         m_requestPath,
@@ -119,24 +152,7 @@ void PortalFilePicker::openRequest(const QString &title, bool directory, bool mu
         this,
         SLOT(onPortalResponse(uint, QVariantMap)));
 
-    QVariantMap options;
     options.insert(QStringLiteral("handle_token"), token);
-    options.insert(QStringLiteral("directory"), directory);
-    options.insert(QStringLiteral("multiple"), multiple);
-    if (!directory) {
-        const QList<PortalFilter> filters{
-            {tr("Documents and images"),
-             {{0, QStringLiteral("*.pdf")},
-              {0, QStringLiteral("*.PDF")},
-              {0, QStringLiteral("*.png")},
-              {0, QStringLiteral("*.jpg")},
-              {0, QStringLiteral("*.jpeg")},
-              {0, QStringLiteral("*.tif")},
-              {0, QStringLiteral("*.tiff")}}},
-            {tr("All files"), {{0, QStringLiteral("*")}}}
-        };
-        options.insert(QStringLiteral("filters"), QVariant::fromValue(filters));
-    }
 
     QDBusInterface iface(
         QStringLiteral("org.freedesktop.portal.Desktop"),
@@ -145,7 +161,7 @@ void PortalFilePicker::openRequest(const QString &title, bool directory, bool mu
         bus);
 
     QDBusReply<QDBusObjectPath> reply = iface.call(
-        QStringLiteral("OpenFile"),
+        method,
         QString(),
         title,
         options);
@@ -171,7 +187,7 @@ void PortalFilePicker::openRequest(const QString &title, bool directory, bool mu
 }
 
 void PortalFilePicker::onPortalResponse(uint response, const QVariantMap &results) {
-    const bool directory = m_expectingDirectory;
+    const RequestKind kind = m_requestKind;
     disconnectRequest();
 
     if (response != 0) {
@@ -194,8 +210,10 @@ void PortalFilePicker::onPortalResponse(uint response, const QVariantMap &result
         return;
     }
 
-    if (directory)
+    if (kind == RequestKind::OpenFolder)
         emit folderPicked(localPaths.first());
+    else if (kind == RequestKind::SaveFile)
+        emit saveFilePicked(localPaths.first());
     else
         emit filesPicked(localPaths);
 }

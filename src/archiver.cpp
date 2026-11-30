@@ -1,4 +1,5 @@
 #include "archiver.h"
+#include "enhancer.h"
 
 #include <QDateTime>
 #include <QDir>
@@ -458,12 +459,7 @@ bool Archiver::assemblePdf(const QList<PageItem> &pages, const QString &outputPa
             return false;
         }
 
-        const int rot = ((page.rotation % 360) + 360) % 360;
-        if (rot != 0) {
-            QTransform transform;
-            transform.rotate(rot);
-            img = img.transformed(transform, Qt::SmoothTransformation);
-        }
+        img = PageEnhancer::applyEnhancements(img, page.rotation, page.fineAngle, page.enhanceMode);
 
         const int dpi = page.dpi > 0 ? page.dpi : 300;
         const QSizeF pts(img.width() * 72.0 / dpi, img.height() * 72.0 / dpi);
@@ -612,8 +608,8 @@ bool Archiver::renderPdfPages(const QString &pdfPath, const QString &outputDir, 
     return true;
 }
 
-bool Archiver::runOcr(const QString &inputPdf, const QString &outputPdf, const QString &lang,
-                      bool clean, QString *errorOut, int jobs) {
+bool Archiver::runOcr(const QString &inputPdf, const QString &outputPdf, const OcrOptions &opts,
+                      QString *errorOut) {
     const QString ocrmypdf = findExecutable(QStringLiteral("ocrmypdf"));
     if (ocrmypdf.isEmpty()) {
         if (errorOut)
@@ -621,26 +617,34 @@ bool Archiver::runOcr(const QString &inputPdf, const QString &outputPdf, const Q
         return false;
     }
 
+    const int optimizeLevel = qBound(0, opts.optimizeLevel, 3);
+    const QString cleanMode = opts.cleanMode.trimmed().toLower();
     QStringList args{
-        QStringLiteral("-l"), lang.trimmed().isEmpty() ? detectDefaultOcrLang() : lang.trimmed(),
-        QStringLiteral("--rotate-pages"),
-        QStringLiteral("--deskew"),
-        QStringLiteral("--skip-text"),
-        QStringLiteral("--optimize"), QStringLiteral("1"),
-        QStringLiteral("--output-type"), QStringLiteral("pdfa"),
+        QStringLiteral("-l"), opts.language.trimmed().isEmpty() ? detectDefaultOcrLang() : opts.language.trimmed(),
     };
-    if (clean)
+    if (opts.autoRotate)
+        args << QStringLiteral("--rotate-pages");
+    if (opts.deskew)
+        args << QStringLiteral("--deskew");
+    args << QStringLiteral("--skip-text")
+         << QStringLiteral("--optimize") << QString::number(optimizeLevel)
+         << QStringLiteral("--output-type") << QStringLiteral("pdfa");
+
+    if (cleanMode == QStringLiteral("final"))
+        args << QStringLiteral("--clean-final");
+    else if (cleanMode == QStringLiteral("ocr"))
         args << QStringLiteral("--clean");
-    if (jobs > 0)
-        args << QStringLiteral("--jobs") << QString::number(jobs);
+
+    if (opts.jobs > 0)
+        args << QStringLiteral("--jobs") << QString::number(opts.jobs);
     args << inputPdf << outputPdf;
 
     QProcessEnvironment env = enrichedEnvironment();
-    if (jobs == 1)
+    if (opts.jobs == 1)
         env.insert(QStringLiteral("OMP_THREAD_LIMIT"), QStringLiteral("1"));
 
     QString out, err;
-    if (!runCommand(ocrmypdf, args, 300000, &out, &err, nullptr, jobs == 1 ? &env : nullptr)) {
+    if (!runCommand(ocrmypdf, args, 300000, &out, &err, nullptr, opts.jobs == 1 ? &env : nullptr)) {
         if (errorOut)
             *errorOut = err.isEmpty() ? QObject::tr("OCR processing failed.") : err;
         return false;
@@ -652,6 +656,15 @@ bool Archiver::runOcr(const QString &inputPdf, const QString &outputPdf, const Q
         return false;
     }
     return true;
+}
+
+bool Archiver::runOcr(const QString &inputPdf, const QString &outputPdf, const QString &lang,
+                      bool clean, QString *errorOut, int jobs) {
+    OcrOptions opts;
+    opts.language = lang;
+    opts.cleanMode = clean ? QStringLiteral("ocr") : QStringLiteral("off");
+    opts.jobs = jobs;
+    return runOcr(inputPdf, outputPdf, opts, errorOut);
 }
 
 bool Archiver::archiveFile(const QString &localPdfPath, const QString &destDir,

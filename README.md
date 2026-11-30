@@ -9,10 +9,11 @@ Scan, OCR, name, and archive letters and contracts on [Omarchy](https://omarchy.
 - **Direct SANE scanning & streaming pipeline**: Discovers USB and network (`sane-airscan` / eSCL / WSD) scanners with Flatbed, ADF batch scanning, Color/Gray mode, DPI, and Page Size (`Auto`, `Letter`, `A4`, `A5`, `Legal`) selection. Each ADF page appears in the UI immediately as it scans while background workers simultaneously extract preview text, trigger early AI naming on Page 1, and pre-OCR pages into searchable PDFs.
 - **Guided 2-step manual duplex**: Switch to **2-Sided** for single-sided ADF feeders — scan front pages, flip the stack, and follow the on-screen prompt to scan backs and interleave pages automatically (with reversed or forward stack order).
 - **Page preparation**: Drag-and-drop or import existing PDFs and images, preview pages, rotate, reorder, delete, and undo/redo (`Ctrl+Z` / `Ctrl+Shift+Z`).
+- **Scan enhancements**: Automatic and manual **Deskew** (slight tilt straightening, `-10°..+10°` with live preview slider), **Whiten Paper** (neutralizes gray/yellowed paper while preserving color stamps and ink), **Crisp B&W**, and smart **Blank Page Removal** (both manual and auto-skip during ADF scans), plus fine-grained `ocrmypdf` controls (`--rotate-pages`, `--deskew`, `--clean` / `--clean-final`, and compression level `0..3`).
 - **Fast non-blocking AI auto-naming**: Runs fast downscaled local preview OCR first (or `pdftotext` for existing PDFs), then automatically fills **Date**, **Title**, and **From / Party** in a non-blocking background worker after scanning/importing (or on demand via **✦ AI** / `Ctrl+G`). Uses fast low-reasoning models automatically (`gemini-3.8-flash-low` for `agy`, `-c model_reasoning_effort="low"` for `codex`, `haiku --effort low` for `claude`) alongside Ollama/OpenAI APIs, following Omarchy's Agents order, default agent, and active accounts.
 - **Batch multi-letter splitting**: Load a whole stack of different letters in the ADF at once, then split manually (`S` / `✂` button) or with **✦ Split** (`Ctrl+Shift+G` — parallel preview OCR + single AI call to split and pre-fill every document). Each split document holds independent naming metadata and subfolder, and can be archived individually (**This Only**) or all at once (**Archive All PDFs**).
 - **Searchable PDF/A OCR**: Automatically deskews, rotates, cleans, and embeds multi-language OCR text layers using `ocrmypdf` — pre-running per page in the background after scanning/importing so archiving merges ready PDFs nearly instantaneously via `qpdf` / `pdfunite`.
-- **Local & SMB archiving**: Archive directly to any local directory or `smb://server/share/folder` (auto-mounting via `gio` and desktop keyring credentials), with subfolder browsing/creation, non-clobbering collision handling, and size verification.
+- **Local & SMB archiving, Clipboard Copy, & Save As**: Archive directly to any local directory or `smb://server/share/folder` (auto-mounting via `gio` and desktop keyring credentials), copy the generated PDF file directly to your clipboard (**Copy PDF** / `Ctrl+Shift+C`) to paste into any file manager folder, or export a one-off copy via **Save As...** (`Ctrl+Shift+S`).
 - **Omarchy native**: Live theme accent, Hyprland corner rounding, live language switching across Omarchy locales, and native `xdg-desktop-portal` file dialogs.
 
 ## Keyboard Shortcuts
@@ -25,7 +26,11 @@ Scan, OCR, name, and archive letters and contracts on [Omarchy](https://omarchy.
 | `Ctrl + G` | Auto-fill Date, Title, and From / Party with AI |
 | `Ctrl + Shift + G` | Auto-split stacked pages into documents with AI |
 | `Ctrl + Return` | Archive PDF (or Archive All when split) |
+| `Ctrl + Shift + C` | Copy generated PDF file to clipboard |
+| `Ctrl + Shift + S` | Save a PDF copy as... |
 | `S` | Split / merge document at selected page |
+| `D` | Auto-deskew selected page |
+| `E` | Toggle scan enhance toolbar |
 | `[` / `]` | Rotate selected page left / right |
 | `Up` / `Down` | Select previous / next page |
 | `I` | Combine front & back sides |
@@ -43,7 +48,8 @@ Open **Settings** (`Ctrl+,`) to configure:
 - **Archive Destination**: A local folder path or an SMB URI (`smb://server/share/folder`).
 - **Default Subfolder**: Optional subfolder automatically selected on startup.
 - **Filename Template**: Defaults to `{date}_{subject}_{sender}` (supports `{date}`, `{title}` / `{subject}`, `{party}` / `{sender}`).
-- **OCR Options**: Toggle OCR on/off, configure Tesseract languages (e.g., `chi_sim+eng`), and background cleaning.
+- **Scan Enhancements**: Configure automatic deskewing, blank-page skipping during scan, and default tone enhancement (`Original`, `Whiten Paper`, or `Crisp B&W`).
+- **OCR & PDF Output**: Toggle OCR (PDF/A), configure Tesseract languages (e.g., `chi_sim+eng`), orientation auto-rotate (`90°/180°`), OCR deskew, background cleanup (`Off`, `OCR pass only`, `Clean final PDF`), and compression optimization (`0`–`3`).
 - **AI Auto-Naming**: Choose `Auto (Omarchy / Local)` (follows Omarchy's Agents panel order, default agent, and active accounts, plus local Ollama), `Antigravity CLI (agy)`, `Claude CLI`, `Codex CLI`, or any `OpenAI / Ollama API` endpoint and model.
 
 ## Headless CLI
@@ -53,8 +59,8 @@ Folio also provides scriptable CLI commands without opening a window:
 ```sh
 folio scanners --json
 folio status --json
-folio scan --source ADF --size Letter --subject "Lease Agreement" --sender "Northwind Properties" --json
-folio archive ./scan.pdf --date 2026-11-29 --subject "Invoice" --sender "City Water" --json
+folio scan --source ADF --size Letter --enhance document --deskew --skip-blank --subject "Lease Agreement" --sender "Northwind Properties" --json
+folio archive ./scan.pdf --date 2026-11-29 --subject "Invoice" --sender "City Water" --optimize 2 --json
 folio skill install
 ```
 

@@ -1,4 +1,5 @@
 #include "ainamer.h"
+#include "enhancer.h"
 
 #include <QDateTime>
 #include <QDir>
@@ -739,7 +740,9 @@ bool dispatchAiRequest(const QString &prompt, const QString &jsonSchema, const A
 
 QString AiNamer::pageOcrCacheKey(const PageItem &page, const QString &ocrLang) {
     const QString lang = ocrLang.trimmed().isEmpty() ? QStringLiteral("default") : ocrLang.trimmed();
-    return QStringLiteral("%1:%2:%3").arg(page.id).arg(page.rotation).arg(lang);
+    const int angleTenths = qRound(PageEnhancer::clampFineAngle(page.fineAngle) * 10.0);
+    const QString enh = PageEnhancer::normalizeEnhanceMode(page.enhanceMode);
+    return QStringLiteral("%1:%2:%3:%4:%5").arg(page.id).arg(page.rotation).arg(angleTenths).arg(enh, lang);
 }
 
 QString AiNamer::extractPageText(const PageItem &page, const QString &ocrLang, QString *errorOut) {
@@ -755,12 +758,7 @@ QString AiNamer::extractPageText(const PageItem &page, const QString &ocrLang, Q
         return {};
     }
 
-    const int normRot = ((page.rotation % 360) + 360) % 360;
-    if (normRot != 0) {
-        QTransform tr;
-        tr.rotate(normRot);
-        img = img.transformed(tr, Qt::SmoothTransformation);
-    }
+    img = PageEnhancer::applyEnhancements(img, page.rotation, page.fineAngle, page.enhanceMode);
 
     // Downscale high-DPI archival scans to ~150 DPI and convert to grayscale in memory for fast preview OCR.
     if (qMax(img.width(), img.height()) > 1600)

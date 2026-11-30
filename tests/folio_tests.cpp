@@ -1,6 +1,9 @@
+#include <QClipboard>
 #include <QDir>
 #include <QFile>
+#include <QGuiApplication>
 #include <QImage>
+#include <QMimeData>
 #include <QPainter>
 #include <QSignalSpy>
 #include <QTemporaryDir>
@@ -9,6 +12,7 @@
 #include "ainamer.h"
 #include "archiver.h"
 #include "backend.h"
+#include "enhancer.h"
 #include "filepicker.h"
 #include "scanner.h"
 #include "theme.h"
@@ -21,6 +25,7 @@ public:
     using FilePicker::FilePicker;
     QStringList nextFiles;
     QString nextFolder;
+    QString nextSaveFile;
 
     void pickImportFiles(const QString &) override {
         if (nextFiles.isEmpty())
@@ -34,6 +39,13 @@ public:
             emit cancelled();
         else
             emit folderPicked(nextFolder);
+    }
+
+    void pickSaveFile(const QString &, const QString &) override {
+        if (nextSaveFile.isEmpty())
+            emit cancelled();
+        else
+            emit saveFilePicked(nextSaveFile);
     }
 };
 
@@ -157,7 +169,10 @@ private slots:
         const QString img1 = createSampleImage(imgDir.filePath("scan1.png"), "Contract");
         const QString img2 = createSampleImage(imgDir.filePath("scan2.png"), "Signature");
 
-        QList<PageItem> pages{{1, img1, 0, 300}, {2, img2, 90, 300}};
+        QList<PageItem> pages{
+            {1, img1, 0, 300, false, 0.0, {}},
+            {2, img2, 90, 300, false, 0.0, {}},
+        };
         const QString assembledPdf = imgDir.filePath("assembled.pdf");
         QString err;
         QVERIFY2(Archiver::assemblePdf(pages, assembledPdf, &err), qPrintable(err));
@@ -728,8 +743,8 @@ private slots:
         const QString pdf2 = dir.filePath(QStringLiteral("p2.pdf"));
 
         QString err;
-        QVERIFY2(Archiver::assemblePdf({{1, img1, 0, 300, false}}, pdf1, &err), qPrintable(err));
-        QVERIFY2(Archiver::assemblePdf({{2, img2, 0, 300, false}}, pdf2, &err), qPrintable(err));
+        QVERIFY2(Archiver::assemblePdf({{1, img1, 0, 300, false, 0.0, {}}}, pdf1, &err), qPrintable(err));
+        QVERIFY2(Archiver::assemblePdf({{2, img2, 0, 300, false, 0.0, {}}}, pdf2, &err), qPrintable(err));
 
         const QString singleMerged = dir.filePath(QStringLiteral("single_out.pdf"));
         QVERIFY2(Archiver::mergePdfs({pdf1}, singleMerged, &err), qPrintable(err));
@@ -747,7 +762,7 @@ private slots:
 
     void preOcrCacheKeyInvalidation()
     {
-        PageItem p{7, QStringLiteral("/tmp/p.png"), 0, 300, false};
+        PageItem p{7, QStringLiteral("/tmp/p.png"), 0, 300, false, 0.0, {}};
         const QString base = Backend::preOcrCacheKey(p, QStringLiteral("eng"), true);
 
         PageItem rotated = p;
@@ -803,8 +818,8 @@ private slots:
         const QString cachedPdf1 = preOcrDir.filePath(QStringLiteral("c1.pdf"));
         const QString cachedPdf2 = preOcrDir.filePath(QStringLiteral("c2.pdf"));
         QString err;
-        QVERIFY2(Archiver::assemblePdf({{id1, img1, 0, 300, false}}, cachedPdf1, &err), qPrintable(err));
-        QVERIFY2(Archiver::assemblePdf({{id2, img2, 0, 300, false}}, cachedPdf2, &err), qPrintable(err));
+        QVERIFY2(Archiver::assemblePdf({{id1, img1, 0, 300, false, 0.0, {}}}, cachedPdf1, &err), qPrintable(err));
+        QVERIFY2(Archiver::assemblePdf({{id2, img2, 0, 300, false, 0.0, {}}}, cachedPdf2, &err), qPrintable(err));
 
         backend.setPreOcrPdfForTesting(id1, cachedPdf1);
         QCOMPARE(backend.preOcrReadyCount(), 1);
@@ -848,6 +863,295 @@ private slots:
             QStringLiteral("{\"date\":\"2026-11-29\",\"title\":\"Account Statement\",\"party\":\"Charles Schwab & Co., Inc\"}"),
             &s));
         QCOMPARE(s.party, QStringLiteral("Charles Schwab"));
+    }
+
+    void deskewDetectsTiltedText()
+    {
+        QImage base(800, 1050, QImage::Format_RGB32);
+        base.fill(Qt::white);
+        QPainter p(&base);
+        p.setPen(QColor(25, 25, 25));
+        QFont f(QStringLiteral("Sans Serif"), 15);
+        p.setFont(f);
+        for (int row = 0; row < 16; ++row) {
+            p.drawText(80, 120 + row * 52,
+                       QStringLiteral("Folio document scan line number %1 with sufficient horizontal span 2026").arg(row + 1));
+        }
+        p.end();
+
+        auto rotateDoc = [&](double deg) {
+            QImage out(base.size(), QImage::Format_RGB32);
+            out.fill(Qt::white);
+            QPainter rp(&out);
+            rp.setRenderHint(QPainter::Antialiasing, true);
+            rp.setRenderHint(QPainter::SmoothPixmapTransform, true);
+            rp.translate(base.width() * 0.5, base.height() * 0.5);
+            rp.rotate(deg);
+            rp.translate(-base.width() * 0.5, -base.height() * 0.5);
+            rp.drawImage(0, 0, base);
+            rp.end();
+            return out;
+        };
+
+        QCOMPARE(PageEnhancer::detectSkewAngle(base), 0.0);
+
+        const QImage tiltedPos = rotateDoc(2.5);
+        const double corrNeg = PageEnhancer::detectSkewAngle(tiltedPos);
+        QVERIFY2(qAbs(corrNeg - (-2.5)) <= 0.5,
+                 qPrintable(QString("Expected near -2.5, got %1").arg(corrNeg)));
+
+        const QImage tiltedNeg = rotateDoc(-3.5);
+        const double corrPos = PageEnhancer::detectSkewAngle(tiltedNeg);
+        QVERIFY2(qAbs(corrPos - 3.5) <= 0.5,
+                 qPrintable(QString("Expected near +3.5, got %1").arg(corrPos)));
+
+        QImage blank(600, 800, QImage::Format_RGB32);
+        blank.fill(Qt::white);
+        QCOMPARE(PageEnhancer::detectSkewAngle(blank), 0.0);
+    }
+
+    void blankPageDetection()
+    {
+        QImage plainWhite(500, 650, QImage::Format_RGB32);
+        plainWhite.fill(Qt::white);
+        QVERIFY(PageEnhancer::isBlankImage(plainWhite));
+
+        // Edge border shadow only inside outer 4% should still count as blank.
+        QImage edgeShadow(500, 650, QImage::Format_RGB32);
+        edgeShadow.fill(QColor(242, 242, 240));
+        QPainter sp(&edgeShadow);
+        sp.fillRect(0, 0, 500, 10, QColor(40, 40, 40));
+        sp.fillRect(0, 0, 10, 650, QColor(40, 40, 40));
+        sp.end();
+        QVERIFY(PageEnhancer::isBlankImage(edgeShadow));
+
+        // Page with a localized short stamp/header block must NOT be marked blank.
+        QImage nonBlank(500, 650, QImage::Format_RGB32);
+        nonBlank.fill(Qt::white);
+        QPainter np(&nonBlank);
+        np.setPen(Qt::black);
+        np.setFont(QFont(QStringLiteral("Sans Serif"), 18, QFont::Bold));
+        np.drawText(140, 200, QStringLiteral("RECEIVED 2026-11-29"));
+        np.fillRect(140, 210, 180, 18, Qt::black);
+        np.end();
+        QVERIFY(!PageEnhancer::isBlankImage(nonBlank));
+    }
+
+    void documentWhiteningAndBw()
+    {
+        QImage img(400, 500, QImage::Format_RGB32);
+        img.fill(QColor(225, 220, 205));
+        QPainter p(&img);
+        p.fillRect(40, 80, 220, 30, QColor(35, 35, 35));
+        p.fillRect(260, 320, 80, 80, QColor(210, 45, 45));
+        p.end();
+
+        const QImage whitened = PageEnhancer::whitenDocument(img);
+        const QColor bgPx = whitened.pixelColor(20, 20);
+        const QColor textPx = whitened.pixelColor(80, 95);
+        const QColor stampPx = whitened.pixelColor(300, 360);
+        QVERIFY2(bgPx.red() >= 250 && bgPx.green() >= 250 && bgPx.blue() >= 250,
+                 qPrintable(QString("Paper pixel not whitened: %1,%2,%3").arg(bgPx.red()).arg(bgPx.green()).arg(bgPx.blue())));
+        QVERIFY(textPx.red() <= 45 && textPx.green() <= 45 && textPx.blue() <= 45);
+        QVERIFY(stampPx.red() - stampPx.green() >= 100);
+
+        const QImage bw = PageEnhancer::crispBlackWhite(img);
+        QVERIFY(bw.pixelColor(20, 20).red() >= 250);
+        QVERIFY(bw.pixelColor(80, 95).red() <= 10);
+    }
+
+    void fineRotateNoBlackCorners()
+    {
+        QImage img(400, 500, QImage::Format_RGB32);
+        img.fill(Qt::white);
+        QPainter p(&img);
+        p.fillRect(120, 150, 160, 200, Qt::black);
+        p.end();
+
+        const QImage rotated = PageEnhancer::rotateFine(img, 3.2);
+        QCOMPARE(rotated.size(), QSize(400, 500));
+        for (const QPoint &corner : {QPoint(0, 0), QPoint(399, 0), QPoint(0, 499), QPoint(399, 499)}) {
+            const QColor c = rotated.pixelColor(corner);
+            QVERIFY2(c.red() > 245 && c.green() > 245 && c.blue() > 245,
+                     qPrintable(QString("Corner darkened at %1,%2").arg(corner.x()).arg(corner.y())));
+        }
+    }
+
+    void enhancementUndoRedoAndCacheKey()
+    {
+        QTemporaryDir cfgDir;
+        QTemporaryDir imgDir;
+        FakeFilePicker picker;
+        Backend backend(cfgDir.path(), &picker);
+
+        const QString img1 = createSampleImage(imgDir.filePath(QStringLiteral("e1.png")), QStringLiteral("Enhancement 1"));
+        const QString img2 = createSampleImage(imgDir.filePath(QStringLiteral("e2.png")), QStringLiteral("Enhancement 2"));
+        backend.addPageImagesForTesting({img1, img2}, 300);
+
+        backend.setPageFineAngle(0, 1.8);
+        QCOMPARE(backend.selectedPageFineAngle(), 1.8);
+        QVERIFY(backend.selectedPageHasEnhancement());
+
+        backend.nudgePageFineAngle(0, -0.5);
+        QCOMPARE(backend.selectedPageFineAngle(), 1.3);
+
+        backend.setPageEnhanceMode(0, QStringLiteral("document"));
+        QCOMPARE(backend.selectedPageEnhanceMode(), QStringLiteral("document"));
+        QVERIFY(backend.selectedPreviewUrl().contains(QStringLiteral("angle=1.3")));
+        QVERIFY(backend.selectedPreviewUrl().contains(QStringLiteral("enh=document")));
+
+        backend.applyEnhanceModeToAll(QStringLiteral("bw"));
+        QCOMPARE(backend.selectedPageEnhanceMode(), QStringLiteral("bw"));
+        QCOMPARE(backend.pagesModel().at(1).toMap().value(QStringLiteral("enhanceMode")).toString(),
+                 QStringLiteral("bw"));
+
+        backend.undo();
+        QCOMPARE(backend.selectedPageEnhanceMode(), QStringLiteral("document"));
+        backend.redo();
+        QCOMPARE(backend.selectedPageEnhanceMode(), QStringLiteral("bw"));
+
+        backend.resetPageEnhancements(0);
+        QCOMPARE(backend.selectedPageFineAngle(), 0.0);
+        QCOMPARE(backend.selectedPageEnhanceMode(), QStringLiteral("none"));
+
+        QVariantMap s;
+        s.insert(QStringLiteral("archiveDestination"), imgDir.path());
+        s.insert(QStringLiteral("defaultSubfolder"), QStringLiteral("Enhanced"));
+        s.insert(QStringLiteral("namingTemplate"), QStringLiteral("{date}_{title}_{party}"));
+        s.insert(QStringLiteral("autoDeskew"), false);
+        s.insert(QStringLiteral("defaultEnhanceMode"), QStringLiteral("document"));
+        s.insert(QStringLiteral("skipBlankPages"), true);
+        s.insert(QStringLiteral("ocrEnabled"), true);
+        s.insert(QStringLiteral("ocrLanguage"), QStringLiteral("eng"));
+        s.insert(QStringLiteral("ocrAutoRotate"), false);
+        s.insert(QStringLiteral("ocrDeskew"), false);
+        s.insert(QStringLiteral("ocrCleanMode"), QStringLiteral("final"));
+        s.insert(QStringLiteral("ocrOptimize"), 2);
+        backend.saveAllSettings(s);
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy(), 5000);
+
+        Backend reloaded(cfgDir.path(), &picker);
+        QCOMPARE(reloaded.autoDeskew(), false);
+        QCOMPARE(reloaded.defaultEnhanceMode(), QStringLiteral("document"));
+        QCOMPARE(reloaded.skipBlankPages(), true);
+        QCOMPARE(reloaded.ocrAutoRotate(), false);
+        QCOMPARE(reloaded.ocrDeskew(), false);
+        QCOMPARE(reloaded.ocrCleanMode(), QStringLiteral("final"));
+        QCOMPARE(reloaded.ocrClean(), true);
+        QCOMPARE(reloaded.ocrOptimize(), 2);
+
+        PageItem p{9, QStringLiteral("/tmp/p9.png"), 0, 300, false, 0.0, QStringLiteral("none")};
+        OcrOptions opts;
+        opts.language = QStringLiteral("eng");
+        opts.autoRotate = true;
+        opts.deskew = true;
+        opts.cleanMode = QStringLiteral("ocr");
+        opts.optimizeLevel = 1;
+        const QString baseKey = Backend::preOcrCacheKey(p, opts);
+
+        PageItem pAngle = p;
+        pAngle.fineAngle = 1.5;
+        QVERIFY(Backend::preOcrCacheKey(pAngle, opts) != baseKey);
+
+        PageItem pEnh = p;
+        pEnh.enhanceMode = QStringLiteral("document");
+        QVERIFY(Backend::preOcrCacheKey(pEnh, opts) != baseKey);
+        QVERIFY(AiNamer::pageOcrCacheKey(pEnh, QStringLiteral("eng")) != AiNamer::pageOcrCacheKey(p, QStringLiteral("eng")));
+
+        OcrOptions opts2 = opts;
+        opts2.autoRotate = false;
+        QVERIFY(Backend::preOcrCacheKey(p, opts2) != baseKey);
+        opts2 = opts;
+        opts2.deskew = false;
+        QVERIFY(Backend::preOcrCacheKey(p, opts2) != baseKey);
+        opts2 = opts;
+        opts2.cleanMode = QStringLiteral("final");
+        QVERIFY(Backend::preOcrCacheKey(p, opts2) != baseKey);
+        opts2 = opts;
+        opts2.optimizeLevel = 3;
+        QVERIFY(Backend::preOcrCacheKey(p, opts2) != baseKey);
+    }
+
+    void copyPdfToClipboardSetsMimeTypes()
+    {
+        QTemporaryDir cfgDir;
+        QTemporaryDir imgDir;
+        FakeFilePicker picker;
+        Backend backend(cfgDir.path(), &picker);
+        backend.saveSettings(imgDir.path(), "", "{date}_{title}_{party}", false, "eng", false,
+                             QStringLiteral("auto"), {}, {}, {}, false);
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy(), 5000);
+
+        const QString img1 = createSampleImage(imgDir.filePath(QStringLiteral("c1.png")), QStringLiteral("Clip 1"));
+        backend.addPageImagesForTesting({img1}, 300);
+        backend.setDateText(QStringLiteral("2026-11-29"));
+        backend.setSubject(QStringLiteral("Clip Test"));
+        backend.setSender(QStringLiteral("Acme"));
+
+        backend.copyDocumentPdfToClipboard();
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy(), 10000);
+        QVERIFY2(backend.errorMessage().isEmpty(), qPrintable(backend.errorMessage()));
+
+        const QString expectedStaged = QDir(cfgDir.path()).filePath(
+            QStringLiteral("clipboard/2026-11-29_Clip Test_Acme.pdf"));
+        QVERIFY(QFileInfo::exists(expectedStaged));
+        QCOMPARE(QFileInfo(backend.lastExportedPdfPath()).absoluteFilePath(),
+                 QFileInfo(expectedStaged).absoluteFilePath());
+
+        const QMimeData *mime = QGuiApplication::clipboard()->mimeData();
+        QVERIFY(mime != nullptr);
+        QVERIFY(mime->hasUrls());
+        QCOMPARE(mime->urls().size(), 1);
+        QCOMPARE(QFileInfo(mime->urls().first().toLocalFile()).absoluteFilePath(),
+                 QFileInfo(expectedStaged).absoluteFilePath());
+        const QByteArray gnomeData = mime->data(QStringLiteral("x-special/gnome-copied-files"));
+        QVERIFY(gnomeData.startsWith(QByteArray("copy\nfile://")));
+        QCOMPARE(mime->data(QStringLiteral("application/x-kde-cutselection")), QByteArray("0"));
+        QCOMPARE(mime->text(), QFileInfo(expectedStaged).absoluteFilePath());
+
+        backend.clearMessages();
+        backend.copyLastArchivedPdf();
+        QVERIFY2(backend.errorMessage().isEmpty(), qPrintable(backend.errorMessage()));
+        QVERIFY(backend.statusMessage().contains(QStringLiteral("2026-11-29_Clip Test_Acme.pdf")));
+    }
+
+    void savePdfAsExportsWithoutChangingArchiveDestination()
+    {
+        QTemporaryDir cfgDir;
+        QTemporaryDir destDir;
+        QTemporaryDir exportDir;
+        QTemporaryDir imgDir;
+        FakeFilePicker picker;
+        Backend backend(cfgDir.path(), &picker);
+        backend.saveSettings(destDir.path(), "Tax", "{date}_{title}_{party}", false, "eng", false,
+                             QStringLiteral("auto"), {}, {}, {}, false);
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy(), 5000);
+
+        const QString img1 = createSampleImage(imgDir.filePath(QStringLiteral("s1.png")), QStringLiteral("Save 1"));
+        const QString img2 = createSampleImage(imgDir.filePath(QStringLiteral("s2.png")), QStringLiteral("Save 2"));
+        backend.addPageImagesForTesting({img1, img2}, 300);
+
+        const QString exportTarget = exportDir.filePath(QStringLiteral("Temp Copy.pdf"));
+        picker.nextSaveFile = exportTarget;
+        backend.saveDocumentPdfAs();
+
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy(), 10000);
+        QVERIFY2(backend.errorMessage().isEmpty(), qPrintable(backend.errorMessage()));
+        QVERIFY(QFileInfo::exists(exportTarget));
+        QCOMPARE(QFileInfo(backend.lastExportedPdfPath()).absoluteFilePath(),
+                 QFileInfo(exportTarget).absoluteFilePath());
+
+        QStringList rendered;
+        QString err;
+        QVERIFY2(Archiver::renderPdfPages(exportTarget, imgDir.filePath(QStringLiteral("save_verify")), 72,
+                                          &rendered, &err),
+                 qPrintable(err));
+        QCOMPARE(rendered.size(), 2);
+
+        // Save As must NOT change the configured archive destination, subfolder, or unsaved status.
+        QCOMPARE(backend.archiveDestination(), destDir.path());
+        QCOMPARE(backend.selectedSubfolder(), QStringLiteral("Tax"));
+        QVERIFY(backend.hasUnsavedWork());
     }
 
 private:

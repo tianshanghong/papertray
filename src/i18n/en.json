@@ -37,5 +37,17 @@
   "Scan cancelled (%n pages kept).": {
     "one": "Scan cancelled (%n page kept).",
     "other": "Scan cancelled (%n pages kept)."
+  },
+  "(%n blank skipped)": {
+    "one": "(%n blank skipped)",
+    "other": "(%n blanks skipped)"
+  },
+  "Straightened %n pages.": {
+    "one": "Straightened %n page.",
+    "other": "Straightened %n pages."
+  },
+  "Removed %n blank pages.": {
+    "one": "Removed %n blank page.",
+    "other": "Removed %n blank pages."
   }
 }

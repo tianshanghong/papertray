@@ -8,6 +8,12 @@ Rectangle {
 
     property bool compact: false
     property bool dropHighlighted: false
+    property bool enhanceBarOpen: false
+
+    function toggleEnhanceBar() {
+        if (backend.pageCount > 0)
+            enhanceBarOpen = !enhanceBarOpen
+    }
 
     // Center preview when pages exist
     ColumnLayout {
@@ -67,6 +73,19 @@ Rectangle {
                 }
 
                 FolioButton {
+                    text: {
+                        var _l = translator.language
+                        return stage.compact ? "✦" : qsTr("Enhance")
+                    }
+                    variant: "ghost"
+                    compact: true
+                    active: stage.enhanceBarOpen || backend.selectedPageHasEnhancement
+                    tooltipText: qsTr("Straighten, whiten, and clean scans (E)")
+                    enabled: !backend.busy && backend.selectedPageIndex >= 0
+                    onClicked: stage.toggleEnhanceBar()
+                }
+
+                FolioButton {
                     text: stage.compact ? "↺" : qsTr("Rotate Left")
                     variant: "ghost"
                     compact: true
@@ -91,6 +110,265 @@ Rectangle {
                     tooltipText: qsTr("Delete")
                     enabled: !backend.busy && backend.selectedPageIndex >= 0
                     onClicked: backend.deletePage(backend.selectedPageIndex)
+                }
+            }
+        }
+
+        // Collapsible scan enhancement strip (deskew, tone enhance, blank removal)
+        Rectangle {
+            Layout.fillWidth: true
+            visible: stage.enhanceBarOpen && backend.pageCount > 0
+            implicitHeight: enhanceFlow.implicitHeight + 12
+            color: "#111115"
+
+            Rectangle {
+                anchors.bottom: parent.bottom
+                anchors.left: parent.left
+                anchors.right: parent.right
+                height: 1
+                color: "#20212a"
+            }
+
+            Flow {
+                id: enhanceFlow
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                anchors.leftMargin: 12
+                anchors.rightMargin: 12
+                spacing: 6
+
+                // Fine tilt & auto-deskew pill
+                Rectangle {
+                    height: 28
+                    width: tiltRow.implicitWidth + 8
+                    radius: Math.min(4, theme.radius)
+                    color: "#181920"
+                    border.color: Math.abs(backend.selectedPageFineAngle) >= 0.05 ? theme.accent : "#272934"
+
+                    Row {
+                        id: tiltRow
+                        anchors.centerIn: parent
+                        spacing: 3
+
+                        FolioButton {
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: qsTr("Deskew")
+                            variant: "secondary"
+                            compact: true
+                            implicitHeight: 22
+                            tooltipText: qsTr("Auto-deskew selected page (D)")
+                            enabled: !backend.busy && backend.selectedPageIndex >= 0
+                            onClicked: backend.autoDeskewPage(backend.selectedPageIndex)
+                        }
+
+                        FolioButton {
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: "−"
+                            variant: "ghost"
+                            compact: true
+                            implicitHeight: 22
+                            implicitWidth: 22
+                            leftPadding: 2
+                            rightPadding: 2
+                            tooltipText: qsTr("Tilt -0.5°")
+                            enabled: !backend.busy && backend.selectedPageIndex >= 0
+                            onClicked: backend.nudgePageFineAngle(backend.selectedPageIndex, -0.5)
+                        }
+
+                        Slider {
+                            id: tiltSlider
+                            anchors.verticalCenter: parent.verticalCenter
+                            from: -8.0
+                            to: 8.0
+                            stepSize: 0.2
+                            implicitWidth: 88
+                            implicitHeight: 22
+                            enabled: !backend.busy && backend.selectedPageIndex >= 0
+
+                            function syncFromBackend() {
+                                if (!pressed)
+                                    value = backend.selectedPageFineAngle
+                            }
+
+                            Component.onCompleted: syncFromBackend()
+                            onPressedChanged: {
+                                if (!pressed)
+                                    backend.setPageFineAngle(backend.selectedPageIndex, Math.round(value * 10) / 10)
+                            }
+
+                            Connections {
+                                target: backend
+                                function onSelectedPageChanged() { tiltSlider.syncFromBackend() }
+                            }
+                            Connections {
+                                target: stage
+                                function onEnhanceBarOpenChanged() {
+                                    if (stage.enhanceBarOpen)
+                                        tiltSlider.syncFromBackend()
+                                }
+                            }
+
+                            background: Item {
+                                x: tiltSlider.leftPadding
+                                y: tiltSlider.topPadding + tiltSlider.availableHeight / 2 - 4
+                                width: tiltSlider.availableWidth
+                                height: 8
+
+                                Rectangle {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    width: parent.width
+                                    height: 3
+                                    radius: 1
+                                    color: "#2a2c38"
+                                }
+
+                                Rectangle {
+                                    anchors.centerIn: parent
+                                    width: 1
+                                    height: 8
+                                    color: "#4d5064"
+                                }
+
+                                Rectangle {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    x: Math.min(0.5, tiltSlider.visualPosition) * parent.width
+                                    width: Math.abs(tiltSlider.visualPosition - 0.5) * parent.width
+                                    height: 3
+                                    radius: 1
+                                    color: theme.accent
+                                }
+                            }
+
+                            handle: Rectangle {
+                                x: tiltSlider.leftPadding + tiltSlider.visualPosition * (tiltSlider.availableWidth - width)
+                                y: tiltSlider.topPadding + (tiltSlider.availableHeight - height) / 2
+                                implicitWidth: 11
+                                implicitHeight: 11
+                                radius: Math.min(6, theme.radius)
+                                color: tiltSlider.pressed ? theme.accent : "#e6e7ef"
+                                border.width: 1
+                                border.color: theme.accent
+                            }
+                        }
+
+                        FolioButton {
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: "+"
+                            variant: "ghost"
+                            compact: true
+                            implicitHeight: 22
+                            implicitWidth: 22
+                            leftPadding: 2
+                            rightPadding: 2
+                            tooltipText: qsTr("Tilt +0.5°")
+                            enabled: !backend.busy && backend.selectedPageIndex >= 0
+                            onClicked: backend.nudgePageFineAngle(backend.selectedPageIndex, 0.5)
+                        }
+
+                        Label {
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: 44
+                            horizontalAlignment: Text.AlignHCenter
+                            font.pixelSize: 11
+                            font.family: "monospace"
+                            text: {
+                                var a = tiltSlider.pressed ? tiltSlider.value : backend.selectedPageFineAngle
+                                return (a > 0.05 ? "+" : "") + a.toFixed(1) + "°"
+                            }
+                            color: Math.abs(tiltSlider.pressed ? tiltSlider.value : backend.selectedPageFineAngle) >= 0.05
+                                   ? theme.accent
+                                   : "#8c8e9b"
+                        }
+
+                        FolioButton {
+                            anchors.verticalCenter: parent.verticalCenter
+                            visible: Math.abs(backend.selectedPageFineAngle) >= 0.05
+                            text: "0°"
+                            variant: "ghost"
+                            compact: true
+                            implicitHeight: 22
+                            leftPadding: 4
+                            rightPadding: 4
+                            tooltipText: qsTr("Reset tilt")
+                            enabled: !backend.busy && backend.selectedPageIndex >= 0
+                            onClicked: backend.setPageFineAngle(backend.selectedPageIndex, 0.0)
+                        }
+                    }
+                }
+
+                // Tone / Appearance segmented pill
+                Rectangle {
+                    height: 28
+                    width: toneRow.implicitWidth + 4
+                    radius: Math.min(4, theme.radius)
+                    color: "#181920"
+                    border.color: "#272934"
+
+                    Row {
+                        id: toneRow
+                        anchors.centerIn: parent
+                        spacing: 2
+
+                        FolioButton {
+                            text: qsTr("Original")
+                            variant: "segment"
+                            compact: true
+                            implicitHeight: 22
+                            active: backend.selectedPageEnhanceMode === "none"
+                            enabled: !backend.busy && backend.selectedPageIndex >= 0
+                            onClicked: backend.setPageEnhanceMode(backend.selectedPageIndex, "none")
+                        }
+                        FolioButton {
+                            text: qsTr("Whiten")
+                            variant: "segment"
+                            compact: true
+                            implicitHeight: 22
+                            active: backend.selectedPageEnhanceMode === "document"
+                            enabled: !backend.busy && backend.selectedPageIndex >= 0
+                            onClicked: backend.setPageEnhanceMode(backend.selectedPageIndex, "document")
+                        }
+                        FolioButton {
+                            text: qsTr("Crisp B&W")
+                            variant: "segment"
+                            compact: true
+                            implicitHeight: 22
+                            active: backend.selectedPageEnhanceMode === "bw"
+                            enabled: !backend.busy && backend.selectedPageIndex >= 0
+                            onClicked: backend.setPageEnhanceMode(backend.selectedPageIndex, "bw")
+                        }
+                    }
+                }
+
+                // Batch actions
+                FolioButton {
+                    visible: backend.pageCount > 1
+                    text: qsTr("Apply All")
+                    variant: "secondary"
+                    compact: true
+                    tooltipText: qsTr("Apply tone mode to all pages")
+                    enabled: !backend.busy
+                    onClicked: backend.applyEnhanceModeToAll(backend.selectedPageEnhanceMode)
+                }
+
+                FolioButton {
+                    visible: backend.pageCount > 1
+                    text: qsTr("Deskew All")
+                    variant: "secondary"
+                    compact: true
+                    tooltipText: qsTr("Auto-deskew all pages")
+                    enabled: !backend.busy
+                    onClicked: backend.autoDeskewAllPages()
+                }
+
+                FolioButton {
+                    visible: backend.pageCount > 0
+                    text: qsTr("Remove Blanks")
+                    variant: "secondary"
+                    compact: true
+                    tooltipText: qsTr("Detect and remove blank pages")
+                    enabled: !backend.busy
+                    onClicked: backend.removeBlankPages()
                 }
             }
         }
@@ -169,6 +447,8 @@ Rectangle {
                 asynchronous: true
                 cache: false
                 smooth: true
+                transformOrigin: Item.Center
+                rotation: tiltSlider.pressed ? (tiltSlider.value - backend.selectedPageFineAngle) : 0
                 source: backend.selectedPreviewUrl
             }
 

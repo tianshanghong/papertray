@@ -11,6 +11,17 @@ struct PageItem {
     int rotation = 0;
     int dpi = 300;
     bool startsNewDoc = false;
+    double fineAngle = 0.0;
+    QString enhanceMode; // "", "none", "document", "bw"
+};
+
+struct OcrOptions {
+    QString language;
+    bool autoRotate = true;
+    bool deskew = true;
+    QString cleanMode = QStringLiteral("ocr"); // "off", "ocr", "final"
+    int optimizeLevel = 1;                     // 0..3
+    int jobs = 0;
 };
 
 // Naming, PDF assembly, OCR, and local/SMB archiving operations.
@@ -46,6 +57,8 @@ public:
                           QString *errorOut);
     static bool renderPdfPages(const QString &pdfPath, const QString &outputDir, int dpi,
                                QStringList *imagePathsOut, QString *errorOut);
+    static bool runOcr(const QString &inputPdf, const QString &outputPdf, const OcrOptions &opts,
+                       QString *errorOut);
     static bool runOcr(const QString &inputPdf, const QString &outputPdf, const QString &lang,
                        bool clean, QString *errorOut, int jobs = 0);
 

@@ -1,6 +1,7 @@
 #include "cli.h"
 #include "archiver.h"
 #include "backend.h"
+#include "enhancer.h"
 #include "scanner.h"
 
 #include <QCoreApplication>
@@ -14,6 +15,8 @@
 #include <QJsonObject>
 #include <QTemporaryDir>
 #include <QTimer>
+#include <algorithm>
+#include <cmath>
 #include <cstdio>
 
 namespace {
@@ -51,8 +54,12 @@ void printUsage() {
         "    --dest <path|smb://...>           Override archive destination\n"
         "    --ocr / --no-ocr                  Enable or disable OCR\n"
         "    --lang <codes>                    Tesseract OCR languages (e.g. chi_sim+eng)\n"
+        "    --enhance <none|document|bw>      Page tone enhancement mode\n"
+        "    --deskew / --no-deskew            Enable or disable auto-deskew\n"
+        "    --skip-blank / --no-skip-blank    Skip blank pages when scanning\n"
+        "    --optimize <0-3>                  OCR PDF compression level\n"
         "  archive <pdf> [options] [--json]    OCR and archive an existing PDF\n"
-        "    (supports --date, --subject, --sender, --subfolder, --dest, --ocr/--no-ocr, --lang)\n"
+        "    (supports --date, --subject, --sender, --subfolder, --dest, --ocr/--no-ocr, --lang, --optimize)\n"
         "  skill [install]                     Print agent skill or install to ~/.agents/skills/folio"));
 }
 
@@ -75,6 +82,12 @@ struct CliOptions {
     bool ocrSet = false;
     bool ocrEnabled = true;
     QString lang;
+    QString enhanceMode;
+    bool deskewSet = false;
+    bool deskewEnabled = true;
+    bool skipBlankSet = false;
+    bool skipBlankEnabled = false;
+    int optimizeLevel = -1;
 };
 
 bool parseCliArgs(const QStringList &args, CliOptions *out, QString *errorOut) {
@@ -167,6 +180,37 @@ bool parseCliArgs(const QStringList &args, CliOptions *out, QString *errorOut) {
         } else if (arg == QStringLiteral("--lang")) {
             out->lang = requireValue(arg);
             if (!errorOut->isEmpty()) return false;
+        } else if (arg == QStringLiteral("--enhance")) {
+            const QString val = requireValue(arg).trimmed().toLower();
+            if (!errorOut->isEmpty()) return false;
+            if (val != QStringLiteral("none") && val != QStringLiteral("document") &&
+                val != QStringLiteral("whiten") && val != QStringLiteral("bw") &&
+                val != QStringLiteral("binarize")) {
+                *errorOut = QStringLiteral("Invalid enhance mode (expected none, document, or bw): %1").arg(val);
+                return false;
+            }
+            out->enhanceMode = PageEnhancer::normalizeEnhanceMode(val);
+        } else if (arg == QStringLiteral("--deskew")) {
+            out->deskewSet = true;
+            out->deskewEnabled = true;
+        } else if (arg == QStringLiteral("--no-deskew")) {
+            out->deskewSet = true;
+            out->deskewEnabled = false;
+        } else if (arg == QStringLiteral("--skip-blank")) {
+            out->skipBlankSet = true;
+            out->skipBlankEnabled = true;
+        } else if (arg == QStringLiteral("--no-skip-blank")) {
+            out->skipBlankSet = true;
+            out->skipBlankEnabled = false;
+        } else if (arg == QStringLiteral("--optimize")) {
+            const QString val = requireValue(arg);
+            if (!errorOut->isEmpty()) return false;
+            bool ok = false;
+            out->optimizeLevel = val.toInt(&ok);
+            if (!ok || out->optimizeLevel < 0 || out->optimizeLevel > 3) {
+                *errorOut = QStringLiteral("Invalid optimize level (expected 0-3): %1").arg(val);
+                return false;
+            }
         } else if (arg.startsWith(QLatin1Char('-'))) {
             *errorOut = QStringLiteral("Unknown option: %1").arg(arg);
             return false;
@@ -249,9 +293,16 @@ int cmdStatus(const CliOptions &opts) {
         root.insert(QStringLiteral("archiveDestination"), backend.archiveDestination());
         root.insert(QStringLiteral("defaultSubfolder"), backend.defaultSubfolder());
         root.insert(QStringLiteral("namingTemplate"), backend.namingTemplate());
+        root.insert(QStringLiteral("autoDeskew"), backend.autoDeskew());
+        root.insert(QStringLiteral("defaultEnhanceMode"), backend.defaultEnhanceMode());
+        root.insert(QStringLiteral("skipBlankPages"), backend.skipBlankPages());
         root.insert(QStringLiteral("ocrEnabled"), backend.ocrEnabled());
         root.insert(QStringLiteral("ocrLanguage"), backend.ocrLanguage());
         root.insert(QStringLiteral("ocrClean"), backend.ocrClean());
+        root.insert(QStringLiteral("ocrAutoRotate"), backend.ocrAutoRotate());
+        root.insert(QStringLiteral("ocrDeskew"), backend.ocrDeskew());
+        root.insert(QStringLiteral("ocrCleanMode"), backend.ocrCleanMode());
+        root.insert(QStringLiteral("ocrOptimize"), backend.ocrOptimize());
         root.insert(QStringLiteral("selectedScannerId"), backend.selectedScannerId());
         QJsonObject tools;
         tools.insert(QStringLiteral("scanimage"), scanimage);
@@ -306,7 +357,13 @@ int cmdArchive(const CliOptions &opts) {
     QString uploadPdf = inputPdf;
     if (doOcr) {
         const QString ocrPdf = tempDir.filePath(QStringLiteral("ocr.pdf"));
-        if (!Archiver::runOcr(inputPdf, ocrPdf, lang, backend.ocrClean(), &error)) {
+        OcrOptions ocrOpts;
+        ocrOpts.language = lang;
+        ocrOpts.autoRotate = backend.ocrAutoRotate();
+        ocrOpts.deskew = opts.deskewSet ? opts.deskewEnabled : backend.ocrDeskew();
+        ocrOpts.cleanMode = backend.ocrCleanMode();
+        ocrOpts.optimizeLevel = (opts.optimizeLevel >= 0) ? opts.optimizeLevel : backend.ocrOptimize();
+        if (!Archiver::runOcr(inputPdf, ocrPdf, ocrOpts, &error)) {
             printErr(error);
             return 1;
         }
@@ -410,9 +467,37 @@ int cmdScan(const CliOptions &opts) {
         return 1;
     }
 
+    const QString enhanceMode = opts.enhanceMode.isEmpty()
+                                    ? PageEnhancer::normalizeEnhanceMode(backend.defaultEnhanceMode())
+                                    : opts.enhanceMode;
+    const bool doAutoDeskew = opts.deskewSet ? opts.deskewEnabled : backend.autoDeskew();
+    const bool doSkipBlank = opts.skipBlankSet ? opts.skipBlankEnabled : backend.skipBlankPages();
+
     QList<PageItem> pages;
-    for (int i = 0; i < scannedFiles.size(); ++i)
-        pages.append({i + 1, scannedFiles.at(i), 0, dpi});
+    int skippedBlanks = 0;
+    for (int i = 0; i < scannedFiles.size(); ++i) {
+        PageItem item;
+        item.id = i + 1;
+        item.imagePath = scannedFiles.at(i);
+        item.rotation = 0;
+        item.dpi = dpi;
+        item.enhanceMode = enhanceMode;
+        if (doAutoDeskew || doSkipBlank) {
+            const PageAnalysisResult res = PageEnhancer::analyzePageFile(item.imagePath, 0, doAutoDeskew, doSkipBlank);
+            if (doSkipBlank && res.isBlank) {
+                ++skippedBlanks;
+                continue;
+            }
+            if (doAutoDeskew)
+                item.fineAngle = res.skewAngle;
+        }
+        pages.append(item);
+    }
+
+    if (pages.isEmpty()) {
+        printErr(QStringLiteral("All scanned pages were blank and skipped."));
+        return 1;
+    }
 
     const QString rawPdf = tempDir.filePath(QStringLiteral("raw.pdf"));
     QString error;
@@ -432,7 +517,16 @@ int cmdScan(const CliOptions &opts) {
     QString uploadPdf = rawPdf;
     if (doOcr) {
         const QString ocrPdf = tempDir.filePath(QStringLiteral("ocr.pdf"));
-        if (!Archiver::runOcr(rawPdf, ocrPdf, lang, backend.ocrClean(), &error)) {
+        const bool anyFineAngle = std::any_of(pages.cbegin(), pages.cend(), [](const PageItem &p) {
+            return std::abs(PageEnhancer::clampFineAngle(p.fineAngle)) >= 0.05;
+        });
+        OcrOptions ocrOpts;
+        ocrOpts.language = lang;
+        ocrOpts.autoRotate = backend.ocrAutoRotate();
+        ocrOpts.deskew = (opts.deskewSet ? opts.deskewEnabled : backend.ocrDeskew()) && !anyFineAngle;
+        ocrOpts.cleanMode = backend.ocrCleanMode();
+        ocrOpts.optimizeLevel = (opts.optimizeLevel >= 0) ? opts.optimizeLevel : backend.ocrOptimize();
+        if (!Archiver::runOcr(rawPdf, ocrPdf, ocrOpts, &error)) {
             printErr(error);
             return 1;
         }
@@ -449,6 +543,7 @@ int cmdScan(const CliOptions &opts) {
         QJsonObject root;
         root.insert(QStringLiteral("ok"), true);
         root.insert(QStringLiteral("pages"), pages.size());
+        root.insert(QStringLiteral("skippedBlanks"), skippedBlanks);
         root.insert(QStringLiteral("filename"), filename);
         root.insert(QStringLiteral("location"), archivedLocation);
         root.insert(QStringLiteral("ocr"), doOcr);

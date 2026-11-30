@@ -103,6 +103,18 @@ ApplicationWindow {
         }
     }
     Shortcut {
+        sequence: "Ctrl+Shift+C"
+        context: Qt.ApplicationShortcut
+        enabled: !settingsDialog.opened && !confirmDialog.opened && !win.helpVisible && backend.pageCount > 0
+        onActivated: backend.copyDocumentPdfToClipboard()
+    }
+    Shortcut {
+        sequence: "Ctrl+Shift+S"
+        context: Qt.ApplicationShortcut
+        enabled: !settingsDialog.opened && !confirmDialog.opened && !win.helpVisible && backend.pageCount > 0
+        onActivated: backend.saveDocumentPdfAs()
+    }
+    Shortcut {
         sequences: [StandardKey.Undo]
         context: Qt.ApplicationShortcut
         enabled: !win.textInputActive
@@ -131,6 +143,18 @@ ApplicationWindow {
         context: Qt.ApplicationShortcut
         enabled: !win.textInputActive && !settingsDialog.opened && !confirmDialog.opened
         onActivated: backend.combineSides()
+    }
+    Shortcut {
+        sequence: "D"
+        context: Qt.ApplicationShortcut
+        enabled: !win.textInputActive && !settingsDialog.opened && !confirmDialog.opened && !win.helpVisible && backend.pageCount > 0
+        onActivated: backend.autoDeskewPage(backend.selectedPageIndex)
+    }
+    Shortcut {
+        sequence: "E"
+        context: Qt.ApplicationShortcut
+        enabled: !win.textInputActive && !settingsDialog.opened && !confirmDialog.opened && !win.helpVisible && backend.pageCount > 0
+        onActivated: pagePreview.toggleEnhanceBar()
     }
     Shortcut {
         sequences: [StandardKey.Delete, "Backspace"]
@@ -522,6 +546,7 @@ ApplicationWindow {
                         }
 
                         PagePreview {
+                            id: pagePreview
                             Layout.fillWidth: true
                             Layout.fillHeight: true
                             compact: win.compactLayout
@@ -573,8 +598,17 @@ ApplicationWindow {
             anchors.centerIn: parent
             modal: true
             width: Math.min(parent.width - 32, 400)
+            Material.theme: Material.Dark
+            Material.background: "#15161d"
             Material.roundedScale: theme.radius
             property string mode: "clear"
+
+            background: Rectangle {
+                color: "#15161d"
+                border.width: 1
+                border.color: "#2b2d3b"
+                radius: Math.min(8, theme.radius)
+            }
 
             function openForClear() {
                 mode = "clear"

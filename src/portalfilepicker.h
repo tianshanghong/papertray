@@ -15,15 +15,19 @@ public:
 
     void pickImportFiles(const QString &title) override;
     void pickFolder(const QString &title) override;
+    void pickSaveFile(const QString &title, const QString &suggestedName) override;
 
 private slots:
     void onPortalResponse(uint response, const QVariantMap &results);
 
 private:
-    void openRequest(const QString &title, bool directory, bool multiple);
+    enum class RequestKind { OpenFiles, OpenFolder, SaveFile };
+
+    void sendPortalRequest(RequestKind kind, const QString &method, const QString &title,
+                           QVariantMap options);
     void disconnectRequest();
 
     QString m_requestPath;
-    bool m_expectingDirectory = false;
+    RequestKind m_requestKind = RequestKind::OpenFiles;
     int m_counter = 0;
 };

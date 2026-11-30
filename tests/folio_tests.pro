@@ -9,6 +9,7 @@ HEADERS += \
     ../src/ainamer.h \
     ../src/archiver.h \
     ../src/backend.h \
+    ../src/enhancer.h \
     ../src/filepicker.h \
     ../src/portalfilepicker.h \
     ../src/scanner.h \
@@ -20,6 +21,7 @@ SOURCES += \
     ../src/ainamer.cpp \
     ../src/archiver.cpp \
     ../src/backend.cpp \
+    ../src/enhancer.cpp \
     ../src/portalfilepicker.cpp \
     ../src/scanner.cpp \
     ../src/theme.cpp \
