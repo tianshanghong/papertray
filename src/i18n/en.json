@@ -1,0 +1,17 @@
+{
+  "%n pages": { "one": "%n page", "other": "%n pages" },
+  "You have %n page(s) that have not been archived yet.": {
+    "one": "You have %n page that has not been archived yet.",
+    "other": "You have %n pages that have not been archived yet."
+  },
+  "This removes all %n page(s) from the current workspace.": {
+    "one": "This removes %n page from the current workspace.",
+    "other": "This removes all %n pages from the current workspace."
+  },
+  "Scanned %n pages.": { "one": "Scanned %n page.", "other": "Scanned %n pages." },
+  "Imported %n pages.": { "one": "Imported %n page.", "other": "Imported %n pages." },
+  "Scanned %n back pages and interleaved with fronts.": {
+    "one": "Scanned %n back page and interleaved with fronts.",
+    "other": "Scanned %n back pages and interleaved with fronts."
+  }
+}

@@ -1,0 +1,698 @@
+#include "archiver.h"
+
+#include <QDateTime>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QImage>
+#include <QPageLayout>
+#include <QPageSize>
+#include <QPainter>
+#include <QPdfWriter>
+#include <QProcess>
+#include <QRegularExpression>
+#include <QSaveFile>
+#include <QStandardPaths>
+#include <QTransform>
+#include <QUrl>
+
+namespace {
+
+bool runCommand(const QString &program, const QStringList &args, int timeoutMs,
+                QString *stdoutOut, QString *stderrOut, int *exitCodeOut = nullptr) {
+    QProcess proc;
+    proc.setProcessEnvironment(Archiver::enrichedEnvironment());
+    proc.start(program, args);
+    if (!proc.waitForStarted(5000)) {
+        if (stderrOut)
+            *stderrOut = proc.errorString();
+        return false;
+    }
+    if (!proc.waitForFinished(timeoutMs)) {
+        proc.kill();
+        proc.waitForFinished(1000);
+        if (stderrOut)
+            *stderrOut = QObject::tr("Operation timed out.");
+        return false;
+    }
+    if (stdoutOut)
+        *stdoutOut = QString::fromUtf8(proc.readAllStandardOutput());
+    if (stderrOut)
+        *stderrOut = QString::fromUtf8(proc.readAllStandardError()).trimmed();
+    if (exitCodeOut)
+        *exitCodeOut = proc.exitCode();
+    return proc.exitStatus() == QProcess::NormalExit && proc.exitCode() == 0;
+}
+
+bool looksLikeSmbAuthError(const QString &err) {
+    const QString lower = err.toLower();
+    return lower.contains(QStringLiteral("permission denied")) ||
+           lower.contains(QStringLiteral("authentication")) ||
+           lower.contains(QStringLiteral("password")) ||
+           lower.contains(QStringLiteral("login")) ||
+           lower.contains(QStringLiteral("not authorized")) ||
+           lower.contains(QStringLiteral("failed to mount windows share"));
+}
+
+QString encodedSmbUrl(const QUrl &url) {
+    return QString::fromUtf8(url.toEncoded());
+}
+
+bool ensureSmbMounted(const QString &smbUri, QString *errorOut, bool *authNeededOut) {
+    const QString gio = Archiver::findExecutable(QStringLiteral("gio"));
+    if (gio.isEmpty()) {
+        if (errorOut)
+            *errorOut = QObject::tr("gio command not found. Install glib2 and gvfs-smb for SMB support.");
+        return false;
+    }
+
+    const QString rootUri = Archiver::smbShareRoot(smbUri);
+    if (rootUri.isEmpty()) {
+        if (errorOut)
+            *errorOut = QObject::tr("Invalid SMB address. Expected smb://server/share[/folder]");
+        return false;
+    }
+
+    QString out, err;
+    if (runCommand(gio, {QStringLiteral("info"), rootUri}, 10000, &out, &err))
+        return true;
+
+    // Attempt silent mount reusing saved GNOME Keyring / GVFS credentials.
+    if (runCommand(gio, {QStringLiteral("mount"), rootUri}, 15000, &out, &err)) {
+        if (runCommand(gio, {QStringLiteral("info"), rootUri}, 10000, &out, &err))
+            return true;
+    }
+
+    if (authNeededOut)
+        *authNeededOut = looksLikeSmbAuthError(err) || err.contains(QStringLiteral("Operation not supported"), Qt::CaseInsensitive);
+    if (errorOut) {
+        *errorOut = err.isEmpty()
+                        ? QObject::tr("Unable to connect to SMB share %1.").arg(Archiver::displayDestination(rootUri))
+                        : err;
+    }
+    return false;
+}
+
+bool gioPathExists(const QString &gio, const QString &uri, bool *isDirOut = nullptr) {
+    QString out, err;
+    if (!runCommand(gio, {QStringLiteral("info"), QStringLiteral("-a"), QStringLiteral("standard::type"), uri},
+                    10000, &out, &err)) {
+        return false;
+    }
+    if (isDirOut)
+        *isDirOut = out.contains(QStringLiteral("type: directory"));
+    return true;
+}
+
+qint64 gioFileSize(const QString &gio, const QString &uri) {
+    QString out, err;
+    if (!runCommand(gio, {QStringLiteral("info"), QStringLiteral("-a"), QStringLiteral("standard::size"), uri},
+                    10000, &out, &err)) {
+        return -1;
+    }
+    const QRegularExpression re(QStringLiteral(R"re(standard::size:\s*(\d+))re"));
+    const auto m = re.match(out);
+    return m.hasMatch() ? m.captured(1).toLongLong() : -1;
+}
+
+bool ensureSmbDirectory(const QString &gio, const QString &dirUri, QString *errorOut) {
+    bool isDir = false;
+    if (gioPathExists(gio, dirUri, &isDir)) {
+        if (isDir)
+            return true;
+        if (errorOut)
+            *errorOut = QObject::tr("Target path exists on SMB share and is not a folder.");
+        return false;
+    }
+
+    const QUrl fullUrl(dirUri);
+    const QString shareRoot = Archiver::smbShareRoot(dirUri);
+    const QUrl rootUrl(shareRoot);
+
+    QStringList rootSegs = rootUrl.path().split('/', Qt::SkipEmptyParts);
+    QStringList allSegs = fullUrl.path().split('/', Qt::SkipEmptyParts);
+    QString current = shareRoot;
+
+    for (int i = rootSegs.size(); i < allSegs.size(); ++i) {
+        current = Archiver::joinDestination(current, allSegs.at(i));
+        if (!gioPathExists(gio, current)) {
+            QString out, err;
+            if (!runCommand(gio, {QStringLiteral("mkdir"), current}, 10000, &out, &err)) {
+                if (errorOut)
+                    *errorOut = err.isEmpty() ? QObject::tr("Failed to create folder on SMB share.") : err;
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+QString splitStem(const QString &filename, QString *extOut) {
+    const int dot = filename.lastIndexOf(QLatin1Char('.'));
+    if (dot > 0) {
+        if (extOut)
+            *extOut = filename.mid(dot);
+        return filename.left(dot);
+    }
+    if (extOut)
+        *extOut = QString();
+    return filename;
+}
+
+} // namespace
+
+QProcessEnvironment Archiver::enrichedEnvironment() {
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    const QString home = QDir::homePath();
+    const QStringList extra{
+        home + QStringLiteral("/.local/share/mise/shims"),
+        home + QStringLiteral("/.local/bin"),
+        QStringLiteral("/usr/local/bin"),
+        QStringLiteral("/usr/bin"),
+        QStringLiteral("/bin"),
+    };
+    const QString current = env.value(QStringLiteral("PATH"));
+    QStringList parts = extra;
+    for (const QString &p : current.split(QLatin1Char(':'), Qt::SkipEmptyParts)) {
+        if (!parts.contains(p))
+            parts.append(p);
+    }
+    env.insert(QStringLiteral("PATH"), parts.join(QLatin1Char(':')));
+    return env;
+}
+
+QString Archiver::findExecutable(const QString &name) {
+    const QString path = enrichedEnvironment().value(QStringLiteral("PATH"));
+    return QStandardPaths::findExecutable(name, path.split(QLatin1Char(':'), Qt::SkipEmptyParts));
+}
+
+QString Archiver::sanitizeSegment(const QString &text) {
+    QString clean = text;
+    clean.remove(QRegularExpression(QStringLiteral(R"re([\\/:*?"<>|\x00-\x1F])re")));
+    clean.replace(QRegularExpression(QStringLiteral(R"re(\s+)re")), QStringLiteral(" "));
+    clean = clean.trimmed();
+    while (clean.startsWith(QLatin1Char('.')))
+        clean.remove(0, 1);
+    while (clean.endsWith(QLatin1Char('.')))
+        clean.chop(1);
+    return clean.trimmed();
+}
+
+QString Archiver::formatFilename(const QString &templateStr, const QString &date,
+                                 const QString &subject, const QString &sender) {
+    QString tpl = templateStr.trimmed();
+    if (tpl.isEmpty())
+        tpl = QStringLiteral("{date}_{subject}_{sender}");
+    if (tpl.endsWith(QStringLiteral(".pdf"), Qt::CaseInsensitive))
+        tpl.chop(4);
+
+    const QString sDate = sanitizeSegment(date);
+    const QString sSubject = sanitizeSegment(subject);
+    const QString sSender = sanitizeSegment(sender);
+
+    QString out = tpl;
+    out.replace(QStringLiteral("{date}"), sDate);
+    out.replace(QStringLiteral("{subject}"), sSubject);
+    out.replace(QStringLiteral("{sender}"), sSender);
+
+    // Collapse separators left behind when optional placeholders are empty.
+    out.replace(QRegularExpression(QStringLiteral(R"re(_{2,})re")), QStringLiteral("_"));
+    out.replace(QRegularExpression(QStringLiteral(R"re((\s*-\s*){2,})re")), QStringLiteral(" - "));
+    out.replace(QRegularExpression(QStringLiteral(R"re(^[\s_-]+|[\s_-]+$)re")), QString());
+
+    // If both subject and sender are blank and only date remains, give a clean fallback word.
+    if (out.isEmpty()) {
+        out = QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd")) + QStringLiteral("_Document");
+    } else if (out == sDate && !sDate.isEmpty() && sSubject.isEmpty() && sSender.isEmpty()) {
+        out += QStringLiteral("_Document");
+    }
+
+    return out + QStringLiteral(".pdf");
+}
+
+bool Archiver::isSmbDestination(const QString &dest) {
+    return dest.trimmed().startsWith(QStringLiteral("smb://"), Qt::CaseInsensitive);
+}
+
+QString Archiver::normalizeSmbUri(const QString &rawUri) {
+    const QUrl url(rawUri.trimmed(), QUrl::TolerantMode);
+    if (!url.isValid() || url.scheme().compare(QStringLiteral("smb"), Qt::CaseInsensitive) != 0)
+        return {};
+    return encodedSmbUrl(url);
+}
+
+QString Archiver::smbShareRoot(const QString &smbUri) {
+    QUrl url(smbUri.trimmed(), QUrl::TolerantMode);
+    if (!url.isValid() || url.scheme().compare(QStringLiteral("smb"), Qt::CaseInsensitive) != 0 ||
+        url.host().isEmpty()) {
+        return {};
+    }
+    const QStringList segs = url.path().split('/', Qt::SkipEmptyParts);
+    if (segs.isEmpty())
+        return {};
+
+    QUrl root;
+    root.setScheme(QStringLiteral("smb"));
+    if (!url.userName().isEmpty())
+        root.setUserName(url.userName());
+    root.setHost(url.host());
+    if (url.port() > 0)
+        root.setPort(url.port());
+    root.setPath(QLatin1Char('/') + segs.first());
+    return encodedSmbUrl(root);
+}
+
+QString Archiver::displayDestination(const QString &dest) {
+    if (!isSmbDestination(dest))
+        return dest;
+    const QUrl url(dest, QUrl::TolerantMode);
+    return url.isValid() ? url.toDisplayString() : dest;
+}
+
+QString Archiver::joinDestination(const QString &base, const QString &subfolder, const QString &filename) {
+    if (isSmbDestination(base)) {
+        QUrl url(base.trimmed(), QUrl::TolerantMode);
+        QStringList segs = url.path().split('/', Qt::SkipEmptyParts);
+        for (const QString &part : subfolder.split('/', Qt::SkipEmptyParts)) {
+            if (!part.trimmed().isEmpty())
+                segs.append(part.trimmed());
+        }
+        if (!filename.trimmed().isEmpty())
+            segs.append(filename.trimmed());
+        url.setPath(QLatin1Char('/') + segs.join(QLatin1Char('/')));
+        return encodedSmbUrl(url);
+    }
+
+    QString path = QDir::cleanPath(base);
+    if (!subfolder.trimmed().isEmpty())
+        path = QDir(path).filePath(subfolder.trimmed());
+    if (!filename.trimmed().isEmpty())
+        path = QDir(path).filePath(filename.trimmed());
+    return QDir::cleanPath(path);
+}
+
+QStringList Archiver::availableOcrLangs() {
+    const QString tesseract = findExecutable(QStringLiteral("tesseract"));
+    if (tesseract.isEmpty())
+        return {};
+    QString out, err;
+    if (!runCommand(tesseract, {QStringLiteral("--list-langs")}, 5000, &out, &err))
+        return {};
+    QStringList langs;
+    for (const QString &line : out.split('\n', Qt::SkipEmptyParts)) {
+        const QString trimmed = line.trimmed();
+        if (trimmed.isEmpty() || trimmed.startsWith(QStringLiteral("List of available"), Qt::CaseInsensitive))
+            continue;
+        if (trimmed != QStringLiteral("osd"))
+            langs.append(trimmed);
+    }
+    return langs;
+}
+
+QString Archiver::detectDefaultOcrLang() {
+    const QStringList langs = availableOcrLangs();
+    if (langs.contains(QStringLiteral("chi_sim")) && langs.contains(QStringLiteral("eng")))
+        return QStringLiteral("chi_sim+eng");
+    if (langs.contains(QStringLiteral("eng")))
+        return QStringLiteral("eng");
+    if (!langs.isEmpty())
+        return langs.first();
+    return QStringLiteral("eng");
+}
+
+bool Archiver::ensureDestinationReady(const QString &dest, QString *errorOut, bool *authNeededOut) {
+    if (authNeededOut)
+        *authNeededOut = false;
+
+    const QString trimmed = dest.trimmed();
+    if (trimmed.isEmpty()) {
+        if (errorOut)
+            *errorOut = QObject::tr("Archive destination is empty.");
+        return false;
+    }
+
+    if (isSmbDestination(trimmed)) {
+        const QString normalized = normalizeSmbUri(trimmed);
+        if (!ensureSmbMounted(normalized, errorOut, authNeededOut))
+            return false;
+        const QString gio = findExecutable(QStringLiteral("gio"));
+        return ensureSmbDirectory(gio, normalized, errorOut);
+    }
+
+    QDir dir(trimmed);
+    if (!dir.exists() && !dir.mkpath(QStringLiteral("."))) {
+        if (errorOut)
+            *errorOut = QObject::tr("Unable to create archive directory: %1").arg(trimmed);
+        return false;
+    }
+    if (!QFileInfo(trimmed).isWritable()) {
+        if (errorOut)
+            *errorOut = QObject::tr("Archive directory is not writable: %1").arg(trimmed);
+        return false;
+    }
+    return true;
+}
+
+QStringList Archiver::listSubfolders(const QString &dest, QString *errorOut, bool *authNeededOut) {
+    if (authNeededOut)
+        *authNeededOut = false;
+
+    const QString trimmed = dest.trimmed();
+    if (trimmed.isEmpty())
+        return {};
+
+    if (isSmbDestination(trimmed)) {
+        const QString normalized = normalizeSmbUri(trimmed);
+        if (!ensureSmbMounted(normalized, errorOut, authNeededOut))
+            return {};
+
+        const QString gio = findExecutable(QStringLiteral("gio"));
+        if (!ensureSmbDirectory(gio, normalized, errorOut))
+            return {};
+
+        QString out, err;
+        if (!runCommand(gio, {QStringLiteral("list"), QStringLiteral("-a"), QStringLiteral("standard::type"), normalized},
+                        10000, &out, &err)) {
+            if (errorOut)
+                *errorOut = err.isEmpty() ? QObject::tr("Could not list SMB subfolders.") : err;
+            return {};
+        }
+
+        QStringList folders;
+        for (const QString &line : out.split('\n', Qt::SkipEmptyParts)) {
+            const QStringList cols = line.split('\t');
+            if (cols.size() < 3)
+                continue;
+            const QString name = cols.at(0).trimmed();
+            const QString attrs = cols.mid(2).join(QStringLiteral("\t"));
+            if (!name.isEmpty() && !name.startsWith(QLatin1Char('.')) &&
+                attrs.contains(QStringLiteral("(directory)"), Qt::CaseInsensitive)) {
+                folders.append(name);
+            }
+        }
+        folders.sort(Qt::CaseInsensitive);
+        return folders;
+    }
+
+    QDir dir(trimmed);
+    if (!dir.exists())
+        return {};
+    QStringList folders = dir.entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name | QDir::IgnoreCase);
+    folders.erase(std::remove_if(folders.begin(), folders.end(),
+                                 [](const QString &s) { return s.startsWith(QLatin1Char('.')); }),
+                  folders.end());
+    return folders;
+}
+
+bool Archiver::createSubfolder(const QString &dest, const QString &name, QString *errorOut, bool *authNeededOut) {
+    const QString cleanName = sanitizeSegment(name);
+    if (cleanName.isEmpty()) {
+        if (errorOut)
+            *errorOut = QObject::tr("Folder name cannot be empty.");
+        return false;
+    }
+    if (!ensureDestinationReady(dest, errorOut, authNeededOut))
+        return false;
+
+    const QString full = joinDestination(dest, cleanName);
+    if (isSmbDestination(dest)) {
+        const QString gio = findExecutable(QStringLiteral("gio"));
+        return ensureSmbDirectory(gio, full, errorOut);
+    }
+
+    if (!QDir().mkpath(full)) {
+        if (errorOut)
+            *errorOut = QObject::tr("Unable to create subfolder: %1").arg(full);
+        return false;
+    }
+    return true;
+}
+
+bool Archiver::assemblePdf(const QList<PageItem> &pages, const QString &outputPath, QString *errorOut) {
+    if (pages.isEmpty()) {
+        if (errorOut)
+            *errorOut = QObject::tr("There are no pages to archive.");
+        return false;
+    }
+
+    const QString tempPath = outputPath + QStringLiteral(".part");
+    QFile::remove(tempPath);
+
+    QPdfWriter writer(tempPath);
+    writer.setCreator(QStringLiteral("Folio"));
+    writer.setResolution(300);
+
+    QPainter painter;
+    for (int i = 0; i < pages.size(); ++i) {
+        const PageItem &page = pages.at(i);
+        QImage img(page.imagePath);
+        if (img.isNull()) {
+            if (errorOut)
+                *errorOut = QObject::tr("Failed to read page image: %1").arg(page.imagePath);
+            QFile::remove(tempPath);
+            return false;
+        }
+
+        const int rot = ((page.rotation % 360) + 360) % 360;
+        if (rot != 0) {
+            QTransform transform;
+            transform.rotate(rot);
+            img = img.transformed(transform, Qt::SmoothTransformation);
+        }
+
+        const int dpi = page.dpi > 0 ? page.dpi : 300;
+        const QSizeF pts(img.width() * 72.0 / dpi, img.height() * 72.0 / dpi);
+        const QPageLayout layout(QPageSize(pts, QPageSize::Point), QPageLayout::Portrait, QMarginsF(0, 0, 0, 0));
+
+        if (!writer.setPageLayout(layout)) {
+            if (errorOut)
+                *errorOut = QObject::tr("Failed to set PDF page layout.");
+            QFile::remove(tempPath);
+            return false;
+        }
+
+        if (i == 0) {
+            if (!painter.begin(&writer)) {
+                if (errorOut)
+                    *errorOut = QObject::tr("Failed to create PDF file: %1").arg(outputPath);
+                QFile::remove(tempPath);
+                return false;
+            }
+        } else {
+            if (!writer.newPage()) {
+                if (errorOut)
+                    *errorOut = QObject::tr("Failed to add page %1 to PDF.").arg(i + 1);
+                painter.end();
+                QFile::remove(tempPath);
+                return false;
+            }
+        }
+
+        painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
+        painter.drawImage(QRect(0, 0, writer.width(), writer.height()), img);
+    }
+
+    painter.end();
+
+    if (QFileInfo(tempPath).size() <= 0) {
+        if (errorOut)
+            *errorOut = QObject::tr("Generated PDF is empty.");
+        QFile::remove(tempPath);
+        return false;
+    }
+
+    QFile::remove(outputPath);
+    if (!QFile::rename(tempPath, outputPath)) {
+        if (errorOut)
+            *errorOut = QObject::tr("Unable to finalize PDF file: %1").arg(outputPath);
+        QFile::remove(tempPath);
+        return false;
+    }
+    return true;
+}
+
+bool Archiver::renderPdfPages(const QString &pdfPath, const QString &outputDir, int dpi,
+                              QStringList *imagePathsOut, QString *errorOut) {
+    const QString pdftoppm = findExecutable(QStringLiteral("pdftoppm"));
+    if (pdftoppm.isEmpty()) {
+        if (errorOut)
+            *errorOut = QObject::tr("pdftoppm was not found. Please install poppler.");
+        return false;
+    }
+
+    QDir().mkpath(outputDir);
+    const QString stamp = QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd_HHmmss_zzz"));
+    const QString prefix = outputDir + QStringLiteral("/import_%1").arg(stamp);
+
+    QString out, err;
+    if (!runCommand(pdftoppm,
+                    {QStringLiteral("-png"), QStringLiteral("-r"), QString::number(dpi), pdfPath, prefix},
+                    180000, &out, &err)) {
+        if (errorOut)
+            *errorOut = err.isEmpty() ? QObject::tr("Failed to render PDF pages.") : err;
+        return false;
+    }
+
+    const QString basePrefix = QStringLiteral("import_%1-").arg(stamp);
+    QDir dir(outputDir);
+    const QStringList files = dir.entryList({basePrefix + QStringLiteral("*.png")}, QDir::Files, QDir::Name);
+    if (files.isEmpty()) {
+        if (errorOut)
+            *errorOut = QObject::tr("The PDF contains no renderable pages.");
+        return false;
+    }
+
+    if (imagePathsOut) {
+        imagePathsOut->clear();
+        for (const QString &f : files)
+            imagePathsOut->append(dir.filePath(f));
+    }
+    return true;
+}
+
+bool Archiver::runOcr(const QString &inputPdf, const QString &outputPdf, const QString &lang,
+                      bool clean, QString *errorOut) {
+    const QString ocrmypdf = findExecutable(QStringLiteral("ocrmypdf"));
+    if (ocrmypdf.isEmpty()) {
+        if (errorOut)
+            *errorOut = QObject::tr("ocrmypdf was not found. Install it or disable OCR before archiving.");
+        return false;
+    }
+
+    QStringList args{
+        QStringLiteral("-l"), lang.trimmed().isEmpty() ? detectDefaultOcrLang() : lang.trimmed(),
+        QStringLiteral("--rotate-pages"),
+        QStringLiteral("--deskew"),
+        QStringLiteral("--skip-text"),
+        QStringLiteral("--optimize"), QStringLiteral("1"),
+        QStringLiteral("--output-type"), QStringLiteral("pdfa"),
+    };
+    if (clean)
+        args << QStringLiteral("--clean");
+    args << inputPdf << outputPdf;
+
+    QString out, err;
+    if (!runCommand(ocrmypdf, args, 300000, &out, &err)) {
+        if (errorOut)
+            *errorOut = err.isEmpty() ? QObject::tr("OCR processing failed.") : err;
+        return false;
+    }
+
+    if (QFileInfo(outputPdf).size() <= 0) {
+        if (errorOut)
+            *errorOut = QObject::tr("OCR output file is empty.");
+        return false;
+    }
+    return true;
+}
+
+bool Archiver::archiveFile(const QString &localPdfPath, const QString &destDir,
+                           const QString &desiredFilename, QString *archivedLocationOut,
+                           QString *errorOut, bool *authNeededOut) {
+    const QFileInfo srcInfo(localPdfPath);
+    if (!srcInfo.exists() || srcInfo.size() <= 0) {
+        if (errorOut)
+            *errorOut = QObject::tr("Source PDF is missing or empty.");
+        return false;
+    }
+
+    if (!ensureDestinationReady(destDir, errorOut, authNeededOut))
+        return false;
+
+    QString ext;
+    const QString stem = splitStem(desiredFilename, &ext);
+    if (ext.isEmpty())
+        ext = QStringLiteral(".pdf");
+
+    if (isSmbDestination(destDir)) {
+        const QString gio = findExecutable(QStringLiteral("gio"));
+        QString targetUri = joinDestination(destDir, {}, desiredFilename);
+        if (gioPathExists(gio, targetUri)) {
+            const QString ts = QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd-HHmmss"));
+            targetUri = joinDestination(destDir, {}, QStringLiteral("%1_%2%3").arg(stem, ts, ext));
+            int n = 2;
+            while (gioPathExists(gio, targetUri)) {
+                targetUri = joinDestination(destDir, {}, QStringLiteral("%1_%2_%3%4").arg(stem, ts).arg(n).arg(ext));
+                ++n;
+            }
+        }
+
+        QString out, err;
+        if (!runCommand(gio, {QStringLiteral("copy"), localPdfPath, targetUri}, 120000, &out, &err)) {
+            if (authNeededOut)
+                *authNeededOut = looksLikeSmbAuthError(err);
+            if (errorOut)
+                *errorOut = err.isEmpty() ? QObject::tr("Failed to upload file to SMB share.") : err;
+            return false;
+        }
+
+        const qint64 remoteSize = gioFileSize(gio, targetUri);
+        if (remoteSize != srcInfo.size()) {
+            runCommand(gio, {QStringLiteral("remove"), targetUri}, 10000, &out, &err);
+            if (errorOut)
+                *errorOut = QObject::tr("Upload size verification failed (expected %1 bytes, got %2).")
+                                .arg(srcInfo.size())
+                                .arg(remoteSize);
+            return false;
+        }
+
+        if (archivedLocationOut)
+            *archivedLocationOut = displayDestination(targetUri);
+        return true;
+    }
+
+    QString targetPath = joinDestination(destDir, {}, desiredFilename);
+    if (QFileInfo::exists(targetPath)) {
+        const QString ts = QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd-HHmmss"));
+        targetPath = joinDestination(destDir, {}, QStringLiteral("%1_%2%3").arg(stem, ts, ext));
+        int n = 2;
+        while (QFileInfo::exists(targetPath)) {
+            targetPath = joinDestination(destDir, {}, QStringLiteral("%1_%2_%3%4").arg(stem, ts).arg(n).arg(ext));
+            ++n;
+        }
+    }
+
+    const QFileInfo targetInfo(targetPath);
+    const QString tempTarget = targetInfo.dir().filePath(QStringLiteral(".folio.tmp.%1.pdf")
+                                                             .arg(QDateTime::currentMSecsSinceEpoch()));
+    QFile::remove(tempTarget);
+    if (!QFile::copy(localPdfPath, tempTarget)) {
+        if (errorOut)
+            *errorOut = QObject::tr("Failed to write file to %1").arg(targetInfo.absolutePath());
+        return false;
+    }
+
+    if (QFileInfo(tempTarget).size() != srcInfo.size()) {
+        QFile::remove(tempTarget);
+        if (errorOut)
+            *errorOut = QObject::tr("Copied file size mismatch at %1").arg(targetPath);
+        return false;
+    }
+
+    if (!QFile::rename(tempTarget, targetPath)) {
+        QFile::remove(tempTarget);
+        if (errorOut)
+            *errorOut = QObject::tr("Unable to finalize file at %1").arg(targetPath);
+        return false;
+    }
+
+    if (archivedLocationOut)
+        *archivedLocationOut = targetPath;
+    return true;
+}
+
+bool Archiver::openLocation(const QString &location, QString *errorOut) {
+    const QString gio = findExecutable(QStringLiteral("gio"));
+    if (!gio.isEmpty()) {
+        const QString arg = isSmbDestination(location) ? normalizeSmbUri(location) : location;
+        if (QProcess::startDetached(gio, {QStringLiteral("open"), arg}))
+            return true;
+    }
+    const QString xdgOpen = findExecutable(QStringLiteral("xdg-open"));
+    if (!xdgOpen.isEmpty() && QProcess::startDetached(xdgOpen, {location}))
+        return true;
+
+    if (errorOut)
+        *errorOut = QObject::tr("No desktop opener (gio / xdg-open) is available.");
+    return false;
+}

@@ -1,0 +1,27 @@
+QT += core gui qml quick quickcontrols2 dbus
+
+CONFIG += c++17 release
+TARGET = folio
+TEMPLATE = app
+
+HEADERS += \
+    src/archiver.h \
+    src/backend.h \
+    src/cli.h \
+    src/filepicker.h \
+    src/portalfilepicker.h \
+    src/scanner.h \
+    src/theme.h \
+    src/translator.h
+
+SOURCES += \
+    src/main.cpp \
+    src/archiver.cpp \
+    src/backend.cpp \
+    src/cli.cpp \
+    src/portalfilepicker.cpp \
+    src/scanner.cpp \
+    src/theme.cpp \
+    src/translator.cpp
+
+RESOURCES += src/resources.qrc

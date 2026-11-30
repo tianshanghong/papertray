@@ -1,0 +1,559 @@
+#include "cli.h"
+#include "archiver.h"
+#include "backend.h"
+#include "scanner.h"
+
+#include <QCoreApplication>
+#include <QDate>
+#include <QDir>
+#include <QEventLoop>
+#include <QFile>
+#include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QTemporaryDir>
+#include <QTimer>
+#include <cstdio>
+
+namespace {
+
+void printOut(const QString &text) {
+    std::fprintf(stdout, "%s\n", text.toUtf8().constData());
+}
+
+void printErr(const QString &text) {
+    std::fprintf(stderr, "%s\n", text.toUtf8().constData());
+}
+
+void printJson(const QJsonObject &obj) {
+    printOut(QString::fromUtf8(QJsonDocument(obj).toJson(QJsonDocument::Indented)).trimmed());
+}
+
+void printUsage() {
+    printOut(QStringLiteral(
+        "Usage: folio [command] [options]\n\n"
+        "App:\n"
+        "  open [file]                         Open Folio GUI, optionally importing a PDF/image\n\n"
+        "Headless commands:\n"
+        "  scanners [--all] [--json]           List available scanners\n"
+        "  status [--json]                     Show config, dependencies, and archive target\n"
+        "  scan [options] [--json]             Scan pages, OCR, and archive to destination\n"
+        "    --device <id>                     Scanner device ID (defaults to saved/first)\n"
+        "    --source <Flatbed|ADF>            Paper source\n"
+        "    --mode <Color|Gray>               Color mode\n"
+        "    --resolution <dpi>                Scan resolution in DPI\n"
+        "    --date <YYYY-MM-DD>               Document date (default today)\n"
+        "    --subject <text>                  Document subject\n"
+        "    --sender <text>                   Document sender\n"
+        "    --subfolder <name>                Archive subfolder\n"
+        "    --dest <path|smb://...>           Override archive destination\n"
+        "    --ocr / --no-ocr                  Enable or disable OCR\n"
+        "    --lang <codes>                    Tesseract OCR languages (e.g. chi_sim+eng)\n"
+        "  archive <pdf> [options] [--json]    OCR and archive an existing PDF\n"
+        "    (supports --date, --subject, --sender, --subfolder, --dest, --ocr/--no-ocr, --lang)\n"
+        "  skill [install]                     Print agent skill or install to ~/.agents/skills/folio"));
+}
+
+struct CliOptions {
+    QString command;
+    QStringList positional;
+    bool json = false;
+    bool allScanners = false;
+    QString device;
+    QString source;
+    QString mode;
+    int resolution = 0;
+    QString date;
+    QString subject;
+    QString sender;
+    QString subfolder;
+    bool subfolderSet = false;
+    QString dest;
+    bool ocrSet = false;
+    bool ocrEnabled = true;
+    QString lang;
+};
+
+bool parseCliArgs(const QStringList &args, CliOptions *out, QString *errorOut) {
+    if (args.size() <= 1) {
+        out->command = QStringLiteral("open");
+        return true;
+    }
+
+    int idx = 1;
+    const QString first = args.at(idx);
+    if (first == QStringLiteral("-h") || first == QStringLiteral("--help") || first == QStringLiteral("help")) {
+        out->command = QStringLiteral("help");
+        return true;
+    }
+    if (first == QStringLiteral("-v") || first == QStringLiteral("--version") || first == QStringLiteral("version")) {
+        out->command = QStringLiteral("version");
+        return true;
+    }
+
+    if (first == QStringLiteral("scanners") || first == QStringLiteral("status") ||
+        first == QStringLiteral("scan") || first == QStringLiteral("archive") ||
+        first == QStringLiteral("skill") || first == QStringLiteral("open")) {
+        out->command = first;
+        ++idx;
+    } else {
+        out->command = QStringLiteral("open");
+    }
+
+    auto requireValue = [&](const QString &flag) -> QString {
+        if (idx + 1 >= args.size()) {
+            *errorOut = QStringLiteral("Missing value for %1").arg(flag);
+            return {};
+        }
+        ++idx;
+        return args.at(idx);
+    };
+
+    for (; idx < args.size(); ++idx) {
+        const QString &arg = args.at(idx);
+        if (arg == QStringLiteral("-h") || arg == QStringLiteral("--help")) {
+            out->command = QStringLiteral("help");
+            return true;
+        } else if (arg == QStringLiteral("--json")) {
+            out->json = true;
+        } else if (arg == QStringLiteral("--all")) {
+            out->allScanners = true;
+        } else if (arg == QStringLiteral("--ocr")) {
+            out->ocrSet = true;
+            out->ocrEnabled = true;
+        } else if (arg == QStringLiteral("--no-ocr")) {
+            out->ocrSet = true;
+            out->ocrEnabled = false;
+        } else if (arg == QStringLiteral("--device")) {
+            out->device = requireValue(arg);
+            if (!errorOut->isEmpty()) return false;
+        } else if (arg == QStringLiteral("--source")) {
+            out->source = requireValue(arg);
+            if (!errorOut->isEmpty()) return false;
+        } else if (arg == QStringLiteral("--mode")) {
+            out->mode = requireValue(arg);
+            if (!errorOut->isEmpty()) return false;
+        } else if (arg == QStringLiteral("--resolution")) {
+            const QString val = requireValue(arg);
+            if (!errorOut->isEmpty()) return false;
+            bool ok = false;
+            out->resolution = val.toInt(&ok);
+            if (!ok || out->resolution <= 0) {
+                *errorOut = QStringLiteral("Invalid resolution: %1").arg(val);
+                return false;
+            }
+        } else if (arg == QStringLiteral("--date")) {
+            out->date = requireValue(arg);
+            if (!errorOut->isEmpty()) return false;
+        } else if (arg == QStringLiteral("--subject")) {
+            out->subject = requireValue(arg);
+            if (!errorOut->isEmpty()) return false;
+        } else if (arg == QStringLiteral("--sender")) {
+            out->sender = requireValue(arg);
+            if (!errorOut->isEmpty()) return false;
+        } else if (arg == QStringLiteral("--subfolder")) {
+            out->subfolder = requireValue(arg);
+            out->subfolderSet = true;
+            if (!errorOut->isEmpty()) return false;
+        } else if (arg == QStringLiteral("--dest")) {
+            out->dest = requireValue(arg);
+            if (!errorOut->isEmpty()) return false;
+        } else if (arg == QStringLiteral("--lang")) {
+            out->lang = requireValue(arg);
+            if (!errorOut->isEmpty()) return false;
+        } else if (arg.startsWith(QLatin1Char('-'))) {
+            *errorOut = QStringLiteral("Unknown option: %1").arg(arg);
+            return false;
+        } else {
+            out->positional.append(arg);
+        }
+    }
+
+    return true;
+}
+
+int cmdScanners(const CliOptions &opts) {
+    Scanner scanner;
+    QList<ScannerDevice> result;
+    QString error;
+    bool finished = false;
+
+    QEventLoop loop;
+    QTimer timer;
+    timer.setSingleShot(true);
+    timer.setInterval(30000);
+    QObject::connect(&timer, &QTimer::timeout, &loop, [&]() {
+        error = QStringLiteral("Timed out waiting for scanner discovery.");
+        finished = true;
+        loop.quit();
+    });
+    QObject::connect(&scanner, &Scanner::devicesDiscovered, &loop, [&](const QList<ScannerDevice> &devs) {
+        result = devs;
+        finished = true;
+        loop.quit();
+    });
+    QObject::connect(&scanner, &Scanner::discoveryFailed, &loop, [&](const QString &err) {
+        error = err;
+        finished = true;
+        loop.quit();
+    });
+
+    timer.start();
+    scanner.discoverDevices(opts.allScanners);
+    if (!finished)
+        loop.exec();
+
+    if (!error.isEmpty()) {
+        printErr(error);
+        return 1;
+    }
+
+    if (opts.json) {
+        QJsonArray arr;
+        for (const auto &d : result) {
+            QJsonObject o;
+            o.insert(QStringLiteral("id"), d.id);
+            o.insert(QStringLiteral("name"), d.name);
+            o.insert(QStringLiteral("displayLabel"), d.displayLabel);
+            o.insert(QStringLiteral("type"), d.type);
+            arr.append(o);
+        }
+        QJsonObject root;
+        root.insert(QStringLiteral("scanners"), arr);
+        printJson(root);
+    } else {
+        for (const auto &d : result)
+            printOut(QStringLiteral("%1\t%2").arg(d.id, d.displayLabel));
+    }
+    return 0;
+}
+
+int cmdStatus(const CliOptions &opts) {
+    Backend backend;
+    const QString scanimage = Archiver::findExecutable(QStringLiteral("scanimage"));
+    const QString ocrmypdf = Archiver::findExecutable(QStringLiteral("ocrmypdf"));
+    const QString gio = Archiver::findExecutable(QStringLiteral("gio"));
+    const QString pdftoppm = Archiver::findExecutable(QStringLiteral("pdftoppm"));
+    const QStringList langs = Archiver::availableOcrLangs();
+
+    if (opts.json) {
+        QJsonObject root;
+        root.insert(QStringLiteral("version"), QCoreApplication::applicationVersion());
+        root.insert(QStringLiteral("configFile"), backend.configFilePath());
+        root.insert(QStringLiteral("archiveDestination"), backend.archiveDestination());
+        root.insert(QStringLiteral("defaultSubfolder"), backend.defaultSubfolder());
+        root.insert(QStringLiteral("namingTemplate"), backend.namingTemplate());
+        root.insert(QStringLiteral("ocrEnabled"), backend.ocrEnabled());
+        root.insert(QStringLiteral("ocrLanguage"), backend.ocrLanguage());
+        root.insert(QStringLiteral("ocrClean"), backend.ocrClean());
+        root.insert(QStringLiteral("selectedScannerId"), backend.selectedScannerId());
+        QJsonObject tools;
+        tools.insert(QStringLiteral("scanimage"), scanimage);
+        tools.insert(QStringLiteral("ocrmypdf"), ocrmypdf);
+        tools.insert(QStringLiteral("gio"), gio);
+        tools.insert(QStringLiteral("pdftoppm"), pdftoppm);
+        root.insert(QStringLiteral("tools"), tools);
+        root.insert(QStringLiteral("ocrLangs"), QJsonArray::fromStringList(langs));
+        printJson(root);
+    } else {
+        printOut(QStringLiteral("Config: %1").arg(backend.configFilePath()));
+        printOut(QStringLiteral("Destination: %1").arg(backend.archiveDestinationDisplay()));
+        printOut(QStringLiteral("Subfolder: %1").arg(backend.defaultSubfolder()));
+        printOut(QStringLiteral("Template: %1").arg(backend.namingTemplate()));
+        printOut(QStringLiteral("OCR: %1 (%2)").arg(backend.ocrEnabled() ? QStringLiteral("enabled") : QStringLiteral("disabled"),
+                                                    backend.ocrLanguage()));
+        printOut(QStringLiteral("scanimage: %1").arg(scanimage.isEmpty() ? QStringLiteral("missing") : scanimage));
+        printOut(QStringLiteral("ocrmypdf: %1").arg(ocrmypdf.isEmpty() ? QStringLiteral("missing") : ocrmypdf));
+    }
+    return 0;
+}
+
+int cmdArchive(const CliOptions &opts) {
+    if (opts.positional.isEmpty()) {
+        printErr(QStringLiteral("Usage: folio archive <pdf> [options]"));
+        return 1;
+    }
+
+    const QString inputPdf = opts.positional.first();
+    if (!QFileInfo::exists(inputPdf)) {
+        printErr(QStringLiteral("File not found: %1").arg(inputPdf));
+        return 1;
+    }
+
+    Backend backend;
+    const QString date = opts.date.isEmpty() ? QDate::currentDate().toString(QStringLiteral("yyyy-MM-dd")) : opts.date;
+    const QString baseDest = opts.dest.isEmpty() ? backend.archiveDestination() : opts.dest;
+    const QString subfolder = opts.subfolderSet ? opts.subfolder : backend.defaultSubfolder();
+    const QString destDir = Archiver::joinDestination(baseDest, subfolder);
+    const QString filename = Archiver::formatFilename(backend.namingTemplate(), date, opts.subject, opts.sender);
+    const bool doOcr = opts.ocrSet ? opts.ocrEnabled : backend.ocrEnabled();
+    const QString lang = opts.lang.isEmpty() ? backend.ocrLanguage() : opts.lang;
+
+    QString error;
+    bool authNeeded = false;
+    if (!Archiver::ensureDestinationReady(destDir, &error, &authNeeded)) {
+        printErr(error);
+        return 1;
+    }
+
+    QTemporaryDir tempDir;
+    QString uploadPdf = inputPdf;
+    if (doOcr) {
+        const QString ocrPdf = tempDir.filePath(QStringLiteral("ocr.pdf"));
+        if (!Archiver::runOcr(inputPdf, ocrPdf, lang, backend.ocrClean(), &error)) {
+            printErr(error);
+            return 1;
+        }
+        uploadPdf = ocrPdf;
+    }
+
+    QString archivedLocation;
+    if (!Archiver::archiveFile(uploadPdf, destDir, filename, &archivedLocation, &error, &authNeeded)) {
+        printErr(error);
+        return 1;
+    }
+
+    if (opts.json) {
+        QJsonObject root;
+        root.insert(QStringLiteral("ok"), true);
+        root.insert(QStringLiteral("filename"), filename);
+        root.insert(QStringLiteral("location"), archivedLocation);
+        root.insert(QStringLiteral("ocr"), doOcr);
+        printJson(root);
+    } else {
+        printOut(archivedLocation);
+    }
+    return 0;
+}
+
+int cmdScan(const CliOptions &opts) {
+    Backend backend;
+    Scanner scanner;
+
+    QString deviceId = opts.device.isEmpty() ? backend.selectedScannerId() : opts.device;
+    if (deviceId.isEmpty()) {
+        QList<ScannerDevice> devices;
+        QString err;
+        QEventLoop loop;
+        QObject::connect(&scanner, &Scanner::devicesDiscovered, &loop, [&](const QList<ScannerDevice> &d) {
+            devices = d;
+            loop.quit();
+        });
+        QObject::connect(&scanner, &Scanner::discoveryFailed, &loop, [&](const QString &e) {
+            err = e;
+            loop.quit();
+        });
+        scanner.discoverDevices(false);
+        loop.exec();
+        if (!err.isEmpty()) {
+            printErr(err);
+            return 1;
+        }
+        if (devices.isEmpty()) {
+            printErr(QStringLiteral("No scanners found."));
+            return 1;
+        }
+        deviceId = devices.first().id;
+    }
+
+    ScannerOptions scanOpts;
+    {
+        QString probeErr;
+        QEventLoop loop;
+        QObject::connect(&scanner, &Scanner::optionsProbed, &loop, [&](const QString &, const ScannerOptions &o) {
+            scanOpts = o;
+            loop.quit();
+        });
+        QObject::connect(&scanner, &Scanner::probeFailed, &loop, [&](const QString &, const QString &e) {
+            probeErr = e;
+            loop.quit();
+        });
+        scanner.probeDeviceOptions(deviceId);
+        loop.exec();
+    }
+
+    const QString reqSource = opts.source.isEmpty() ? backend.scanSource() : opts.source;
+    const bool useAdf = reqSource.compare(QStringLiteral("ADF"), Qt::CaseInsensitive) == 0 && scanOpts.hasAdf;
+    const QString sourceOpt = useAdf ? scanOpts.adfOption : scanOpts.flatbedOption;
+    const QString reqMode = opts.mode.isEmpty() ? backend.scanMode() : opts.mode;
+    const QString modeOpt = reqMode.compare(QStringLiteral("Gray"), Qt::CaseInsensitive) == 0
+                                ? scanOpts.grayOption
+                                : scanOpts.colorOption;
+    const int dpi = opts.resolution > 0 ? opts.resolution : backend.scanDpi();
+
+    QTemporaryDir tempDir;
+    QStringList scannedFiles;
+    QString scanError;
+    {
+        QEventLoop loop;
+        QObject::connect(&scanner, &Scanner::scanCompleted, &loop, [&](const QStringList &files) {
+            scannedFiles = files;
+            loop.quit();
+        });
+        QObject::connect(&scanner, &Scanner::scanFailed, &loop, [&](const QString &e) {
+            scanError = e;
+            loop.quit();
+        });
+        scanner.scanPages(deviceId, sourceOpt, useAdf, modeOpt, dpi, tempDir.path());
+        loop.exec();
+    }
+
+    if (!scanError.isEmpty() || scannedFiles.isEmpty()) {
+        printErr(scanError.isEmpty() ? QStringLiteral("No pages were scanned.") : scanError);
+        return 1;
+    }
+
+    QList<PageItem> pages;
+    for (int i = 0; i < scannedFiles.size(); ++i)
+        pages.append({i + 1, scannedFiles.at(i), 0, dpi});
+
+    const QString rawPdf = tempDir.filePath(QStringLiteral("raw.pdf"));
+    QString error;
+    if (!Archiver::assemblePdf(pages, rawPdf, &error)) {
+        printErr(error);
+        return 1;
+    }
+
+    const QString date = opts.date.isEmpty() ? QDate::currentDate().toString(QStringLiteral("yyyy-MM-dd")) : opts.date;
+    const QString baseDest = opts.dest.isEmpty() ? backend.archiveDestination() : opts.dest;
+    const QString subfolder = opts.subfolderSet ? opts.subfolder : backend.defaultSubfolder();
+    const QString destDir = Archiver::joinDestination(baseDest, subfolder);
+    const QString filename = Archiver::formatFilename(backend.namingTemplate(), date, opts.subject, opts.sender);
+    const bool doOcr = opts.ocrSet ? opts.ocrEnabled : backend.ocrEnabled();
+    const QString lang = opts.lang.isEmpty() ? backend.ocrLanguage() : opts.lang;
+
+    QString uploadPdf = rawPdf;
+    if (doOcr) {
+        const QString ocrPdf = tempDir.filePath(QStringLiteral("ocr.pdf"));
+        if (!Archiver::runOcr(rawPdf, ocrPdf, lang, backend.ocrClean(), &error)) {
+            printErr(error);
+            return 1;
+        }
+        uploadPdf = ocrPdf;
+    }
+
+    QString archivedLocation;
+    if (!Archiver::archiveFile(uploadPdf, destDir, filename, &archivedLocation, &error)) {
+        printErr(error);
+        return 1;
+    }
+
+    if (opts.json) {
+        QJsonObject root;
+        root.insert(QStringLiteral("ok"), true);
+        root.insert(QStringLiteral("pages"), pages.size());
+        root.insert(QStringLiteral("filename"), filename);
+        root.insert(QStringLiteral("location"), archivedLocation);
+        root.insert(QStringLiteral("ocr"), doOcr);
+        printJson(root);
+    } else {
+        printOut(archivedLocation);
+    }
+    return 0;
+}
+
+int cmdSkill(const CliOptions &opts) {
+    QFile file(QStringLiteral(":/skill/SKILL.md"));
+    if (!file.open(QIODevice::ReadOnly)) {
+        printErr(QStringLiteral("Bundled skill file is missing."));
+        return 1;
+    }
+    const QByteArray content = file.readAll();
+
+    if (!opts.positional.isEmpty() && opts.positional.first() == QStringLiteral("install")) {
+        const QString agentsDir = QDir::homePath() + QStringLiteral("/.agents/skills/folio");
+        if (!QDir().mkpath(agentsDir)) {
+            printErr(QStringLiteral("Unable to create %1").arg(agentsDir));
+            return 1;
+        }
+        const QString skillPath = QDir(agentsDir).filePath(QStringLiteral("SKILL.md"));
+        QFile out(skillPath);
+        if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate) || out.write(content) != content.size()) {
+            printErr(QStringLiteral("Failed to write %1").arg(skillPath));
+            return 1;
+        }
+        out.close();
+
+        const QString claudeSkills = QDir::homePath() + QStringLiteral("/.claude/skills");
+        QDir().mkpath(claudeSkills);
+        const QString linkPath = QDir(claudeSkills).filePath(QStringLiteral("folio"));
+        QFile::remove(linkPath);
+        QFile::link(agentsDir, linkPath);
+
+        if (opts.json) {
+            QJsonObject root;
+            root.insert(QStringLiteral("installed"), skillPath);
+            root.insert(QStringLiteral("linked"), linkPath);
+            printJson(root);
+        } else {
+            printOut(QStringLiteral("Installed skill to %1").arg(skillPath));
+        }
+        return 0;
+    }
+
+    printOut(QString::fromUtf8(content));
+    return 0;
+}
+
+} // namespace
+
+bool shouldRunHeadless(int argc, char *argv[]) {
+    if (argc <= 1)
+        return false;
+    const QString first = QString::fromLocal8Bit(argv[1]);
+    return first == QStringLiteral("scanners") ||
+           first == QStringLiteral("status") ||
+           first == QStringLiteral("scan") ||
+           first == QStringLiteral("archive") ||
+           first == QStringLiteral("skill") ||
+           first == QStringLiteral("help") ||
+           first == QStringLiteral("--help") ||
+           first == QStringLiteral("-h") ||
+           first == QStringLiteral("--version") ||
+           first == QStringLiteral("-v") ||
+           first == QStringLiteral("version");
+}
+
+QString initialOpenFileArg(int argc, char *argv[]) {
+    if (argc <= 1)
+        return {};
+    const QString first = QString::fromLocal8Bit(argv[1]);
+    if (first == QStringLiteral("open")) {
+        return argc > 2 ? QString::fromLocal8Bit(argv[2]) : QString();
+    }
+    if (!first.startsWith(QLatin1Char('-')) && QFileInfo::exists(first))
+        return first;
+    return {};
+}
+
+int runHeadlessCli(QGuiApplication &app) {
+    CliOptions opts;
+    QString err;
+    if (!parseCliArgs(app.arguments(), &opts, &err)) {
+        printErr(err);
+        return 1;
+    }
+
+    if (opts.command == QStringLiteral("help")) {
+        printUsage();
+        return 0;
+    }
+    if (opts.command == QStringLiteral("version")) {
+        printOut(QStringLiteral("folio %1").arg(QCoreApplication::applicationVersion()));
+        return 0;
+    }
+    if (opts.command == QStringLiteral("scanners"))
+        return cmdScanners(opts);
+    if (opts.command == QStringLiteral("status"))
+        return cmdStatus(opts);
+    if (opts.command == QStringLiteral("archive"))
+        return cmdArchive(opts);
+    if (opts.command == QStringLiteral("scan"))
+        return cmdScan(opts);
+    if (opts.command == QStringLiteral("skill"))
+        return cmdSkill(opts);
+
+    printUsage();
+    return 1;
+}

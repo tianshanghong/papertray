@@ -1,0 +1,278 @@
+#pragma once
+
+#include "archiver.h"
+#include "filepicker.h"
+#include "scanner.h"
+
+#include <QHash>
+#include <QMutex>
+#include <QObject>
+#include <QQuickImageProvider>
+#include <QTemporaryDir>
+#include <QThread>
+#include <QVariantList>
+
+class PageImageProvider : public QQuickImageProvider {
+public:
+    PageImageProvider();
+
+    void setPaths(const QHash<int, QString> &paths);
+    QImage requestImage(const QString &id, QSize *size, const QSize &requestedSize) override;
+
+private:
+    QMutex m_mutex;
+    QHash<int, QString> m_paths;
+};
+
+class Backend : public QObject {
+    Q_OBJECT
+
+    Q_PROPERTY(QVariantList scanners READ scanners NOTIFY scannersChanged)
+    Q_PROPERTY(QString selectedScannerId READ selectedScannerId WRITE setSelectedScannerId NOTIFY scannerSelectionChanged)
+    Q_PROPERTY(int selectedScannerIndex READ selectedScannerIndex NOTIFY scannerSelectionChanged)
+    Q_PROPERTY(bool discoveringScanners READ discoveringScanners NOTIFY discoveringScannersChanged)
+    Q_PROPERTY(bool scannerProbed READ scannerProbed NOTIFY scannerOptionsChanged)
+    Q_PROPERTY(bool hasFlatbed READ hasFlatbed NOTIFY scannerOptionsChanged)
+    Q_PROPERTY(bool hasAdf READ hasAdf NOTIFY scannerOptionsChanged)
+    Q_PROPERTY(bool supportsColor READ supportsColor NOTIFY scannerOptionsChanged)
+    Q_PROPERTY(bool supportsGray READ supportsGray NOTIFY scannerOptionsChanged)
+    Q_PROPERTY(QVariantList availableResolutions READ availableResolutions NOTIFY scannerOptionsChanged)
+
+    Q_PROPERTY(QString scanSource READ scanSource WRITE setScanSource NOTIFY scanParamsChanged)
+    Q_PROPERTY(QString scanMode READ scanMode WRITE setScanMode NOTIFY scanParamsChanged)
+    Q_PROPERTY(int scanDpi READ scanDpi WRITE setScanDpi NOTIFY scanParamsChanged)
+
+    Q_PROPERTY(QVariantList pagesModel READ pagesModel NOTIFY pagesChanged)
+    Q_PROPERTY(int pageCount READ pageCount NOTIFY pagesChanged)
+    Q_PROPERTY(int selectedPageIndex READ selectedPageIndex WRITE selectPage NOTIFY selectedPageChanged)
+    Q_PROPERTY(QString selectedPreviewUrl READ selectedPreviewUrl NOTIFY selectedPageChanged)
+    Q_PROPERTY(int selectedPageRotation READ selectedPageRotation NOTIFY selectedPageChanged)
+    Q_PROPERTY(bool canCombineSides READ canCombineSides NOTIFY pagesChanged)
+    Q_PROPERTY(bool canUndo READ canUndo NOTIFY historyChanged)
+    Q_PROPERTY(bool canRedo READ canRedo NOTIFY historyChanged)
+    Q_PROPERTY(bool hasUnsavedWork READ hasUnsavedWork NOTIFY documentStateChanged)
+
+    Q_PROPERTY(QString dateText READ dateText WRITE setDateText NOTIFY namingChanged)
+    Q_PROPERTY(QString subject READ subject WRITE setSubject NOTIFY namingChanged)
+    Q_PROPERTY(QString sender READ sender WRITE setSender NOTIFY namingChanged)
+    Q_PROPERTY(QString previewFilename READ previewFilename NOTIFY namingChanged)
+
+    Q_PROPERTY(QString archiveDestination READ archiveDestination NOTIFY settingsChanged)
+    Q_PROPERTY(QString archiveDestinationDisplay READ archiveDestinationDisplay NOTIFY settingsChanged)
+    Q_PROPERTY(bool isSmbArchive READ isSmbArchive NOTIFY settingsChanged)
+    Q_PROPERTY(QString defaultSubfolder READ defaultSubfolder NOTIFY settingsChanged)
+    Q_PROPERTY(QString namingTemplate READ namingTemplate NOTIFY settingsChanged)
+    Q_PROPERTY(bool ocrEnabled READ ocrEnabled WRITE setOcrEnabled NOTIFY settingsChanged)
+    Q_PROPERTY(QString ocrLanguage READ ocrLanguage NOTIFY settingsChanged)
+    Q_PROPERTY(bool ocrClean READ ocrClean NOTIFY settingsChanged)
+    Q_PROPERTY(QStringList availableOcrLangs READ availableOcrLangs CONSTANT)
+    Q_PROPERTY(QStringList recentSenders READ recentSenders NOTIFY settingsChanged)
+
+    Q_PROPERTY(QString selectedSubfolder READ selectedSubfolder WRITE setSelectedSubfolder NOTIFY subfolderChanged)
+    Q_PROPERTY(QStringList subfolders READ subfolders NOTIFY subfoldersChanged)
+
+    Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
+    Q_PROPERTY(bool scanning READ scanning NOTIFY busyChanged)
+    Q_PROPERTY(QString busyMessage READ busyMessage NOTIFY busyChanged)
+    Q_PROPERTY(QString errorMessage READ errorMessage NOTIFY statusChanged)
+    Q_PROPERTY(bool smbAuthNeeded READ smbAuthNeeded NOTIFY statusChanged)
+    Q_PROPERTY(QString statusMessage READ statusMessage NOTIFY statusChanged)
+    Q_PROPERTY(QString lastArchivedLocation READ lastArchivedLocation NOTIFY statusChanged)
+
+public:
+    explicit Backend(const QString &configDirectory = {}, FilePicker *picker = nullptr,
+                     QObject *parent = nullptr);
+    ~Backend() override;
+
+    PageImageProvider *imageProvider() const { return m_imageProvider; }
+    void setImageProviderOwned() { m_providerOwnedByEngine = true; }
+
+    QVariantList scanners() const;
+    QString selectedScannerId() const { return m_selectedScannerId; }
+    void setSelectedScannerId(const QString &id);
+    int selectedScannerIndex() const;
+    bool discoveringScanners() const { return m_discoveringScanners; }
+    bool scannerProbed() const { return m_scannerProbed; }
+    bool hasFlatbed() const { return m_currentOptions.hasFlatbed; }
+    bool hasAdf() const { return m_currentOptions.hasAdf; }
+    bool supportsColor() const { return m_currentOptions.supportsColor; }
+    bool supportsGray() const { return m_currentOptions.supportsGray; }
+    QVariantList availableResolutions() const;
+
+    QString scanSource() const { return m_scanSource; }
+    void setScanSource(const QString &source);
+    QString scanMode() const { return m_scanMode; }
+    void setScanMode(const QString &mode);
+    int scanDpi() const { return m_scanDpi; }
+    void setScanDpi(int dpi);
+
+    QVariantList pagesModel() const;
+    int pageCount() const { return m_pages.size(); }
+    int selectedPageIndex() const { return m_selectedPageIndex; }
+    QString selectedPreviewUrl() const;
+    int selectedPageRotation() const;
+    bool canCombineSides() const { return m_pages.size() >= 2 && (m_pages.size() % 2) == 0; }
+    bool canUndo() const { return !m_undoStack.isEmpty(); }
+    bool canRedo() const { return !m_redoStack.isEmpty(); }
+    bool hasUnsavedWork() const { return !m_pages.isEmpty() && !m_archivedCleanly; }
+
+    QString dateText() const { return m_dateText; }
+    void setDateText(const QString &date);
+    QString subject() const { return m_subject; }
+    void setSubject(const QString &subject);
+    QString sender() const { return m_sender; }
+    void setSender(const QString &sender);
+    QString previewFilename() const;
+
+    QString archiveDestination() const { return m_archiveDestination; }
+    QString archiveDestinationDisplay() const;
+    bool isSmbArchive() const { return Archiver::isSmbDestination(m_archiveDestination); }
+    QString defaultSubfolder() const { return m_defaultSubfolder; }
+    QString namingTemplate() const { return m_namingTemplate; }
+    bool ocrEnabled() const { return m_ocrEnabled; }
+    void setOcrEnabled(bool enabled);
+    QString ocrLanguage() const { return m_ocrLanguage; }
+    bool ocrClean() const { return m_ocrClean; }
+    QStringList availableOcrLangs() const;
+    QStringList recentSenders() const { return m_recentSenders; }
+
+    QString selectedSubfolder() const { return m_selectedSubfolder; }
+    void setSelectedSubfolder(const QString &subfolder);
+    QStringList subfolders() const { return m_subfolders; }
+
+    bool busy() const { return m_busy; }
+    bool scanning() const { return m_scanner.isBusy(); }
+    QString busyMessage() const { return m_busyMessage; }
+    QString errorMessage() const { return m_errorMessage; }
+    bool smbAuthNeeded() const { return m_smbAuthNeeded; }
+    QString statusMessage() const { return m_statusMessage; }
+    QString lastArchivedLocation() const { return m_lastArchivedLocation; }
+
+    Q_INVOKABLE void initialize();
+    Q_INVOKABLE void refreshScanners();
+    Q_INVOKABLE void selectScannerAt(int index);
+    Q_INVOKABLE void scan();
+    Q_INVOKABLE void scanBackSidesAndInterleave();
+    Q_INVOKABLE void cancelOperation();
+
+    Q_INVOKABLE void openImportDialog();
+    Q_INVOKABLE void importUrls(const QVariantList &urls);
+    Q_INVOKABLE void importLocalFiles(const QStringList &paths);
+
+    Q_INVOKABLE void selectPage(int index);
+    Q_INVOKABLE void rotatePage(int index, int deltaDegrees);
+    Q_INVOKABLE void movePage(int fromIndex, int toIndex);
+    Q_INVOKABLE void deletePage(int index);
+    Q_INVOKABLE void combineSides();
+    Q_INVOKABLE void undo();
+    Q_INVOKABLE void redo();
+    Q_INVOKABLE void clearDocument();
+    Q_INVOKABLE void resetDateToToday();
+
+    Q_INVOKABLE void pickArchiveFolder();
+    Q_INVOKABLE void saveSettings(const QString &archiveDestination, const QString &defaultSubfolder,
+                                  const QString &namingTemplate, bool ocrEnabled,
+                                  const QString &ocrLanguage, bool ocrClean);
+    Q_INVOKABLE void refreshSubfolders();
+    Q_INVOKABLE void createSubfolder(const QString &name);
+    Q_INVOKABLE void testConnection(const QString &overrideDest = {});
+    Q_INVOKABLE void openSmbSignIn();
+    Q_INVOKABLE void archiveDocument();
+    Q_INVOKABLE void openLastArchived();
+    Q_INVOKABLE void clearMessages();
+
+    // Synchronous helpers exposed for unit tests and offscreen visual harness.
+    void addPageImagesForTesting(const QStringList &imagePaths, int dpi = 300);
+    void setSubfoldersForTesting(const QStringList &folders);
+    void setScannersForTesting(const QList<ScannerDevice> &devices, const ScannerOptions &opts);
+    QString configFilePath() const { return m_configFilePath; }
+    static QString defaultArchivePath();
+
+signals:
+    void scannersChanged();
+    void scannerSelectionChanged();
+    void discoveringScannersChanged();
+    void scannerOptionsChanged();
+    void scanParamsChanged();
+    void pagesChanged();
+    void selectedPageChanged();
+    void historyChanged();
+    void documentStateChanged();
+    void namingChanged();
+    void settingsChanged();
+    void subfolderChanged();
+    void subfoldersChanged();
+    void busyChanged();
+    void statusChanged();
+    void pickedFolderInSettings(const QString &path);
+    void archiveSucceeded(const QString &location);
+
+private:
+    enum class PickerPurpose { ImportFiles, ArchiveFolder };
+
+    void loadSettings();
+    void persistSettings();
+    void pushUndoSnapshot();
+    void syncImageProvider();
+    void applyPages(const QList<PageItem> &newPages, int nextSelection, bool modified);
+    void addImportedImagePaths(const QStringList &imagePaths, int dpi, const QString &sourcePdfPath);
+    void interleaveBacks(int frontCount);
+    void startWorker(const QString &message, std::function<void()> work);
+    void setBusyState(bool busy, const QString &message = {});
+    void setError(const QString &message, bool authNeeded = false);
+    void setStatus(const QString &message, const QString &archivedLocation = {});
+    void recordRecentSender(const QString &senderName);
+
+    QString m_configDir;
+    QString m_configFilePath;
+    QTemporaryDir m_workDir;
+    PageImageProvider *m_imageProvider = nullptr; // owned by QQmlEngine once registered, or deleted if detached
+    bool m_providerOwnedByEngine = false;
+    FilePicker *m_picker = nullptr;
+    PickerPurpose m_pickerPurpose = PickerPurpose::ImportFiles;
+    Scanner m_scanner;
+
+    QList<ScannerDevice> m_scanners;
+    QString m_selectedScannerId;
+    bool m_discoveringScanners = false;
+    bool m_scannerProbed = false;
+    ScannerOptions m_currentOptions;
+
+    QString m_scanSource = QStringLiteral("ADF");
+    QString m_scanMode = QStringLiteral("Color");
+    int m_scanDpi = 300;
+    int m_pendingBackFrontCount = -1;
+
+    QList<PageItem> m_pages;
+    int m_selectedPageIndex = -1;
+    int m_nextPageId = 1;
+    int m_revision = 1;
+    bool m_archivedCleanly = false;
+    QString m_unmodifiedSourcePdf;
+    QList<QList<PageItem>> m_undoStack;
+    QList<QList<PageItem>> m_redoStack;
+
+    QString m_dateText;
+    QString m_subject;
+    QString m_sender;
+
+    QString m_archiveDestination;
+    QString m_defaultSubfolder;
+    QString m_namingTemplate = QStringLiteral("{date}_{subject}_{sender}");
+    bool m_ocrEnabled = true;
+    QString m_ocrLanguage;
+    bool m_ocrClean = true;
+    QStringList m_recentSenders;
+
+    QString m_selectedSubfolder;
+    QStringList m_subfolders;
+
+    bool m_busy = false;
+    QString m_busyMessage;
+    QString m_errorMessage;
+    bool m_smbAuthNeeded = false;
+    QString m_statusMessage;
+    QString m_lastArchivedLocation;
+
+    QThread *m_workerThread = nullptr;
+};
