@@ -267,8 +267,8 @@ ApplicationWindow {
 
                     AppButton {
                         text: "↻"
-                        variant: "ghost"
-                        compact: true
+                        variant: "secondary"
+                        iconOnly: true
                         tooltipText: qsTr("Refresh")
                         enabled: !backend.busy && !backend.discoveringScanners
                         onClicked: backend.refreshScanners()
@@ -303,15 +303,16 @@ ApplicationWindow {
 
                     AppButton {
                         text: win.width < 680 ? "⚙\uFE0E" : qsTr("Settings")
-                        variant: "ghost"
+                        variant: "secondary"
+                        iconOnly: win.width < 680
                         tooltipText: qsTr("Settings")
                         onClicked: settingsDialog.openWithCurrent()
                     }
 
                     AppButton {
                         text: "?"
-                        variant: "ghost"
-                        compact: true
+                        variant: "secondary"
+                        iconOnly: true
                         tooltipText: qsTr("Keyboard Shortcuts")
                         onClicked: win.helpVisible = !win.helpVisible
                     }
@@ -345,8 +346,8 @@ ApplicationWindow {
                     // Source segmented pill
                     Rectangle {
                         height: 28
-                        width: sourceRow.implicitWidth + 4
-                        radius: Math.min(4, theme.radius)
+                        width: sourceRow.implicitWidth + 6
+                        radius: Math.min(5, theme.radius)
                         color: "#181920"
                         border.color: "#272934"
 
@@ -359,6 +360,7 @@ ApplicationWindow {
                                 text: qsTr("Flatbed")
                                 variant: "segment"
                                 compact: true
+                                implicitHeight: 22
                                 active: backend.scanSource === "Flatbed"
                                 enabled: !backend.busy && backend.hasFlatbed
                                 onClicked: backend.scanSource = "Flatbed"
@@ -367,6 +369,7 @@ ApplicationWindow {
                                 text: qsTr("ADF")
                                 variant: "segment"
                                 compact: true
+                                implicitHeight: 22
                                 active: backend.scanSource === "ADF"
                                 enabled: !backend.busy && backend.hasAdf
                                 onClicked: backend.scanSource = "ADF"
@@ -377,8 +380,8 @@ ApplicationWindow {
                     // 1-Sided / 2-Sided manual duplex toggle for simplex ADF
                     Rectangle {
                         height: 28
-                        width: duplexRow.implicitWidth + 4
-                        radius: Math.min(4, theme.radius)
+                        width: duplexRow.implicitWidth + 6
+                        radius: Math.min(5, theme.radius)
                         color: "#181920"
                         border.color: "#272934"
                         visible: backend.scanSource === "ADF" && backend.hasAdf
@@ -392,6 +395,7 @@ ApplicationWindow {
                                 text: qsTr("1-Sided")
                                 variant: "segment"
                                 compact: true
+                                implicitHeight: 22
                                 active: !backend.manualDuplexMode
                                 enabled: !backend.busy
                                 onClicked: backend.manualDuplexMode = false
@@ -400,6 +404,7 @@ ApplicationWindow {
                                 text: qsTr("2-Sided")
                                 variant: "segment"
                                 compact: true
+                                implicitHeight: 22
                                 active: backend.manualDuplexMode
                                 enabled: !backend.busy
                                 tooltipText: qsTr("Guided 2-step front and back scanning for single-sided feeders")
@@ -411,8 +416,8 @@ ApplicationWindow {
                     // Color mode segmented pill
                     Rectangle {
                         height: 28
-                        width: modeRow.implicitWidth + 4
-                        radius: Math.min(4, theme.radius)
+                        width: modeRow.implicitWidth + 6
+                        radius: Math.min(5, theme.radius)
                         color: "#181920"
                         border.color: "#272934"
 
@@ -425,6 +430,7 @@ ApplicationWindow {
                                 text: qsTr("Color")
                                 variant: "segment"
                                 compact: true
+                                implicitHeight: 22
                                 active: backend.scanMode === "Color"
                                 enabled: !backend.busy && backend.supportsColor
                                 onClicked: backend.scanMode = "Color"
@@ -433,6 +439,7 @@ ApplicationWindow {
                                 text: qsTr("Gray")
                                 variant: "segment"
                                 compact: true
+                                implicitHeight: 22
                                 active: backend.scanMode === "Gray"
                                 enabled: !backend.busy && backend.supportsGray
                                 onClicked: backend.scanMode = "Gray"
@@ -503,7 +510,7 @@ ApplicationWindow {
 
                     AppButton {
                         text: qsTr("Combine Sides")
-                        variant: "ghost"
+                        variant: "secondary"
                         compact: true
                         active: true
                         visible: backend.canCombineSides && !backend.awaitingBackSides

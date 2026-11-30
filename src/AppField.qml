@@ -35,8 +35,8 @@ ColumnLayout {
 
         Rectangle {
             Layout.fillWidth: true
-            height: field.compact ? 30 : 34
-            radius: Math.min(4, theme.radius)
+            height: field.compact ? 28 : 34
+            radius: Math.min(5, theme.radius)
             color: input.enabled ? "#101116" : "#14151b"
             border.width: 1
             border.color: input.activeFocus ? theme.accent : (hoverArea.containsMouse ? "#383b4a" : "#272934")
@@ -54,7 +54,7 @@ ColumnLayout {
                 anchors.leftMargin: 10
                 anchors.rightMargin: 10
                 verticalAlignment: TextInput.AlignVCenter
-                font.pixelSize: 13
+                font.pixelSize: field.compact ? 12 : 13
                 color: enabled ? "#f0f1f6" : "#6c6e7b"
                 selectionColor: theme.accent
                 selectedTextColor: theme.accentForeground
@@ -67,7 +67,7 @@ ColumnLayout {
                     anchors.fill: parent
                     verticalAlignment: Text.AlignVCenter
                     text: field.placeholderText
-                    font.pixelSize: 13
+                    font.pixelSize: field.compact ? 12 : 13
                     color: "#5d5f6c"
                     elide: Text.ElideRight
                     visible: input.text.length === 0

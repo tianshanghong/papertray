@@ -14,12 +14,14 @@
 
 int main(int argc, char *argv[]) {
     const bool headless = shouldRunHeadless(argc, argv);
-    if (headless)
+    if (headless) {
         qputenv("QT_QPA_PLATFORM", "offscreen");
+        qunsetenv("QT_QPA_PLATFORMTHEME");
+    }
 
     QGuiApplication app(argc, argv);
     app.setApplicationName(QStringLiteral("papertray"));
-    app.setApplicationVersion(QStringLiteral("0.5.5"));
+    app.setApplicationVersion(QStringLiteral("0.5.6"));
 
     if (headless)
         return runHeadlessCli(app);

@@ -1679,6 +1679,29 @@ private slots:
         QVERIFY(!QFileInfo::exists(userDir + QStringLiteral("/jpn.traineddata")));
     }
 
+    void ocrLanguageDisplayFormatsReadableNames()
+    {
+        QTemporaryDir cfgDir;
+        QTemporaryDir destDir;
+        FakeFilePicker picker;
+        Backend backend(cfgDir.path(), &picker);
+
+        backend.saveSettings(destDir.path(), QString(), QStringLiteral("{date}_{title}_{party}"),
+                             true, QStringLiteral("chi_sim+eng"), false,
+                             QStringLiteral("auto"), QString(), QString(), QString(), false);
+        QCOMPARE(backend.ocrLanguageDisplay(), QStringLiteral("简体中文 + English"));
+
+        backend.saveSettings(destDir.path(), QString(), QStringLiteral("{date}_{title}_{party}"),
+                             true, QStringLiteral("deu"), false,
+                             QStringLiteral("auto"), QString(), QString(), QString(), false);
+        QCOMPARE(backend.ocrLanguageDisplay(), QStringLiteral("Deutsch"));
+
+        backend.saveSettings(destDir.path(), QString(), QStringLiteral("{date}_{title}_{party}"),
+                             true, QString(), false,
+                             QStringLiteral("auto"), QString(), QString(), QString(), false);
+        QCOMPARE(backend.ocrLanguageDisplay(), QStringLiteral("English"));
+    }
+
 private:
     static void write(const QString &path, const QByteArray &contents)
     {

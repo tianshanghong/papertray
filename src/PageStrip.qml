@@ -51,7 +51,7 @@ Rectangle {
 
                 AppButton {
                     text: qsTr("Clear")
-                    variant: "ghost"
+                    variant: "secondary"
                     compact: true
                     visible: backend.pageCount > 0
                     enabled: !backend.busy
@@ -186,9 +186,8 @@ Rectangle {
                                     text: "↑"
                                     variant: "ghost"
                                     compact: true
-                                    implicitWidth: 24
-                                    leftPadding: 3
-                                    rightPadding: 3
+                                    iconOnly: true
+                                    implicitHeight: 24
                                     enabled: !backend.busy && index > 0
                                     onClicked: backend.movePage(index, index - 1)
                                 }
@@ -196,9 +195,8 @@ Rectangle {
                                     text: "↓"
                                     variant: "ghost"
                                     compact: true
-                                    implicitWidth: 24
-                                    leftPadding: 3
-                                    rightPadding: 3
+                                    iconOnly: true
+                                    implicitHeight: 24
                                     enabled: !backend.busy && index + 1 < backend.pageCount
                                     onClicked: backend.movePage(index, index + 1)
                                 }
@@ -206,9 +204,8 @@ Rectangle {
                                     text: "↻"
                                     variant: "ghost"
                                     compact: true
-                                    implicitWidth: 24
-                                    leftPadding: 3
-                                    rightPadding: 3
+                                    iconOnly: true
+                                    implicitHeight: 24
                                     enabled: !backend.busy
                                     onClicked: backend.rotatePage(index, 90)
                                 }
@@ -216,9 +213,8 @@ Rectangle {
                                     text: "✂"
                                     variant: "ghost"
                                     compact: true
-                                    implicitWidth: 24
-                                    leftPadding: 3
-                                    rightPadding: 3
+                                    iconOnly: true
+                                    implicitHeight: 24
                                     visible: index > 0
                                     active: modelData.startsNewDoc
                                     tooltipText: qsTr("Split / merge document here (S)")
@@ -228,11 +224,10 @@ Rectangle {
                                 Item { Layout.fillWidth: true }
                                 AppButton {
                                     text: "✕"
-                                    variant: "danger"
+                                    variant: "ghost-danger"
                                     compact: true
-                                    implicitWidth: 24
-                                    leftPadding: 3
-                                    rightPadding: 3
+                                    iconOnly: true
+                                    implicitHeight: 24
                                     enabled: !backend.busy
                                     onClicked: backend.deletePage(index)
                                 }
@@ -288,7 +283,7 @@ Rectangle {
                 AppButton {
                     Layout.fillWidth: true
                     text: qsTr("Clear")
-                    variant: "ghost"
+                    variant: "secondary"
                     compact: true
                     visible: backend.pageCount > 0
                     enabled: !backend.busy
@@ -404,9 +399,8 @@ Rectangle {
                                 text: "←"
                                 variant: "ghost"
                                 compact: true
-                                implicitWidth: 21
-                                leftPadding: 2
-                                rightPadding: 2
+                                iconOnly: true
+                                implicitHeight: 22
                                 enabled: !backend.busy && index > 0
                                 onClicked: backend.movePage(index, index - 1)
                             }
@@ -414,9 +408,8 @@ Rectangle {
                                 text: "→"
                                 variant: "ghost"
                                 compact: true
-                                implicitWidth: 21
-                                leftPadding: 2
-                                rightPadding: 2
+                                iconOnly: true
+                                implicitHeight: 22
                                 enabled: !backend.busy && index + 1 < backend.pageCount
                                 onClicked: backend.movePage(index, index + 1)
                             }
@@ -424,20 +417,18 @@ Rectangle {
                                 text: "↻"
                                 variant: "ghost"
                                 compact: true
-                                implicitWidth: 21
-                                leftPadding: 2
-                                rightPadding: 2
+                                iconOnly: true
+                                implicitHeight: 22
                                 enabled: !backend.busy
                                 onClicked: backend.rotatePage(index, 90)
                             }
                             Item { Layout.fillWidth: true }
                             AppButton {
                                 text: "✕"
-                                variant: "danger"
+                                variant: "ghost-danger"
                                 compact: true
-                                implicitWidth: 21
-                                leftPadding: 2
-                                rightPadding: 2
+                                iconOnly: true
+                                implicitHeight: 22
                                 enabled: !backend.busy
                                 onClicked: backend.deletePage(index)
                             }

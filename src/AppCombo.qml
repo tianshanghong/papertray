@@ -31,7 +31,7 @@ ComboBox {
     background: Rectangle {
         implicitWidth: 120
         implicitHeight: control.implicitHeight
-        radius: Math.min(4, theme.radius)
+        radius: Math.min(5, theme.radius)
         color: control.enabled ? (control.hovered ? "#20222d" : "#191a22") : "#14151b"
         border.width: 1
         border.color: control.activeFocus || control.pressed
@@ -72,7 +72,7 @@ ComboBox {
         background: Rectangle {
             color: "#181922"
             border.color: "#323444"
-            radius: Math.min(4, theme.radius)
+            radius: Math.min(5, theme.radius)
         }
     }
 }

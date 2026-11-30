@@ -62,8 +62,9 @@ Rectangle {
                                ? (stage.compact ? "✂" : qsTr("Merge"))
                                : (stage.compact ? "✂" : qsTr("Split"))
                     }
-                    variant: backend.selectedStartsNewDoc ? "primary" : "ghost"
+                    variant: backend.selectedStartsNewDoc ? "primary" : "secondary"
                     compact: true
+                    iconOnly: stage.compact
                     visible: backend.canSplitAtSelected
                     tooltipText: backend.selectedStartsNewDoc
                                  ? qsTr("Merge with previous document (S)")
@@ -77,8 +78,9 @@ Rectangle {
                         var _l = translator.language
                         return stage.compact ? "✦" : qsTr("Enhance")
                     }
-                    variant: "ghost"
+                    variant: "secondary"
                     compact: true
+                    iconOnly: stage.compact
                     active: stage.enhanceBarOpen || backend.selectedPageHasEnhancement
                     tooltipText: qsTr("Straighten, whiten, and clean scans (E)")
                     enabled: !backend.busy && backend.selectedPageIndex >= 0
@@ -87,8 +89,9 @@ Rectangle {
 
                 AppButton {
                     text: stage.compact ? "↺" : qsTr("Rotate Left")
-                    variant: "ghost"
+                    variant: "secondary"
                     compact: true
+                    iconOnly: stage.compact
                     tooltipText: qsTr("Rotate Left")
                     enabled: !backend.busy && backend.selectedPageIndex >= 0
                     onClicked: backend.rotatePage(backend.selectedPageIndex, -90)
@@ -96,8 +99,9 @@ Rectangle {
 
                 AppButton {
                     text: stage.compact ? "↻" : qsTr("Rotate Right")
-                    variant: "ghost"
+                    variant: "secondary"
                     compact: true
+                    iconOnly: stage.compact
                     tooltipText: qsTr("Rotate Right")
                     enabled: !backend.busy && backend.selectedPageIndex >= 0
                     onClicked: backend.rotatePage(backend.selectedPageIndex, 90)
@@ -107,6 +111,7 @@ Rectangle {
                     text: stage.compact ? "✕" : qsTr("Delete")
                     variant: "danger"
                     compact: true
+                    iconOnly: stage.compact
                     tooltipText: qsTr("Delete")
                     enabled: !backend.busy && backend.selectedPageIndex >= 0
                     onClicked: backend.deletePage(backend.selectedPageIndex)
@@ -142,7 +147,7 @@ Rectangle {
                 Rectangle {
                     height: 28
                     width: tiltRow.implicitWidth + 8
-                    radius: Math.min(4, theme.radius)
+                    radius: Math.min(5, theme.radius)
                     color: "#181920"
                     border.color: Math.abs(backend.selectedPageFineAngle) >= 0.05 ? theme.accent : "#272934"
 
@@ -167,10 +172,8 @@ Rectangle {
                             text: "−"
                             variant: "ghost"
                             compact: true
+                            iconOnly: true
                             implicitHeight: 22
-                            implicitWidth: 22
-                            leftPadding: 2
-                            rightPadding: 2
                             tooltipText: qsTr("Tilt -0.5°")
                             enabled: !backend.busy && backend.selectedPageIndex >= 0
                             onClicked: backend.nudgePageFineAngle(backend.selectedPageIndex, -0.5)
@@ -257,10 +260,8 @@ Rectangle {
                             text: "+"
                             variant: "ghost"
                             compact: true
+                            iconOnly: true
                             implicitHeight: 22
-                            implicitWidth: 22
-                            leftPadding: 2
-                            rightPadding: 2
                             tooltipText: qsTr("Tilt +0.5°")
                             enabled: !backend.busy && backend.selectedPageIndex >= 0
                             onClicked: backend.nudgePageFineAngle(backend.selectedPageIndex, 0.5)
@@ -300,8 +301,8 @@ Rectangle {
                 // Tone / Appearance segmented pill
                 Rectangle {
                     height: 28
-                    width: toneRow.implicitWidth + 4
-                    radius: Math.min(4, theme.radius)
+                    width: toneRow.implicitWidth + 6
+                    radius: Math.min(5, theme.radius)
                     color: "#181920"
                     border.color: "#272934"
 
@@ -424,7 +425,7 @@ Rectangle {
 
                     AppButton {
                         text: qsTr("Keep 1-Sided")
-                        variant: "ghost"
+                        variant: "secondary"
                         compact: true
                         enabled: !backend.busy
                         onClicked: backend.skipBackSides()

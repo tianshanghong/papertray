@@ -90,6 +90,7 @@ class Backend : public QObject {
     Q_PROPERTY(bool skipBlankPages READ skipBlankPages NOTIFY settingsChanged)
     Q_PROPERTY(bool ocrEnabled READ ocrEnabled WRITE setOcrEnabled NOTIFY settingsChanged)
     Q_PROPERTY(QString ocrLanguage READ ocrLanguage NOTIFY settingsChanged)
+    Q_PROPERTY(QString ocrLanguageDisplay READ ocrLanguageDisplay NOTIFY settingsChanged)
     Q_PROPERTY(bool ocrClean READ ocrClean NOTIFY settingsChanged)
     Q_PROPERTY(bool ocrAutoRotate READ ocrAutoRotate NOTIFY settingsChanged)
     Q_PROPERTY(bool ocrDeskew READ ocrDeskew NOTIFY settingsChanged)
@@ -194,6 +195,7 @@ public:
     bool ocrEnabled() const { return m_settings.ocrEnabled; }
     void setOcrEnabled(bool enabled);
     QString ocrLanguage() const { return m_settings.ocrLanguage; }
+    QString ocrLanguageDisplay() const;
     bool ocrClean() const { return m_settings.ocrClean(); }
     bool ocrAutoRotate() const { return m_settings.ocrAutoRotate; }
     bool ocrDeskew() const { return m_settings.ocrDeskew; }

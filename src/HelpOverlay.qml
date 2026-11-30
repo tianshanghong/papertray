@@ -46,7 +46,7 @@ Rectangle {
 
                 AppButton {
                     text: qsTr("Close")
-                    variant: "ghost"
+                    variant: "secondary"
                     compact: true
                     onClicked: overlay.closeRequested()
                 }
@@ -89,7 +89,7 @@ Rectangle {
                         Rectangle {
                             Layout.preferredWidth: 165
                             height: 26
-                            radius: Math.min(4, theme.radius)
+                            radius: Math.min(5, theme.radius)
                             color: "#21222c"
                             border.color: "#323444"
 

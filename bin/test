@@ -7,4 +7,4 @@ cd "$ROOT/build/tests"
 
 qmake6 "$ROOT/tests/papertray_tests.pro"
 make -j"$(nproc)"
-QT_QPA_PLATFORM=offscreen ./papertray_tests
+QT_QPA_PLATFORM=offscreen QT_QPA_PLATFORMTHEME= ./papertray_tests

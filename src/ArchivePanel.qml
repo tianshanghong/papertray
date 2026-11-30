@@ -42,24 +42,6 @@ Rectangle {
                     enabled: !backend.busy && !backend.aiBusy && backend.pageCount > 0
                     onClicked: backend.autoFillWithAi()
                 }
-
-                Rectangle {
-                    height: 20
-                    width: modeBadge.implicitWidth + 12
-                    radius: Math.min(4, theme.radius)
-                    color: "#1d1f28"
-                    border.color: "#2c2e3b"
-
-                    Label {
-                        id: modeBadge
-                        anchors.centerIn: parent
-                        text: backend.isSmbArchive ? "SMB" : "LOCAL"
-                        font.pixelSize: 10
-                        font.family: "monospace"
-                        font.weight: Font.DemiBold
-                        color: backend.isSmbArchive ? theme.accent : "#989aa6"
-                    }
-                }
             }
 
             Rectangle {
@@ -134,7 +116,7 @@ Rectangle {
                     Layout.fillWidth: true
                     visible: backend.documentCount > 1
                     implicitHeight: docSwitchCol.implicitHeight + 14
-                    radius: Math.min(4, theme.radius)
+                    radius: Math.min(6, theme.radius)
                     color: "#101116"
                     border.color: "#2a2c3a"
 
@@ -159,30 +141,29 @@ Rectangle {
 
                             AppButton {
                                 text: "‹"
-                                variant: "ghost"
+                                variant: "secondary"
                                 compact: true
-                                implicitWidth: 24
-                                leftPadding: 3
-                                rightPadding: 3
+                                iconOnly: true
+                                implicitHeight: 24
                                 enabled: backend.activeDocumentIndex > 0
                                 onClicked: backend.selectDocument(backend.activeDocumentIndex - 1)
                             }
 
                             AppButton {
                                 text: "›"
-                                variant: "ghost"
+                                variant: "secondary"
                                 compact: true
-                                implicitWidth: 24
-                                leftPadding: 3
-                                rightPadding: 3
+                                iconOnly: true
+                                implicitHeight: 24
                                 enabled: backend.activeDocumentIndex >= 0 && backend.activeDocumentIndex + 1 < backend.documentCount
                                 onClicked: backend.selectDocument(backend.activeDocumentIndex + 1)
                             }
 
                             AppButton {
                                 text: qsTr("Merge All")
-                                variant: "ghost"
+                                variant: "secondary"
                                 compact: true
+                                implicitHeight: 24
                                 enabled: !backend.busy
                                 onClicked: backend.clearAllSplits()
                             }
@@ -255,7 +236,7 @@ Rectangle {
                 Rectangle {
                     Layout.fillWidth: true
                     implicitHeight: previewCol.implicitHeight + 16
-                    radius: Math.min(4, theme.radius)
+                    radius: Math.min(6, theme.radius)
                     color: "#101116"
                     border.color: "#252632"
 
@@ -287,7 +268,7 @@ Rectangle {
                 Rectangle {
                     Layout.fillWidth: true
                     implicitHeight: destCol.implicitHeight + 16
-                    radius: Math.min(4, theme.radius)
+                    radius: Math.min(6, theme.radius)
                     color: "#101116"
                     border.color: "#252632"
 
@@ -305,13 +286,33 @@ Rectangle {
                                 text: qsTr("Destination")
                                 font.pixelSize: 11
                                 color: "#7f818d"
-                                Layout.fillWidth: true
                             }
+
+                            Rectangle {
+                                height: 18
+                                width: modeBadge.implicitWidth + 10
+                                radius: theme.radius === 0 ? 2 : Math.min(9, theme.radius)
+                                color: backend.isSmbArchive ? "#1a2336" : "#1e202b"
+                                border.width: 0
+
+                                Label {
+                                    id: modeBadge
+                                    anchors.centerIn: parent
+                                    text: backend.isSmbArchive ? "SMB" : "LOCAL"
+                                    font.pixelSize: 10
+                                    font.family: "monospace"
+                                    font.weight: Font.DemiBold
+                                    color: backend.isSmbArchive ? theme.accent : "#989aa6"
+                                }
+                            }
+
+                            Item { Layout.fillWidth: true }
 
                             AppButton {
                                 text: qsTr("Change")
-                                variant: "ghost"
+                                variant: "secondary"
                                 compact: true
+                                implicitHeight: 24
                                 onClicked: panel.openSettingsRequested()
                             }
                         }
@@ -322,6 +323,12 @@ Rectangle {
                             font.pixelSize: 12
                             color: "#c8c9d4"
                             elide: Text.ElideMiddle
+                        }
+
+                        Label {
+                            text: qsTr("Subfolder (optional)")
+                            font.pixelSize: 11
+                            color: "#7f818d"
                         }
 
                         RowLayout {
@@ -341,7 +348,7 @@ Rectangle {
                                 }
                                 model: {
                                     var _l = translator.language
-                                    var labels = [qsTr("Archive Root")]
+                                    var labels = [qsTr("None (save directly here)")]
                                     for (var i = 0; i < backend.subfolders.length; ++i)
                                         labels.push(backend.subfolders[i])
                                     return labels
@@ -364,8 +371,9 @@ Rectangle {
 
                             AppButton {
                                 text: "↻"
-                                variant: "ghost"
+                                variant: "secondary"
                                 compact: true
+                                iconOnly: true
                                 tooltipText: qsTr("Refresh")
                                 enabled: !backend.busy
                                 onClicked: backend.refreshSubfolders()
@@ -373,8 +381,10 @@ Rectangle {
 
                             AppButton {
                                 text: "+"
-                                variant: "ghost"
+                                variant: "secondary"
                                 compact: true
+                                iconOnly: true
+                                active: panel.showNewFolderRow
                                 tooltipText: qsTr("New subfolder")
                                 enabled: !backend.busy
                                 onClicked: panel.showNewFolderRow = !panel.showNewFolderRow
@@ -431,15 +441,14 @@ Rectangle {
                             text: {
                                 var _l = translator.language
                                 if (!backend.ocrEnabled || backend.pageCount === 0)
-                                    return backend.ocrLanguage
+                                    return backend.ocrLanguageDisplay
                                 if (backend.preOcrReadyCount >= backend.pageCount)
-                                    return backend.ocrLanguage + " · " + qsTr("OCR ready")
+                                    return backend.ocrLanguageDisplay + " · " + qsTr("OCR ready")
                                 if (backend.preOcrBusy || backend.preOcrReadyCount > 0)
-                                    return backend.ocrLanguage + " · " + qsTr("OCR %1/%2").arg(backend.preOcrReadyCount).arg(backend.pageCount)
-                                return backend.ocrLanguage
+                                    return backend.ocrLanguageDisplay + " · " + qsTr("OCR %1/%2").arg(backend.preOcrReadyCount).arg(backend.pageCount)
+                                return backend.ocrLanguageDisplay
                             }
                             font.pixelSize: 11
-                            font.family: "monospace"
                             color: (backend.ocrEnabled && backend.pageCount > 0 && backend.preOcrReadyCount >= backend.pageCount)
                                    ? "#9ece6a"
                                    : "#7f818d"
@@ -480,7 +489,7 @@ Rectangle {
                     Layout.fillWidth: true
                     visible: backend.errorMessage.length > 0
                     implicitHeight: errCol.implicitHeight + 16
-                    radius: Math.min(4, theme.radius)
+                    radius: Math.min(6, theme.radius)
                     color: "#29161b"
                     border.color: "#783040"
 
@@ -513,7 +522,7 @@ Rectangle {
                     Layout.fillWidth: true
                     visible: backend.statusMessage.length > 0 && backend.errorMessage.length === 0
                     implicitHeight: statusCol.implicitHeight + 16
-                    radius: Math.min(4, theme.radius)
+                    radius: Math.min(6, theme.radius)
                     color: "#16241b"
                     border.color: "#2d5c3f"
 
@@ -624,6 +633,7 @@ Rectangle {
                         visible: backend.documentCount > 1
 
                         AppButton {
+                            Layout.fillHeight: true
                             text: qsTr("This Only")
                             variant: "secondary"
                             enabled: !backend.busy && backend.pageCount > 0
@@ -633,6 +643,7 @@ Rectangle {
 
                         AppButton {
                             Layout.fillWidth: true
+                            Layout.fillHeight: true
                             text: {
                                 var _l = translator.language
                                 return qsTr("Archive All %n PDFs", "", backend.documentCount)

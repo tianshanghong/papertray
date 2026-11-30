@@ -1289,6 +1289,22 @@ void Backend::openSmbSignIn() {
         setError(error);
 }
 
+QString Backend::ocrLanguageDisplay() const {
+    const QStringList parts = m_settings.ocrLanguage.split(QLatin1Char('+'), Qt::SkipEmptyParts);
+    QStringList names;
+    for (const QString &raw : parts) {
+        const QString code = raw.trimmed();
+        if (code.isEmpty())
+            continue;
+        const QString label = Archiver::ocrLanguageDisplayName(code);
+        if (!names.contains(label))
+            names.append(label);
+    }
+    if (names.isEmpty())
+        return Archiver::ocrLanguageDisplayName(QStringLiteral("eng"));
+    return names.join(QStringLiteral(" + "));
+}
+
 QStringList Backend::availableOcrLangs() const {
     if (!m_ocrLangsLoaded) {
         m_availableOcrLangs = Archiver::availableOcrLangs();

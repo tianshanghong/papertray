@@ -186,10 +186,10 @@ Dialog {
 
     function cleanModeHelp(mode, _lang) {
         if (mode === "off")
-            return qsTr("Leaves scanned pages untouched during OCR.")
+            return qsTr("Leaves scanned pages as-is during OCR.")
         if (mode === "final")
-            return qsTr("Writes the cleaned, high-contrast background permanently into the saved PDF.")
-        return qsTr("Cleans speckles only temporarily for OCR accuracy; saved PDF keeps the original look.")
+            return qsTr("Visibly erases scanner dust, gray spots, and dark borders in the saved PDF itself (may fade stamps or photos).")
+        return qsTr("Cleans speckles on a hidden copy to improve text recognition. Your saved PDF looks unchanged.")
     }
 
     function optimizeLevelHelp(level, _lang) {
@@ -319,7 +319,7 @@ Dialog {
                 id: defaultSubfolderField
                 Layout.fillWidth: true
                 label: qsTr("Default Subfolder (optional)")
-                placeholderText: "e.g. Contracts"
+                placeholderText: qsTr("e.g. Contracts")
             }
 
             AppField {
@@ -623,7 +623,7 @@ Dialog {
                                     AppButton {
                                         text: qsTr("Remove")
                                         compact: true
-                                        variant: "ghost"
+                                        variant: "ghost-danger"
                                         visible: backend.downloadingOcrLang !== modelData.code && modelData.userInstalled
                                         onClicked: backend.removeOcrLanguage(modelData.code)
                                     }
@@ -681,7 +681,7 @@ Dialog {
                     spacing: 4
 
                     Label {
-                        text: qsTr("Background Cleanup")
+                        text: qsTr("Dust & Shadow Cleanup")
                         font.pixelSize: 11
                         font.weight: Font.Medium
                         color: "#8c8e9b"
@@ -695,8 +695,8 @@ Dialog {
                             var _l = translator.language
                             return [
                                 qsTr("Off"),
-                                qsTr("Improve OCR only (Recommended)"),
-                                qsTr("Also clean saved PDF")
+                                qsTr("Hidden OCR copy only (Recommended)"),
+                                qsTr("Apply to saved PDF pages too")
                             ]
                         }
                         onModelChanged: {
