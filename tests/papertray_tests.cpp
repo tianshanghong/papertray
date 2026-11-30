@@ -1702,6 +1702,16 @@ private slots:
         QCOMPARE(backend.ocrLanguageDisplay(), QStringLiteral("English"));
     }
 
+    void displayDestinationShortensHomePath()
+    {
+        const QString home = QDir::cleanPath(QDir::homePath());
+        QCOMPARE(Archiver::displayDestination(home), QStringLiteral("~"));
+        QCOMPARE(Archiver::displayDestination(home + QStringLiteral("/Documents/Archive")),
+                 QStringLiteral("~/Documents/Archive"));
+        QCOMPARE(Archiver::displayDestination(QStringLiteral("/srv/archive")),
+                 QStringLiteral("/srv/archive"));
+    }
+
 private:
     static void write(const QString &path, const QByteArray &contents)
     {

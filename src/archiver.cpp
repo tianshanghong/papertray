@@ -404,8 +404,17 @@ QString Archiver::smbShareRoot(const QString &smbUri) {
 }
 
 QString Archiver::displayDestination(const QString &dest) {
-    if (!isSmbDestination(dest))
+    if (!isSmbDestination(dest)) {
+        const QString home = QDir::cleanPath(QDir::homePath());
+        const QString cleaned = QDir::cleanPath(dest);
+        if (!home.isEmpty()) {
+            if (cleaned == home)
+                return QStringLiteral("~");
+            if (cleaned.startsWith(home + QLatin1Char('/')))
+                return QStringLiteral("~/") + cleaned.mid(home.size() + 1);
+        }
         return dest;
+    }
     QUrl url;
     return parseSmbUrl(dest, &url) ? url.toDisplayString() : dest;
 }

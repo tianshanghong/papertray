@@ -1,0 +1,38 @@
+name: Bug Report
+description: Report a crash, scanning bug, OCR problem, or UI issue in Papertray
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: Papertray Version
+      description: Output of `papertray --version` (or git commit if built from source)
+      placeholder: e.g. 0.5.7
+    validations:
+      required: true
+  - type: input
+    id: distro
+    attributes:
+      label: Distribution & Desktop
+      placeholder: e.g. Arch Linux (Omarchy / Hyprland) or Ubuntu 24.04 (GNOME Wayland)
+    validations:
+      required: true
+  - type: input
+    id: scanner
+    attributes:
+      label: Scanner Model (if relevant)
+      placeholder: e.g. Brother ADS-1700W (AirScan eSCL) or PDF import only
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to Reproduce
+      description: What happened vs what you expected?
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs / Output
+      description: Any terminal output, `papertray status --json`, or error banner text.
+      render: shell

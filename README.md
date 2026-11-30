@@ -1,22 +1,86 @@
 # Papertray
 
-[![CI](https://github.com/tianshanghong/papertray/actions/workflows/ci.yml/badge.svg)](https://github.com/tianshanghong/papertray/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![CI](https://github.com/tianshanghong/papertray/actions/workflows/ci.yml/badge.svg)](https://github.com/tianshanghong/papertray/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/tianshanghong/papertray)](https://github.com/tianshanghong/papertray/releases/latest)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
+**A fast, ~1 MB native Linux desktop app and scriptable CLI to scan, enhance, OCR, AI-name, split, and archive paper mail, bills, and contracts.**
+
+Built in C++17 & Qt 6 to bridge the gap between minimal utilities like Simple Scan and full self-hosted servers like Paperless-ngx — file directly to local folders, SMB NAS shares, or your Paperless-ngx `consume/` directory without running Docker or a background daemon.
 
 ![Papertray](screenshot.png)
 
-A fast, lightweight Linux desktop app and CLI to scan, enhance, OCR, AI-name, split, and archive paper letters, bills, and contracts.
+## Why Papertray?
+
+| Capability | Papertray | Simple Scan | NAPS2 | Paperless-ngx |
+|---|---|---|---|---|
+| **Architecture** | Native C++17 / Qt 6 GUI + CLI | GTK desktop app | .NET desktop app | Web server (Docker / DB) |
+| **Streaming ADF scan + pre-OCR** | Yes (pages usable & OCR'd live) | Basic | No | Server-side queue only |
+| **Manual 2-sided ADF interleaving** | Guided 2-step + auto-interleave | Manual reorder | Yes | No hardware scanner UI |
+| **AI auto-naming & batch letter split** | Built-in (`agy`/`claude`/`codex`/Ollama/API) | No | No | Server-side AI plugins |
+| **NAS / SMB & Paperless consume push** | Native `gio` mount + keyring | Save Locally only | Save Locally only | Is the archive server |
+| **Agent / scriptable `--json` CLI** | Yes (`papertray skill install`) | No | Partial (`naps2.console`) | REST API only |
+
+> **Using Paperless-ngx?** Point Papertray's destination at your local or SMB `consume/` folder (`~/Documents/Archive` or `smb://nas/paperless/consume`) to scan, straighten, split mixed mail, and pre-name documents cleanly before ingest.
+
+## Installation
+
+### Arch Linux / Omarchy
+
+```sh
+yay -S papertray
+```
+
+Or build and install from source:
+
+```sh
+git clone https://github.com/tianshanghong/papertray.git
+cd papertray
+./bin/install
+```
+
+### Ubuntu / Debian
+
+Download the `.deb` package (`amd64` or `arm64`) from [GitHub Releases](https://github.com/tianshanghong/papertray/releases/latest):
+
+```sh
+sudo apt install ./papertray_*_$(dpkg --print-architecture).deb
+```
+
+### Other Linux Distributions
+
+Download the portable release tarball (`papertray-<version>-linux-<arch>.tar.gz`) from [GitHub Releases](https://github.com/tianshanghong/papertray/releases/latest) and run `sudo ./install.sh`, or build from source with `qmake6`:
+
+```sh
+git clone https://github.com/tianshanghong/papertray.git
+cd papertray
+./bin/build
+./bin/test
+```
+
+Then install `build/papertray`, `pkgbuild/papertray.desktop`, and `pkgbuild/papertray.svg` into `/usr/local` (see [`scripts/build-tarball.sh`](scripts/build-tarball.sh)).
 
 ## Features
 
-- **Direct SANE scanning & streaming pipeline**: Discovers USB and network (`sane-airscan` / eSCL / WSD) scanners with Flatbed, ADF batch scanning, Color/Gray mode, DPI, and Page Size (`Auto`, `Letter`, `A4`, `A5`, `Legal`) selection. Each ADF page appears in the UI immediately as it scans while background workers simultaneously extract preview text, trigger early AI naming on Page 1, and pre-OCR pages into searchable PDFs.
-- **Guided 2-step manual duplex**: Switch to **2-Sided** for single-sided ADF feeders — scan front pages, flip the stack, and follow the on-screen prompt to scan backs and interleave pages automatically (with reversed or forward stack order).
-- **Page preparation**: Drag-and-drop or import existing PDFs and images, preview pages, rotate, reorder, delete, and undo/redo (`Ctrl+Z` / `Ctrl+Shift+Z`).
-- **Scan enhancements**: Automatic and manual **Deskew** (slight tilt straightening, `-10°..+10°` with live preview slider), **Whiten Paper** (neutralizes gray/yellowed paper while preserving color stamps and ink), **Crisp B&W**, and smart **Blank Page Removal** (both manual and auto-skip during ADF scans), plus fine-grained `ocrmypdf` controls (`--rotate-pages`, `--deskew`, `--clean` / `--clean-final`, and compression level `0..3`).
-- **Fast non-blocking AI auto-naming**: Runs fast downscaled local preview OCR first (or `pdftotext` for existing PDFs), then automatically fills **Date**, **Title**, and **From / Party** in a non-blocking background worker after scanning/importing (or on demand via **✦ AI** / `Ctrl+G`). Uses fast low-reasoning models automatically (`gemini-3.8-flash-low` for `agy`, `-c model_reasoning_effort="low"` for `codex`, `haiku --effort low` for `claude`) alongside Ollama/OpenAI APIs (`Auto (System / Local)` detects installed CLIs, optional Omarchy Agents config, and local Ollama).
-- **Batch multi-letter splitting**: Load a whole stack of different letters in the ADF at once, then split manually (`S` / `✂` button) or with **✦ Split** (`Ctrl+Shift+G` — parallel preview OCR + single AI call to split and pre-fill every document). Each split document holds independent naming metadata and subfolder, and can be archived individually (**This Only**) or all at once (**Archive All PDFs**).
-- **Searchable PDF/A OCR**: Automatically deskews, rotates, cleans, and embeds multi-language OCR text layers using `ocrmypdf` — pre-running per page in the background after scanning/importing so archiving merges ready PDFs nearly instantaneously via `qpdf` / `pdfunite`.
-- **Local & SMB archiving, Clipboard Copy, & Save As**: Archive directly to any local directory or `smb://server/share/folder` (auto-mounting via `gio` and desktop keyring credentials), copy the generated PDF file directly to your clipboard (**Copy PDF** / `Ctrl+Shift+C`) to paste into any file manager folder, or export a one-off copy via **Save As...** (`Ctrl+Shift+S`).
-- **Linux & Omarchy integration**: Runs cleanly on any Qt 6 / Wayland or X11 Linux desktop with standard `xdg-desktop-portal` file dialogs, and automatically integrates live theme accents, Hyprland corner rounding, language switching, and Agents configuration when running on [Omarchy](https://omarchy.org/).
+- **Direct SANE scanning & streaming pipeline**: Discovers USB and driverless network (`sane-airscan` / eSCL / WSD) scanners with Flatbed, ADF batch scanning, Color/Gray mode, DPI, and Page Size (`Auto`, `Letter`, `A4`, `A5`, `Legal`) selection. Each ADF page appears immediately while background workers extract preview text, run early AI naming on Page 1, and pre-OCR pages into searchable PDFs.
+- **Guided 2-step manual duplex**: Switch to **2-Sided** for single-sided ADF feeders — scan front pages, flip the stack, and follow the on-screen prompt to scan backs and interleave pages automatically (reversed or forward order).
+- **Page preparation & scan enhancements**: Drag-and-drop or import existing PDFs and images; rotate, reorder, delete, and undo/redo (`Ctrl+Z` / `Ctrl+Shift+Z`). Automatic and manual **Deskew** (`-10°..+10°` live slider), **Whiten Paper** (neutralizes gray/yellowed paper while preserving color stamps and ink), **Crisp B&W**, and smart **Blank Page Removal** (manual or auto-skip during ADF scans).
+- **Searchable PDF/A OCR & in-app language manager**: Uses `ocrmypdf` with auto-rotation, OCR tilt fix, configurable **Dust & Shadow Cleanup** (`Off`, `Hidden OCR copy only`, `Apply to saved PDF pages too`), and compression presets (`0..3`). Toggle languages with readable chips or download extra `tessdata_fast` languages in one click inside Settings without root; merges pre-OCR'd pages nearly instantaneously via `qpdf` / `pdfunite`.
+- **Fast non-blocking AI auto-naming**: Runs downscaled local preview OCR (or `pdftotext` for imported PDFs), then fills **Date**, **Title**, and **From / Party** in the background after scanning/importing (or on demand via **✦ AI** / `Ctrl+G`). Supports `Auto (System / Local)` (installed AI CLIs, optional Omarchy Agents config, and local Ollama), `Antigravity CLI (agy)`, `Claude CLI`, `Codex CLI`, and any `OpenAI / Ollama API`.
+- **Batch multi-letter splitting**: Feed a mixed stack of letters at once, then split manually (`S` / `✂`) or with **✦ Split** (`Ctrl+Shift+G` — parallel preview OCR + single AI call to split and pre-fill every document). Each document holds independent metadata and subfolder, archived one at a time (**This Only**) or together (**Archive All PDFs**).
+- **Local & SMB archiving, Clipboard Copy, & Save As**: Save to any local directory or `smb://server/share/folder` (auto-mounting via `gio` and desktop keyring credentials; GVFS FUSE paths normalize cleanly to `smb://...`), copy the generated PDF file to clipboard (**Copy PDF** / `Ctrl+Shift+C`), or export a copy (**Save As...** / `Ctrl+Shift+S`).
+- **Linux & Omarchy integration**: Runs natively on Wayland and X11 with `xdg-desktop-portal` file dialogs, and automatically follows live theme accents, Hyprland corner rounding, language switching, and Agents config on [Omarchy](https://omarchy.org/).
+
+## Tested Scanners
+
+Papertray works with standard SANE USB backends and driverless network scanners via `sane-airscan` (eSCL / WSD):
+
+| Connection / Backend | Notes | Status |
+|---|---|---|
+| Driverless AirScan (`sane-airscan` eSCL / WSD) | Flatbed + ADF batch streaming, 2-sided manual duplex | Verified |
+| Standard SANE USB scanners (`scanimage`) | Flatbed + ADF, Color / Gray, standard DPI & paper sizes | Supported |
+
+Confirmed Papertray works with your scanner (or hit a quirk)? [Submit a Scanner Compatibility report](.github/ISSUE_TEMPLATE/scanner_compatibility.yml) or open a PR to add your model to this table!
 
 ## Keyboard Shortcuts
 
@@ -44,19 +108,18 @@ A fast, lightweight Linux desktop app and CLI to scan, enhance, OCR, AI-name, sp
 
 ## Configuration
 
-Settings are stored in `~/.config/papertray/settings.json` (defaulting to `~/Documents/Archive`).
+Settings are stored in `~/.config/papertray/settings.json` (default destination: `~/Documents/Archive`).
 
 Open **Settings** (`Ctrl+,`) to configure:
-- **Archive Destination**: A local folder path or an SMB URI (`smb://server/share/folder`).
-- **Default Subfolder**: Optional subfolder automatically selected on startup.
-- **Filename Template**: Defaults to `{date}_{subject}_{sender}` (supports `{date}`, `{title}` / `{subject}`, `{party}` / `{sender}`).
-- **Scan Enhancements**: Configure automatic deskewing, blank-page skipping during scan, and default tone enhancement (`Original`, `Whiten Paper`, or `Crisp B&W`).
-- **OCR & PDF Output**: Toggle OCR (PDF/A), pick document languages with human-readable chips (or download extra languages in-app in one click via `tessdata_fast` without root), configure sideways auto-rotation, OCR tilt fix, dust & shadow cleanup (`Off`, `Hidden OCR copy only`, `Apply to saved PDF pages too`), and PDF compression (`No compression`, `Lossless`, `Balanced`, `Compact`).
-- **AI Auto-Naming**: Choose `Auto (System / Local)` (uses installed CLIs, optional Omarchy Agents config, and local Ollama), `Antigravity CLI (agy)`, `Claude CLI`, `Codex CLI`, or any `OpenAI / Ollama API` endpoint and model.
+- **Destination & Default Subfolder**: Local path (`~/...`) or SMB URI (`smb://server/share/folder`), plus an optional default subfolder pre-selected on startup.
+- **Filename Template**: Defaults to `{date}_{subject}_{sender}` with live preview and presets (`{date}`, `{title}` / `{subject}`, `{party}` / `{sender}`).
+- **Scan Enhancements**: Auto-deskew, blank-page skipping during scan, and default tone (`Original`, `Whiten Paper`, or `Crisp B&W`).
+- **OCR & PDF Output**: PDF/A OCR toggle, readable language chips + in-app `tessdata_fast` installer, sideways auto-rotation, OCR tilt fix, dust & shadow cleanup (`Off`, `Hidden OCR copy only`, `Apply to saved PDF pages too`), and PDF compression (`No compression`, `Lossless`, `Balanced`, `Compact`).
+- **AI Auto-Naming**: Provider (`Auto (System / Local)`, `Antigravity CLI (agy)`, `Claude CLI`, `Codex CLI`, or `OpenAI / Ollama API`), optional model, auto-fill on scan, and endpoint/key.
 
-## Headless CLI
+## Headless CLI & AI Agents
 
-Papertray also provides scriptable CLI commands without opening a window:
+Papertray exposes scriptable CLI commands without opening a window, including an agent skill installer:
 
 ```sh
 papertray scanners --json
@@ -66,22 +129,15 @@ papertray archive ./scan.pdf --date 2026-11-29 --subject "Invoice" --sender "Cit
 papertray skill install
 ```
 
-## Build & Install
+## Dependencies
 
-```sh
-git clone https://github.com/tianshanghong/papertray.git
-cd papertray
-./bin/build
-./bin/test
-./bin/install   # Arch Linux (builds and installs PKGBUILD)
-```
+- **Build**: `g++`, `make`, Qt 6 (`qmake6`, `qt6-base`, `qt6-declarative`, `qt6-svg`)
+- **Runtime**: Qt 6 (`qt6-base`, `qt6-declarative`, `qt6-svg`, `qt6-wayland`), `sane` (`scanimage`), `poppler` (`pdftoppm` / `pdftotext` / `pdfunite`), `glib2` (`gio`), `xdg-desktop-portal`
+- **Optional (Recommended)**: `sane-airscan` (driverless eSCL/WSD network scanning), `ocrmypdf` & `tesseract` (searchable PDF/A OCR), `qpdf` (fast merging of pre-OCR pages), `gvfs-smb` (SMB/CIFS mounting)
 
-For non-Arch distros, build with `qmake6` (`./bin/build`) and install the `build/papertray` binary alongside `pkgbuild/papertray.desktop` and `pkgbuild/papertray.svg`.
+## Contributing
 
-### Dependencies
-
-- **Build & Runtime**: Qt 6 (`qt6-base`, `qt6-declarative`, `qt6-svg`), `sane` (`scanimage`), `poppler` (`pdftoppm` / `pdftotext` / `pdfunite`), `glib2` (`gio`), `xdg-desktop-portal`
-- **Optional (Recommended)**: `sane-airscan` (driverless eSCL/WSD network scanners), `ocrmypdf` & `tesseract` (searchable PDF/A OCR), `qpdf` (fast merging of pre-OCR pages), `gvfs-smb` (SMB/CIFS share mounting)
+Bug reports, scanner compatibility feedback, translations (`src/i18n/`), and pull requests are welcome — see [CHANGELOG.md](CHANGELOG.md) for recent changes and [GitHub Issues](https://github.com/tianshanghong/papertray/issues) to report a bug or add a scanner.
 
 ## License
 

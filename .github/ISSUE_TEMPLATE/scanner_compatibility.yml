@@ -1,0 +1,37 @@
+name: Scanner Compatibility
+description: Report a tested scanner model (or scanning quirk) for the README compatibility list
+title: "[Scanner]: "
+labels: ["scanner"]
+body:
+  - type: input
+    id: model
+    attributes:
+      label: Scanner Brand & Model
+      placeholder: e.g. Fujitsu ScanSnap iX1600 / Brother ADS-1700W / Epson ES-400
+    validations:
+      required: true
+  - type: dropdown
+    id: connection
+    attributes:
+      label: Connection / Backend
+      options:
+        - AirScan (eSCL / WSD network)
+        - USB (SANE backend)
+        - Both USB and Network
+    validations:
+      required: true
+  - type: checkboxes
+    id: features
+    attributes:
+      label: Working Features
+      options:
+        - label: Flatbed scan
+        - label: ADF single-sided scan
+        - label: ADF manual 2-sided interleaving
+        - label: Color & Grayscale mode
+        - label: Page size cropping
+  - type: textarea
+    id: notes
+    attributes:
+      label: Notes / SANE backend details
+      description: Optional output of `papertray scanners --json` or notes on speed/quirks.
