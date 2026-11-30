@@ -48,6 +48,16 @@
   "Save": "Enregistrer",
   "Keyboard Shortcuts": "Raccourcis clavier",
   "Auto-fill metadata with AI": "Remplir par IA",
+  "Auto (fast model)": "Auto (modèle rapide)",
+  "Auto-fill with AI after scanning": "Remplir automatiquement par IA après numérisation",
+  "Documents (%1)": "Documents (%1)",
+  "Doc %1": "Doc %1",
+  "Merge All": "Tout fusionner",
+  "This Only": "Celui-ci uniquement",
+  "✦ Split": "✦ Scinder",
+  "Split": "Scinder",
+  "Merge": "Fusionner",
+  "Archive All %n PDFs": { "one": "Archiver %n PDF", "other": "Tout archiver (%n PDF)" },
   "Close": "Fermer",
   "Quit": "Quitter"
 }

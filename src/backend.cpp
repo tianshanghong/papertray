@@ -1,5 +1,4 @@
 #include "backend.h"
-#include "ainamer.h"
 #include "portalfilepicker.h"
 
 #include <QDate>
@@ -17,6 +16,21 @@
 #include <QTransform>
 #include <QUrl>
 #include <QUrlQuery>
+
+#include <algorithm>
+
+namespace {
+
+struct ArchiveJobItem {
+    int anchorPageId = 0;
+    QList<PageItem> pages;
+    QString directSourcePdf;
+    QString destDir;
+    QString filename;
+    QString sender;
+};
+
+} // namespace
 
 PageImageProvider::PageImageProvider()
     : QQuickImageProvider(QQuickImageProvider::Image) {}
@@ -89,10 +103,10 @@ Backend::Backend(const QString &configDirectory, FilePicker *picker, QObject *pa
       m_configDir(configDirectory.isEmpty()
                       ? QStandardPaths::writableLocation(QStandardPaths::ConfigLocation) + QStringLiteral("/folio")
                       : configDirectory),
-      m_picker(picker),
-      m_dateText(QDate::currentDate().toString(QStringLiteral("yyyy-MM-dd"))) {
+      m_picker(picker) {
     m_imageProvider = new PageImageProvider();
     m_configFilePath = QDir(m_configDir).filePath(QStringLiteral("settings.json"));
+    m_emptyDocMeta.date = QDate::currentDate().toString(QStringLiteral("yyyy-MM-dd"));
 
     if (!m_picker)
         m_picker = new PortalFilePicker(this);
@@ -176,19 +190,24 @@ Backend::Backend(const QString &configDirectory, FilePicker *picker, QObject *pa
                 item.imagePath = p;
                 item.rotation = 0;
                 item.dpi = m_scanDpi;
+                item.startsNewDoc = false;
                 m_pages.append(item);
             }
             interleaveBacks(backTarget, m_reverseBackOrder);
+            normalizeDocumentBreaks();
             m_awaitingBackSides = false;
             m_duplexFrontCount = 0;
             m_archivedCleanly = false;
             m_unmodifiedSourcePdf.clear();
             syncImageProvider();
             emit pagesChanged();
+            emit documentsChanged();
             emit duplexStateChanged();
             emit documentStateChanged();
+            emit namingChanged();
             selectPage(qBound(0, m_selectedPageIndex, m_pages.size() - 1));
             setStatus(tr("Scanned %n back pages and interleaved with fronts.", "", paths.size()));
+            scheduleBackgroundAiPrefetch();
         } else {
             addImportedImagePaths(paths, m_scanDpi, {});
             if (duplexFronts) {
@@ -199,6 +218,7 @@ Backend::Backend(const QString &configDirectory, FilePicker *picker, QObject *pa
                              "", paths.size()));
             } else {
                 setStatus(tr("Scanned %n pages.", "", paths.size()));
+                scheduleBackgroundAiPrefetch();
             }
         }
     });
@@ -221,12 +241,19 @@ Backend::Backend(const QString &configDirectory, FilePicker *picker, QObject *pa
 }
 
 Backend::~Backend() {
+    ++m_aiGeneration;
     m_scanner.cancel();
     if (m_workerThread) {
         QPointer<QThread> previous = m_workerThread;
         m_workerThread = nullptr;
         if (previous)
             previous->wait();
+    }
+    const QList<QPointer<QThread>> aiThreadsCopy = m_aiThreads;
+    m_aiThreads.clear();
+    for (const QPointer<QThread> &t : aiThreadsCopy) {
+        if (t)
+            t->wait();
     }
     if (!m_providerOwnedByEngine)
         delete m_imageProvider;
@@ -256,6 +283,7 @@ void Backend::loadSettings() {
     m_aiEndpoint.clear();
     m_aiModel.clear();
     m_aiApiKey.clear();
+    m_aiAutoFillOnScan = true;
     m_recentSenders.clear();
 
     QFile file(m_configFilePath);
@@ -292,6 +320,8 @@ void Backend::loadSettings() {
         m_aiEndpoint = obj.value(QStringLiteral("aiEndpoint")).toString().trimmed();
         m_aiModel = obj.value(QStringLiteral("aiModel")).toString().trimmed();
         m_aiApiKey = obj.value(QStringLiteral("aiApiKey")).toString().trimmed();
+        if (obj.contains(QStringLiteral("aiAutoFillOnScan")))
+            m_aiAutoFillOnScan = obj.value(QStringLiteral("aiAutoFillOnScan")).toBool(true);
 
         const QJsonArray arr = obj.value(QStringLiteral("recentSenders")).toArray();
         for (const QJsonValue &v : arr) {
@@ -328,6 +358,7 @@ void Backend::persistSettings() {
     obj.insert(QStringLiteral("aiEndpoint"), m_aiEndpoint);
     obj.insert(QStringLiteral("aiModel"), m_aiModel);
     obj.insert(QStringLiteral("aiApiKey"), m_aiApiKey);
+    obj.insert(QStringLiteral("aiAutoFillOnScan"), m_aiAutoFillOnScan);
 
     QJsonArray senders;
     for (const QString &s : m_recentSenders)
@@ -501,6 +532,7 @@ void Backend::skipBackSides() {
     m_awaitingBackSides = false;
     m_duplexFrontCount = 0;
     emit duplexStateChanged();
+    scheduleBackgroundAiPrefetch();
 }
 
 void Backend::cancelOperation() {
@@ -574,6 +606,7 @@ void Backend::importLocalFiles(const QStringList &paths) {
             if (!rendered.isEmpty()) {
                 addImportedImagePaths(rendered, 300, singlePdfPath);
                 setStatus(tr("Imported %n pages.", "", rendered.size()));
+                scheduleBackgroundAiPrefetch();
             }
         }, Qt::QueuedConnection);
     });
@@ -607,8 +640,15 @@ void Backend::setAwaitingBackSidesForTesting(int frontCount) {
 void Backend::interleaveBacksForTesting(int frontCount, bool reverseBacks) {
     pushUndoSnapshot();
     interleaveBacks(frontCount, reverseBacks);
+    normalizeDocumentBreaks();
     syncImageProvider();
     emit pagesChanged();
+    emit documentsChanged();
+    emit namingChanged();
+}
+
+void Backend::applySplitsForTesting(const QList<AiDocSplit> &splits) {
+    applyDocumentSplits(splits);
 }
 
 void Backend::runChainedWorkersForTesting() {
@@ -624,6 +664,106 @@ void Backend::runChainedWorkersForTesting() {
     });
 }
 
+QList<Backend::DocRange> Backend::computeDocumentRanges() const {
+    QList<DocRange> ranges;
+    if (m_pages.isEmpty())
+        return ranges;
+
+    DocRange cur;
+    cur.docIndex = 0;
+    cur.startPage = 0;
+    cur.endPage = 0;
+    cur.anchorPageId = m_pages.first().id;
+
+    for (int i = 1; i < m_pages.size(); ++i) {
+        if (m_pages.at(i).startsNewDoc) {
+            ranges.append(cur);
+            cur.docIndex = ranges.size();
+            cur.startPage = i;
+            cur.endPage = i;
+            cur.anchorPageId = m_pages.at(i).id;
+        } else {
+            cur.endPage = i;
+        }
+    }
+    ranges.append(cur);
+    return ranges;
+}
+
+int Backend::docIndexForPage(int pageIndex, const QList<DocRange> &ranges) const {
+    if (ranges.isEmpty() || pageIndex < 0)
+        return -1;
+    for (const DocRange &r : ranges) {
+        if (pageIndex >= r.startPage && pageIndex <= r.endPage)
+            return r.docIndex;
+    }
+    return 0;
+}
+
+void Backend::normalizeDocumentBreaks() {
+    if (m_pages.isEmpty())
+        return;
+
+    m_pages[0].startsNewDoc = false;
+    const QList<DocRange> ranges = computeDocumentRanges();
+    const QString today = QDate::currentDate().toString(QStringLiteral("yyyy-MM-dd"));
+
+    QSet<int> validAnchors;
+    for (const DocRange &r : ranges) {
+        validAnchors.insert(r.anchorPageId);
+        if (!m_docMeta.contains(r.anchorPageId)) {
+            DocMeta meta;
+            meta.date = today;
+            m_docMeta.insert(r.anchorPageId, meta);
+        } else if (m_docMeta[r.anchorPageId].date.isEmpty()) {
+            m_docMeta[r.anchorPageId].date = today;
+        }
+    }
+
+    auto it = m_docMeta.begin();
+    while (it != m_docMeta.end()) {
+        if (!validAnchors.contains(it.key()))
+            it = m_docMeta.erase(it);
+        else
+            ++it;
+    }
+}
+
+int Backend::activeDocAnchorId() const {
+    if (m_pages.isEmpty())
+        return 0;
+    const QList<DocRange> ranges = computeDocumentRanges();
+    const int pageIdx = qBound(0, m_selectedPageIndex, m_pages.size() - 1);
+    const int docIdx = qBound(0, docIndexForPage(pageIdx, ranges), ranges.size() - 1);
+    return ranges.at(docIdx).anchorPageId;
+}
+
+Backend::DocMeta &Backend::activeDocMeta() {
+    if (m_pages.isEmpty())
+        return m_emptyDocMeta;
+    const int anchorId = activeDocAnchorId();
+    if (!m_docMeta.contains(anchorId)) {
+        DocMeta meta;
+        meta.date = QDate::currentDate().toString(QStringLiteral("yyyy-MM-dd"));
+        m_docMeta.insert(anchorId, meta);
+    }
+    return m_docMeta[anchorId];
+}
+
+const Backend::DocMeta &Backend::activeDocMeta() const {
+    if (m_pages.isEmpty())
+        return m_emptyDocMeta;
+    const int anchorId = activeDocAnchorId();
+    auto it = m_docMeta.constFind(anchorId);
+    if (it != m_docMeta.constEnd())
+        return it.value();
+    return m_emptyDocMeta;
+}
+
+QString Backend::effectiveSubfolderForDoc(const DocMeta &meta) const {
+    return meta.hasCustomSubfolder ? meta.subfolder : m_selectedSubfolder;
+}
+
 void Backend::addImportedImagePaths(const QStringList &imagePaths, int dpi, const QString &sourcePdfPath) {
     if (imagePaths.isEmpty())
         return;
@@ -636,14 +776,22 @@ void Backend::addImportedImagePaths(const QStringList &imagePaths, int dpi, cons
         item.imagePath = path;
         item.rotation = 0;
         item.dpi = dpi > 0 ? dpi : 300;
+        item.startsNewDoc = false;
         m_pages.append(item);
     }
 
+    if (wasEmpty && !m_pages.isEmpty())
+        m_docMeta.insert(m_pages.first().id, m_emptyDocMeta);
+
+    normalizeDocumentBreaks();
     m_archivedCleanly = false;
     m_unmodifiedSourcePdf = (wasEmpty && !sourcePdfPath.isEmpty()) ? sourcePdfPath : QString();
     syncImageProvider();
     emit pagesChanged();
+    emit documentsChanged();
     emit documentStateChanged();
+    emit namingChanged();
+    emit subfolderChanged();
     if (m_selectedPageIndex < 0)
         selectPage(0);
     else
@@ -651,14 +799,25 @@ void Backend::addImportedImagePaths(const QStringList &imagePaths, int dpi, cons
 }
 
 QVariantList Backend::pagesModel() const {
+    const QList<DocRange> ranges = computeDocumentRanges();
+    int curDocIdx = 0;
+
     QVariantList list;
     for (int i = 0; i < m_pages.size(); ++i) {
         const PageItem &item = m_pages.at(i);
+        while (curDocIdx + 1 < ranges.size() && i >= ranges.at(curDocIdx + 1).startPage)
+            ++curDocIdx;
+
+        const DocRange &r = ranges.at(curDocIdx);
         QVariantMap map;
         map.insert(QStringLiteral("id"), item.id);
         map.insert(QStringLiteral("pageNumber"), i + 1);
         map.insert(QStringLiteral("rotation"), item.rotation);
         map.insert(QStringLiteral("dpi"), item.dpi);
+        map.insert(QStringLiteral("startsNewDoc"), i > 0 && item.startsNewDoc);
+        map.insert(QStringLiteral("docIndex"), r.docIndex);
+        map.insert(QStringLiteral("docNumber"), r.docIndex + 1);
+        map.insert(QStringLiteral("pageInDoc"), i - r.startPage + 1);
         map.insert(QStringLiteral("thumbUrl"),
                    QStringLiteral("image://page/%1?rot=%2&thumb=1&v=%3")
                        .arg(item.id)
@@ -672,6 +831,54 @@ QVariantList Backend::pagesModel() const {
         list.append(map);
     }
     return list;
+}
+
+int Backend::documentCount() const {
+    return computeDocumentRanges().size();
+}
+
+int Backend::activeDocumentIndex() const {
+    const QList<DocRange> ranges = computeDocumentRanges();
+    if (ranges.isEmpty())
+        return -1;
+    const int pageIdx = qBound(0, m_selectedPageIndex, m_pages.size() - 1);
+    return docIndexForPage(pageIdx, ranges);
+}
+
+QVariantList Backend::documentsModel() const {
+    const QList<DocRange> ranges = computeDocumentRanges();
+    const int activeDoc = activeDocumentIndex();
+    QVariantList list;
+    for (const DocRange &r : ranges) {
+        const DocMeta meta = m_docMeta.value(r.anchorPageId, m_emptyDocMeta);
+        const int count = r.endPage - r.startPage + 1;
+        const QString rangeLabel = (r.startPage == r.endPage)
+                                       ? QStringLiteral("p.%1").arg(r.startPage + 1)
+                                       : QStringLiteral("p.%1-%2").arg(r.startPage + 1).arg(r.endPage + 1);
+        QVariantMap map;
+        map.insert(QStringLiteral("docIndex"), r.docIndex);
+        map.insert(QStringLiteral("docNumber"), r.docIndex + 1);
+        map.insert(QStringLiteral("startPage"), r.startPage);
+        map.insert(QStringLiteral("endPage"), r.endPage);
+        map.insert(QStringLiteral("pageCount"), count);
+        map.insert(QStringLiteral("pageRangeLabel"), rangeLabel);
+        map.insert(QStringLiteral("title"), meta.title);
+        map.insert(QStringLiteral("party"), meta.party);
+        map.insert(QStringLiteral("filename"), Archiver::formatFilename(m_namingTemplate, meta.date, meta.title, meta.party));
+        map.insert(QStringLiteral("isActive"), r.docIndex == activeDoc);
+        list.append(map);
+    }
+    return list;
+}
+
+bool Backend::canSplitAtSelected() const {
+    return m_selectedPageIndex > 0 && m_selectedPageIndex < m_pages.size();
+}
+
+bool Backend::selectedStartsNewDoc() const {
+    if (m_selectedPageIndex <= 0 || m_selectedPageIndex >= m_pages.size())
+        return false;
+    return m_pages.at(m_selectedPageIndex).startsNewDoc;
 }
 
 QString Backend::selectedPreviewUrl() const {
@@ -691,13 +898,64 @@ int Backend::selectedPageRotation() const {
 }
 
 void Backend::selectPage(int index) {
+    const int prevDoc = activeDocumentIndex();
     const int clamped = m_pages.isEmpty() ? -1 : qBound(0, index, m_pages.size() - 1);
-    if (clamped == m_selectedPageIndex && !m_pages.isEmpty()) {
-        emit selectedPageChanged();
-        return;
-    }
+    const bool samePage = (clamped == m_selectedPageIndex && !m_pages.isEmpty());
     m_selectedPageIndex = clamped;
+    const int nextDoc = activeDocumentIndex();
     emit selectedPageChanged();
+    if (!samePage) {
+        emit documentsChanged();
+        if (prevDoc != nextDoc) {
+            emit namingChanged();
+            emit subfolderChanged();
+        }
+    }
+}
+
+void Backend::selectDocument(int docIndex) {
+    const QList<DocRange> ranges = computeDocumentRanges();
+    if (docIndex < 0 || docIndex >= ranges.size())
+        return;
+    selectPage(ranges.at(docIndex).startPage);
+}
+
+void Backend::toggleSplitAtPage(int index) {
+    if (index <= 0 || index >= m_pages.size())
+        return;
+    pushUndoSnapshot();
+    const bool nowSplit = !m_pages[index].startsNewDoc;
+    m_pages[index].startsNewDoc = nowSplit;
+    normalizeDocumentBreaks();
+    m_archivedCleanly = false;
+    emit pagesChanged();
+    emit documentsChanged();
+    emit namingChanged();
+    emit subfolderChanged();
+    emit documentStateChanged();
+}
+
+void Backend::clearAllSplits() {
+    bool anySplit = false;
+    for (int i = 1; i < m_pages.size(); ++i) {
+        if (m_pages.at(i).startsNewDoc) {
+            anySplit = true;
+            break;
+        }
+    }
+    if (!anySplit)
+        return;
+
+    pushUndoSnapshot();
+    for (PageItem &p : m_pages)
+        p.startsNewDoc = false;
+    normalizeDocumentBreaks();
+    m_archivedCleanly = false;
+    emit pagesChanged();
+    emit documentsChanged();
+    emit namingChanged();
+    emit subfolderChanged();
+    emit documentStateChanged();
 }
 
 void Backend::rotatePage(int index, int deltaDegrees) {
@@ -718,12 +976,24 @@ void Backend::movePage(int fromIndex, int toIndex) {
         fromIndex == toIndex) {
         return;
     }
+
+    const QList<DocRange> beforeRanges = computeDocumentRanges();
+    const int prevDoc0Anchor = beforeRanges.isEmpty() ? 0 : beforeRanges.first().anchorPageId;
+
     pushUndoSnapshot();
     m_pages.move(fromIndex, toIndex);
+    if (!m_pages.isEmpty() && m_pages.first().id != prevDoc0Anchor && m_docMeta.contains(prevDoc0Anchor)) {
+        if (!m_pages.first().startsNewDoc)
+            m_docMeta.insert(m_pages.first().id, m_docMeta.value(prevDoc0Anchor));
+    }
+    normalizeDocumentBreaks();
     m_archivedCleanly = false;
     m_unmodifiedSourcePdf.clear();
     emit pagesChanged();
+    emit documentsChanged();
     selectPage(toIndex);
+    emit namingChanged();
+    emit subfolderChanged();
     emit documentStateChanged();
 }
 
@@ -731,7 +1001,18 @@ void Backend::deletePage(int index) {
     if (index < 0 || index >= m_pages.size())
         return;
     pushUndoSnapshot();
+
+    const PageItem removed = m_pages.at(index);
+    const bool wasAnchor = (index == 0 || removed.startsNewDoc);
+    if (wasAnchor && index + 1 < m_pages.size() && !m_pages.at(index + 1).startsNewDoc) {
+        if (m_docMeta.contains(removed.id))
+            m_docMeta.insert(m_pages[index + 1].id, m_docMeta.value(removed.id));
+        if (index > 0)
+            m_pages[index + 1].startsNewDoc = true;
+    }
+
     m_pages.removeAt(index);
+    normalizeDocumentBreaks();
     m_archivedCleanly = false;
     m_unmodifiedSourcePdf.clear();
     if (m_pages.isEmpty() && m_awaitingBackSides) {
@@ -741,7 +1022,10 @@ void Backend::deletePage(int index) {
     }
     syncImageProvider();
     emit pagesChanged();
+    emit documentsChanged();
     selectPage(m_pages.isEmpty() ? -1 : qMin(index, m_pages.size() - 1));
+    emit namingChanged();
+    emit subfolderChanged();
     emit documentStateChanged();
 }
 
@@ -757,10 +1041,16 @@ void Backend::interleaveBacks(int frontCount, bool reverseBacks) {
     combined.reserve(m_pages.size());
     const int maxLen = qMax(fronts.size(), backs.size());
     for (int i = 0; i < maxLen; ++i) {
-        if (i < fronts.size())
-            combined.append(fronts.at(i));
-        if (i < backs.size())
-            combined.append(backs.at(i));
+        if (i < fronts.size()) {
+            PageItem f = fronts.at(i);
+            f.startsNewDoc = false;
+            combined.append(f);
+        }
+        if (i < backs.size()) {
+            PageItem b = backs.at(i);
+            b.startsNewDoc = false;
+            combined.append(b);
+        }
     }
     m_pages = combined;
 }
@@ -770,19 +1060,22 @@ void Backend::combineSides() {
         return;
     pushUndoSnapshot();
     interleaveBacks(m_pages.size() / 2, m_reverseBackOrder);
+    normalizeDocumentBreaks();
     m_awaitingBackSides = false;
     m_duplexFrontCount = 0;
     m_archivedCleanly = false;
     m_unmodifiedSourcePdf.clear();
     emit pagesChanged();
+    emit documentsChanged();
     emit duplexStateChanged();
     selectPage(0);
+    emit namingChanged();
     emit documentStateChanged();
     setStatus(tr("Interleaved front and back sides."));
 }
 
 void Backend::pushUndoSnapshot() {
-    m_undoStack.append(m_pages);
+    m_undoStack.append(WorkspaceSnapshot{m_pages, m_docMeta});
     if (m_undoStack.size() > 30)
         m_undoStack.removeFirst();
     m_redoStack.clear();
@@ -792,8 +1085,11 @@ void Backend::pushUndoSnapshot() {
 void Backend::undo() {
     if (m_undoStack.isEmpty())
         return;
-    m_redoStack.append(m_pages);
-    m_pages = m_undoStack.takeLast();
+    m_redoStack.append(WorkspaceSnapshot{m_pages, m_docMeta});
+    const WorkspaceSnapshot snap = m_undoStack.takeLast();
+    m_pages = snap.pages;
+    m_docMeta = snap.docMeta;
+    normalizeDocumentBreaks();
     ++m_revision;
     m_archivedCleanly = false;
     m_unmodifiedSourcePdf.clear();
@@ -804,7 +1100,10 @@ void Backend::undo() {
     }
     syncImageProvider();
     emit pagesChanged();
+    emit documentsChanged();
     selectPage(m_pages.isEmpty() ? -1 : qBound(0, m_selectedPageIndex, m_pages.size() - 1));
+    emit namingChanged();
+    emit subfolderChanged();
     emit historyChanged();
     emit documentStateChanged();
 }
@@ -812,14 +1111,20 @@ void Backend::undo() {
 void Backend::redo() {
     if (m_redoStack.isEmpty())
         return;
-    m_undoStack.append(m_pages);
-    m_pages = m_redoStack.takeLast();
+    m_undoStack.append(WorkspaceSnapshot{m_pages, m_docMeta});
+    const WorkspaceSnapshot snap = m_redoStack.takeLast();
+    m_pages = snap.pages;
+    m_docMeta = snap.docMeta;
+    normalizeDocumentBreaks();
     ++m_revision;
     m_archivedCleanly = false;
     m_unmodifiedSourcePdf.clear();
     syncImageProvider();
     emit pagesChanged();
+    emit documentsChanged();
     selectPage(m_pages.isEmpty() ? -1 : qBound(0, m_selectedPageIndex, m_pages.size() - 1));
+    emit namingChanged();
+    emit subfolderChanged();
     emit historyChanged();
     emit documentStateChanged();
 }
@@ -827,8 +1132,13 @@ void Backend::redo() {
 void Backend::clearDocument() {
     if (m_pages.isEmpty())
         return;
+    ++m_aiGeneration;
     pushUndoSnapshot();
     m_pages.clear();
+    m_docMeta.clear();
+    m_pageOcrCache.clear();
+    m_emptyDocMeta = DocMeta{};
+    m_emptyDocMeta.date = QDate::currentDate().toString(QStringLiteral("yyyy-MM-dd"));
     m_archivedCleanly = false;
     m_unmodifiedSourcePdf.clear();
     if (m_awaitingBackSides) {
@@ -836,9 +1146,13 @@ void Backend::clearDocument() {
         m_duplexFrontCount = 0;
         emit duplexStateChanged();
     }
+    setAiBusyState(false);
     syncImageProvider();
     emit pagesChanged();
+    emit documentsChanged();
     selectPage(-1);
+    emit namingChanged();
+    emit subfolderChanged();
     emit documentStateChanged();
 }
 
@@ -849,25 +1163,44 @@ void Backend::syncImageProvider() {
     m_imageProvider->setPaths(paths);
 }
 
+QString Backend::dateText() const {
+    return activeDocMeta().date;
+}
+
 void Backend::setDateText(const QString &date) {
-    if (m_dateText == date)
+    DocMeta &meta = activeDocMeta();
+    if (meta.date == date)
         return;
-    m_dateText = date;
+    meta.date = date;
+    meta.dateEdited = true;
     emit namingChanged();
+    emit documentsChanged();
+}
+
+QString Backend::subject() const {
+    return activeDocMeta().title;
 }
 
 void Backend::setSubject(const QString &subject) {
-    if (m_subject == subject)
+    DocMeta &meta = activeDocMeta();
+    if (meta.title == subject)
         return;
-    m_subject = subject;
+    meta.title = subject;
     emit namingChanged();
+    emit documentsChanged();
+}
+
+QString Backend::sender() const {
+    return activeDocMeta().party;
 }
 
 void Backend::setSender(const QString &sender) {
-    if (m_sender == sender)
+    DocMeta &meta = activeDocMeta();
+    if (meta.party == sender)
         return;
-    m_sender = sender;
+    meta.party = sender;
     emit namingChanged();
+    emit documentsChanged();
 }
 
 void Backend::resetDateToToday() {
@@ -875,7 +1208,8 @@ void Backend::resetDateToToday() {
 }
 
 QString Backend::previewFilename() const {
-    return Archiver::formatFilename(m_namingTemplate, m_dateText, m_subject, m_sender);
+    const DocMeta &meta = activeDocMeta();
+    return Archiver::formatFilename(m_namingTemplate, meta.date, meta.title, meta.party);
 }
 
 QString Backend::archiveDestinationDisplay() const {
@@ -894,11 +1228,36 @@ QStringList Backend::availableOcrLangs() const {
     return Archiver::availableOcrLangs();
 }
 
+QString Backend::selectedSubfolder() const {
+    if (m_pages.isEmpty())
+        return m_selectedSubfolder;
+    return effectiveSubfolderForDoc(activeDocMeta());
+}
+
 void Backend::setSelectedSubfolder(const QString &subfolder) {
-    if (m_selectedSubfolder == subfolder)
+    if (m_pages.isEmpty()) {
+        if (m_selectedSubfolder == subfolder)
+            return;
+        m_selectedSubfolder = subfolder;
+        emit subfolderChanged();
         return;
-    m_selectedSubfolder = subfolder;
+    }
+
+    DocMeta &meta = activeDocMeta();
+    const QString currentEffective = effectiveSubfolderForDoc(meta);
+    if (currentEffective == subfolder && m_selectedSubfolder == subfolder)
+        return;
+
+    if (documentCount() <= 1) {
+        m_selectedSubfolder = subfolder;
+        meta.subfolder = subfolder;
+        meta.hasCustomSubfolder = false;
+    } else {
+        meta.subfolder = subfolder;
+        meta.hasCustomSubfolder = true;
+    }
     emit subfolderChanged();
+    emit documentsChanged();
 }
 
 void Backend::pickArchiveFolder() {
@@ -911,7 +1270,8 @@ void Backend::saveSettings(const QString &archiveDestination, const QString &def
                            const QString &namingTemplate, bool ocrEnabled,
                            const QString &ocrLanguage, bool ocrClean,
                            const QString &aiProvider, const QString &aiEndpoint,
-                           const QString &aiModel, const QString &aiApiKey) {
+                           const QString &aiModel, const QString &aiApiKey,
+                           bool aiAutoFillOnScan) {
     const QString trimmedDest = archiveDestination.trimmed();
     m_archiveDestination = trimmedDest.isEmpty() ? defaultArchivePath() : trimmedDest;
     m_defaultSubfolder = defaultSubfolder.trimmed();
@@ -929,11 +1289,13 @@ void Backend::saveSettings(const QString &archiveDestination, const QString &def
         m_aiModel = aiModel.trimmed();
         m_aiApiKey = aiApiKey.trimmed();
     }
+    m_aiAutoFillOnScan = aiAutoFillOnScan;
 
     persistSettings();
     emit settingsChanged();
     emit subfolderChanged();
     emit namingChanged();
+    emit documentsChanged();
     refreshSubfolders();
 }
 
@@ -1036,8 +1398,134 @@ void Backend::openSmbSignIn() {
         setError(error);
 }
 
+void Backend::startAiWorker(const QString &message, std::function<void(int generation)> work) {
+    const int gen = ++m_aiGeneration;
+    setAiBusyState(true, message);
+
+    QThread *thread = QThread::create([work = std::move(work), gen]() { work(gen); });
+    m_aiThreads.append(thread);
+    connect(thread, &QThread::finished, thread, &QObject::deleteLater);
+    connect(thread, &QThread::finished, this, [this, thread]() {
+        m_aiThreads.removeAll(thread);
+    });
+    thread->start();
+}
+
+void Backend::scheduleBackgroundAiPrefetch() {
+    if (!m_aiAutoFillOnScan || m_pages.isEmpty() || m_awaitingBackSides)
+        return;
+
+    const DocMeta &meta = activeDocMeta();
+    if (!meta.title.trimmed().isEmpty() && !meta.party.trimmed().isEmpty())
+        return;
+
+    runAiNamingForActiveDoc(true);
+}
+
+void Backend::runAiNamingForActiveDoc(bool automatic) {
+    const QList<DocRange> ranges = computeDocumentRanges();
+    if (ranges.isEmpty())
+        return;
+
+    const int docIdx = qBound(0, activeDocumentIndex(), ranges.size() - 1);
+    const DocRange targetRange = ranges.at(docIdx);
+    const QList<PageItem> pagesCopy = m_pages.mid(targetRange.startPage,
+                                                  targetRange.endPage - targetRange.startPage + 1);
+    const QString pdfCopy = (ranges.size() == 1) ? m_unmodifiedSourcePdf : QString();
+    const QString langCopy = m_ocrLanguage;
+    const AiConfig cfg{m_aiProvider, m_aiEndpoint, m_aiModel, m_aiApiKey};
+    const QHash<QString, QString> cacheSnapshot = m_pageOcrCache;
+    const int anchorPageId = targetRange.anchorPageId;
+
+    startAiWorker(automatic ? tr("Auto-reading title and party...") : tr("Reading text for AI naming..."),
+                  [this, pagesCopy, pdfCopy, langCopy, cfg, cacheSnapshot, anchorPageId, automatic](int gen) {
+        QString error;
+        QHash<QString, QString> newCache;
+        const QString docText = AiNamer::extractDocumentText(pagesCopy, pdfCopy, langCopy, &error,
+                                                             &cacheSnapshot, &newCache);
+        if (docText.isEmpty()) {
+            QMetaObject::invokeMethod(this, [this, gen, error, automatic, newCache]() {
+                for (auto it = newCache.cbegin(); it != newCache.cend(); ++it)
+                    m_pageOcrCache.insert(it.key(), it.value());
+                if (gen != m_aiGeneration.load())
+                    return;
+                setAiBusyState(false);
+                if (!automatic && !error.isEmpty())
+                    setError(error);
+            }, Qt::QueuedConnection);
+            return;
+        }
+
+        if (gen == m_aiGeneration.load()) {
+            QMetaObject::invokeMethod(this, [this, gen, automatic]() {
+                if (gen == m_aiGeneration.load() && m_aiBusy)
+                    setAiBusyState(true, automatic ? tr("Auto-naming in background...")
+                                                   : tr("Generating title and party with AI..."));
+            }, Qt::QueuedConnection);
+        }
+
+        AiSuggestion suggestion;
+        const bool ok = AiNamer::suggestMetadata(docText, cfg, &suggestion, &error);
+
+        QMetaObject::invokeMethod(this, [this, gen, ok, suggestion, error, anchorPageId, automatic, newCache]() {
+            for (auto it = newCache.cbegin(); it != newCache.cend(); ++it)
+                m_pageOcrCache.insert(it.key(), it.value());
+
+            if (gen != m_aiGeneration.load())
+                return;
+
+            setAiBusyState(false);
+            if (!ok) {
+                if (!automatic && !error.isEmpty())
+                    setError(error);
+                return;
+            }
+
+            if (!m_docMeta.contains(anchorPageId))
+                return;
+
+            DocMeta &meta = m_docMeta[anchorPageId];
+            bool filledAny = false;
+            if (automatic) {
+                if (!meta.dateEdited && !suggestion.date.isEmpty()) {
+                    meta.date = suggestion.date;
+                    filledAny = true;
+                }
+                if (meta.title.trimmed().isEmpty() && !suggestion.title.isEmpty()) {
+                    meta.title = suggestion.title;
+                    filledAny = true;
+                }
+                if (meta.party.trimmed().isEmpty() && !suggestion.party.isEmpty()) {
+                    meta.party = suggestion.party;
+                    filledAny = true;
+                }
+            } else {
+                if (!suggestion.date.isEmpty()) {
+                    meta.date = suggestion.date;
+                    filledAny = true;
+                }
+                if (!suggestion.title.isEmpty()) {
+                    meta.title = suggestion.title;
+                    filledAny = true;
+                }
+                if (!suggestion.party.isEmpty()) {
+                    meta.party = suggestion.party;
+                    filledAny = true;
+                }
+            }
+
+            if (filledAny) {
+                emit namingChanged();
+                emit documentsChanged();
+                if (!automatic || m_errorMessage.isEmpty())
+                    setStatus(tr("AI filled details via %1").arg(suggestion.usedProvider));
+            }
+        }, Qt::QueuedConnection);
+    });
+}
+
 void Backend::autoFillWithAi() {
-    if (m_busy)
+    if (m_busy || m_aiBusy)
         return;
     if (m_pages.isEmpty()) {
         setError(tr("Scan or import at least one page before running AI auto-fill."));
@@ -1045,45 +1533,171 @@ void Backend::autoFillWithAi() {
     }
 
     clearMessages();
+    runAiNamingForActiveDoc(false);
+}
+
+void Backend::applyDocumentSplits(const QList<AiDocSplit> &splits) {
+    if (m_pages.isEmpty() || splits.isEmpty())
+        return;
+
+    pushUndoSnapshot();
+    for (PageItem &p : m_pages)
+        p.startsNewDoc = false;
+
+    for (const AiDocSplit &sp : splits) {
+        const int idx = sp.startPage - 1;
+        if (idx > 0 && idx < m_pages.size())
+            m_pages[idx].startsNewDoc = true;
+    }
+
+    normalizeDocumentBreaks();
+    for (const AiDocSplit &sp : splits) {
+        const int idx = sp.startPage - 1;
+        if (idx < 0 || idx >= m_pages.size())
+            continue;
+        DocMeta &meta = m_docMeta[m_pages.at(idx).id];
+        if (!sp.date.isEmpty())
+            meta.date = sp.date;
+        if (!sp.title.isEmpty())
+            meta.title = sp.title;
+        if (!sp.party.isEmpty())
+            meta.party = sp.party;
+    }
+
+    m_archivedCleanly = false;
+    emit pagesChanged();
+    emit documentsChanged();
+    emit namingChanged();
+    emit subfolderChanged();
+    emit documentStateChanged();
+}
+
+void Backend::autoSplitWithAi() {
+    if (m_busy || m_aiBusy)
+        return;
+    if (m_pages.isEmpty()) {
+        setError(tr("Scan or import at least one page before splitting."));
+        return;
+    }
+    if (m_pages.size() == 1) {
+        autoFillWithAi();
+        return;
+    }
+
+    clearMessages();
 
     const QList<PageItem> pagesCopy = m_pages;
+    QList<int> pageIds;
+    pageIds.reserve(pagesCopy.size());
+    for (const PageItem &p : pagesCopy)
+        pageIds.append(p.id);
+
     const QString pdfCopy = m_unmodifiedSourcePdf;
     const QString langCopy = m_ocrLanguage;
     const AiConfig cfg{m_aiProvider, m_aiEndpoint, m_aiModel, m_aiApiKey};
+    const QHash<QString, QString> cacheSnapshot = m_pageOcrCache;
 
-    startWorker(tr("Reading text for AI naming..."), [this, pagesCopy, pdfCopy, langCopy, cfg]() {
-        QString error;
-        const QString docText = AiNamer::extractDocumentText(pagesCopy, pdfCopy, langCopy, &error);
-        if (docText.isEmpty()) {
-            QMetaObject::invokeMethod(this, [this, error]() {
-                setBusyState(false);
-                setError(error);
+    startAiWorker(tr("Reading pages in parallel for AI split..."),
+                  [this, pagesCopy, pageIds, pdfCopy, langCopy, cfg, cacheSnapshot](int gen) {
+        QHash<QString, QString> newCache;
+        const QStringList pageTexts = AiNamer::extractPagesTextParallel(pagesCopy, pdfCopy, langCopy,
+                                                                        &cacheSnapshot, &newCache);
+        const bool anyText = std::any_of(pageTexts.cbegin(), pageTexts.cend(),
+                                         [](const QString &t) { return !t.trimmed().isEmpty(); });
+        if (!anyText) {
+            const QString err = Archiver::findExecutable(QStringLiteral("tesseract")).isEmpty()
+                                    ? tr("tesseract was not found to read scanned text.")
+                                    : tr("Could not extract readable text from any page to split.");
+            QMetaObject::invokeMethod(this, [this, gen, err, newCache]() {
+                for (auto it = newCache.cbegin(); it != newCache.cend(); ++it)
+                    m_pageOcrCache.insert(it.key(), it.value());
+                if (gen != m_aiGeneration.load())
+                    return;
+                setAiBusyState(false);
+                setError(err);
             }, Qt::QueuedConnection);
             return;
         }
 
-        QMetaObject::invokeMethod(this, [this]() {
-            setBusyState(true, tr("Generating title and party with AI..."));
-        }, Qt::QueuedConnection);
+        if (gen == m_aiGeneration.load()) {
+            QMetaObject::invokeMethod(this, [this, gen]() {
+                if (gen == m_aiGeneration.load() && m_aiBusy)
+                    setAiBusyState(true, tr("Grouping letters and bills with AI..."));
+            }, Qt::QueuedConnection);
+        }
 
-        AiSuggestion suggestion;
-        const bool ok = AiNamer::suggestMetadata(docText, cfg, &suggestion, &error);
+        QList<AiDocSplit> splits;
+        QString usedProvider, error;
+        const bool ok = AiNamer::suggestDocumentSplits(pageTexts, cfg, &splits, &usedProvider, &error);
 
-        QMetaObject::invokeMethod(this, [this, ok, suggestion, error]() {
-            setBusyState(false);
+        QMetaObject::invokeMethod(this, [this, gen, ok, splits, usedProvider, error, pageIds, newCache]() {
+            for (auto it = newCache.cbegin(); it != newCache.cend(); ++it)
+                m_pageOcrCache.insert(it.key(), it.value());
+
+            if (gen != m_aiGeneration.load())
+                return;
+
+            setAiBusyState(false);
             if (!ok) {
                 setError(error);
                 return;
             }
-            if (!suggestion.date.isEmpty())
-                setDateText(suggestion.date);
-            if (!suggestion.title.isEmpty())
-                setSubject(suggestion.title);
-            if (!suggestion.party.isEmpty())
-                setSender(suggestion.party);
-            setStatus(tr("AI filled details via %1").arg(suggestion.usedProvider));
+
+            if (m_pages.size() != pageIds.size())
+                return;
+            for (int i = 0; i < pageIds.size(); ++i) {
+                if (m_pages.at(i).id != pageIds.at(i))
+                    return;
+            }
+
+            applyDocumentSplits(splits);
+            if (splits.size() > 1)
+                setStatus(tr("AI split into %n documents via %1", "", splits.size()).arg(usedProvider));
+            else
+                setStatus(tr("AI kept all pages as 1 document via %1").arg(usedProvider));
         }, Qt::QueuedConnection);
     });
+}
+
+void Backend::removePagesForAnchorIds(const QSet<int> &anchorIds) {
+    if (anchorIds.isEmpty() || m_pages.isEmpty())
+        return;
+
+    const QList<DocRange> ranges = computeDocumentRanges();
+    QList<PageItem> remaining;
+    for (const DocRange &r : ranges) {
+        if (anchorIds.contains(r.anchorPageId))
+            continue;
+        for (int i = r.startPage; i <= r.endPage; ++i) {
+            PageItem item = m_pages.at(i);
+            if (remaining.isEmpty())
+                item.startsNewDoc = false;
+            remaining.append(item);
+        }
+    }
+
+    pushUndoSnapshot();
+    m_pages = remaining;
+    for (int id : anchorIds)
+        m_docMeta.remove(id);
+    if (!m_pages.isEmpty())
+        normalizeDocumentBreaks();
+
+    m_archivedCleanly = false;
+    m_unmodifiedSourcePdf.clear();
+    if (m_pages.isEmpty() && m_awaitingBackSides) {
+        m_awaitingBackSides = false;
+        m_duplexFrontCount = 0;
+        emit duplexStateChanged();
+    }
+
+    syncImageProvider();
+    emit pagesChanged();
+    emit documentsChanged();
+    selectPage(m_pages.isEmpty() ? -1 : 0);
+    emit namingChanged();
+    emit subfolderChanged();
+    emit documentStateChanged();
 }
 
 void Backend::recordRecentSender(const QString &senderName) {
@@ -1108,22 +1722,31 @@ void Backend::archiveDocument() {
 
     clearMessages();
 
-    const QList<PageItem> pagesCopy = m_pages;
-    const QString directSourcePdf = m_unmodifiedSourcePdf;
-    const QString destDir = Archiver::joinDestination(m_archiveDestination, m_selectedSubfolder);
-    const QString filename = previewFilename();
+    const QList<DocRange> ranges = computeDocumentRanges();
+    const int docIdx = qBound(0, activeDocumentIndex(), ranges.size() - 1);
+    const DocRange targetRange = ranges.at(docIdx);
+    const DocMeta meta = m_docMeta.value(targetRange.anchorPageId, m_emptyDocMeta);
+
+    ArchiveJobItem job;
+    job.anchorPageId = targetRange.anchorPageId;
+    job.pages = m_pages.mid(targetRange.startPage, targetRange.endPage - targetRange.startPage + 1);
+    job.directSourcePdf = (ranges.size() == 1) ? m_unmodifiedSourcePdf : QString();
+    job.destDir = Archiver::joinDestination(m_archiveDestination, effectiveSubfolderForDoc(meta));
+    job.filename = Archiver::formatFilename(m_namingTemplate, meta.date, meta.title, meta.party);
+    job.sender = meta.party;
+
+    const bool removeAfterArchive = (ranges.size() > 1);
     const bool doOcr = m_ocrEnabled;
     const QString lang = m_ocrLanguage;
     const bool clean = m_ocrClean;
-    const QString senderUsed = m_sender;
     const QString workPath = m_workDir.path();
 
     startWorker(tr("Preparing PDF..."),
-                [this, pagesCopy, directSourcePdf, destDir, filename, doOcr, lang, clean, senderUsed, workPath]() {
+                [this, job, removeAfterArchive, doOcr, lang, clean, workPath]() {
         QString error;
         bool authNeeded = false;
 
-        if (!Archiver::ensureDestinationReady(destDir, &error, &authNeeded)) {
+        if (!Archiver::ensureDestinationReady(job.destDir, &error, &authNeeded)) {
             QMetaObject::invokeMethod(this, [this, error, authNeeded]() {
                 setBusyState(false);
                 setError(error, authNeeded);
@@ -1135,10 +1758,10 @@ void Backend::archiveDocument() {
         const QString rawPdf = workPath + QStringLiteral("/assembled_%1.pdf").arg(stamp);
         QString uploadPdf;
 
-        if (!directSourcePdf.isEmpty() && QFileInfo::exists(directSourcePdf)) {
-            uploadPdf = directSourcePdf;
+        if (!job.directSourcePdf.isEmpty() && QFileInfo::exists(job.directSourcePdf)) {
+            uploadPdf = job.directSourcePdf;
         } else {
-            if (!Archiver::assemblePdf(pagesCopy, rawPdf, &error)) {
+            if (!Archiver::assemblePdf(job.pages, rawPdf, &error)) {
                 QMetaObject::invokeMethod(this, [this, error]() {
                     setBusyState(false);
                     setError(error);
@@ -1169,26 +1792,185 @@ void Backend::archiveDocument() {
         }, Qt::QueuedConnection);
 
         QString archivedLocation;
-        const bool ok = Archiver::archiveFile(uploadPdf, destDir, filename, &archivedLocation, &error, &authNeeded);
+        const bool ok = Archiver::archiveFile(uploadPdf, job.destDir, job.filename,
+                                              &archivedLocation, &error, &authNeeded);
         QFile::remove(rawPdf);
         QFile::remove(ocrPdf);
 
-        QMetaObject::invokeMethod(this, [this, ok, archivedLocation, error, authNeeded, senderUsed]() {
+        QMetaObject::invokeMethod(this, [this, ok, archivedLocation, error, authNeeded, job, removeAfterArchive]() {
             setBusyState(false);
             if (!ok) {
                 setError(error, authNeeded);
                 return;
             }
+            recordRecentSender(job.sender);
+            if (removeAfterArchive) {
+                removePagesForAnchorIds({job.anchorPageId});
+                const int remaining = documentCount();
+                setStatus(tr("Archived %1 (%n remaining)", "", remaining)
+                              .arg(QFileInfo(archivedLocation).fileName()),
+                          archivedLocation);
+            } else {
+                m_archivedCleanly = true;
+                if (m_awaitingBackSides) {
+                    m_awaitingBackSides = false;
+                    m_duplexFrontCount = 0;
+                    emit duplexStateChanged();
+                }
+                emit documentStateChanged();
+                setStatus(tr("Archived to %1").arg(archivedLocation), archivedLocation);
+            }
+            emit archiveSucceeded(archivedLocation);
+        }, Qt::QueuedConnection);
+    });
+}
+
+void Backend::archiveAllDocuments() {
+    if (m_busy)
+        return;
+    if (m_pages.isEmpty()) {
+        setError(tr("Scan or import at least one page before archiving."));
+        return;
+    }
+
+    const QList<DocRange> ranges = computeDocumentRanges();
+    if (ranges.size() <= 1) {
+        archiveDocument();
+        return;
+    }
+
+    clearMessages();
+
+    QList<ArchiveJobItem> jobs;
+    jobs.reserve(ranges.size());
+    for (const DocRange &r : ranges) {
+        const DocMeta meta = m_docMeta.value(r.anchorPageId, m_emptyDocMeta);
+        ArchiveJobItem job;
+        job.anchorPageId = r.anchorPageId;
+        job.pages = m_pages.mid(r.startPage, r.endPage - r.startPage + 1);
+        job.destDir = Archiver::joinDestination(m_archiveDestination, effectiveSubfolderForDoc(meta));
+        job.filename = Archiver::formatFilename(m_namingTemplate, meta.date, meta.title, meta.party);
+        job.sender = meta.party;
+        jobs.append(job);
+    }
+
+    const bool doOcr = m_ocrEnabled;
+    const QString lang = m_ocrLanguage;
+    const bool clean = m_ocrClean;
+    const QString workPath = m_workDir.path();
+
+    startWorker(tr("Preparing %1 documents...").arg(jobs.size()),
+                [this, jobs, doOcr, lang, clean, workPath]() {
+        QString error;
+        bool authNeeded = false;
+
+        QSet<QString> checkedDestDirs;
+        for (const ArchiveJobItem &job : jobs) {
+            if (checkedDestDirs.contains(job.destDir))
+                continue;
+            if (!Archiver::ensureDestinationReady(job.destDir, &error, &authNeeded)) {
+                QMetaObject::invokeMethod(this, [this, error, authNeeded]() {
+                    setBusyState(false);
+                    setError(error, authNeeded);
+                }, Qt::QueuedConnection);
+                return;
+            }
+            checkedDestDirs.insert(job.destDir);
+        }
+
+        QSet<int> succeededAnchorIds;
+        QStringList archivedLocations;
+        QStringList succeededSenders;
+        int failedDocNumber = 0;
+
+        for (int i = 0; i < jobs.size(); ++i) {
+            const ArchiveJobItem &job = jobs.at(i);
+            const int docNum = i + 1;
+            const int totalDocs = jobs.size();
+
+            QMetaObject::invokeMethod(this, [this, docNum, totalDocs]() {
+                setBusyState(true, tr("Document %1/%2: Preparing PDF...").arg(docNum).arg(totalDocs));
+            }, Qt::QueuedConnection);
+
+            const QString stamp = QStringLiteral("%1_%2")
+                                      .arg(QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd_HHmmss_zzz")))
+                                      .arg(i);
+            const QString rawPdf = workPath + QStringLiteral("/batch_%1.pdf").arg(stamp);
+            if (!Archiver::assemblePdf(job.pages, rawPdf, &error)) {
+                failedDocNumber = docNum;
+                break;
+            }
+
+            QString uploadPdf = rawPdf;
+            const QString ocrPdf = workPath + QStringLiteral("/batch_ocr_%1.pdf").arg(stamp);
+            if (doOcr) {
+                QMetaObject::invokeMethod(this, [this, docNum, totalDocs]() {
+                    setBusyState(true, tr("Document %1/%2: Running OCR...").arg(docNum).arg(totalDocs));
+                }, Qt::QueuedConnection);
+                if (!Archiver::runOcr(rawPdf, ocrPdf, lang, clean, &error)) {
+                    QFile::remove(rawPdf);
+                    failedDocNumber = docNum;
+                    break;
+                }
+                uploadPdf = ocrPdf;
+            }
+
+            QMetaObject::invokeMethod(this, [this, docNum, totalDocs]() {
+                setBusyState(true, tr("Document %1/%2: Archiving...").arg(docNum).arg(totalDocs));
+            }, Qt::QueuedConnection);
+
+            QString archivedLocation;
+            const bool ok = Archiver::archiveFile(uploadPdf, job.destDir, job.filename,
+                                                  &archivedLocation, &error, &authNeeded);
+            QFile::remove(rawPdf);
+            QFile::remove(ocrPdf);
+
+            if (!ok) {
+                failedDocNumber = docNum;
+                break;
+            }
+            succeededAnchorIds.insert(job.anchorPageId);
+            archivedLocations.append(archivedLocation);
+            succeededSenders.append(job.sender);
+        }
+
+        const int totalCount = jobs.size();
+        QMetaObject::invokeMethod(this, [this, totalCount, failedDocNumber, error, authNeeded,
+                                         succeededAnchorIds, archivedLocations, succeededSenders]() {
+            setBusyState(false);
+            for (const QString &s : succeededSenders)
+                recordRecentSender(s);
+
+            if (failedDocNumber > 0) {
+                if (!succeededAnchorIds.isEmpty())
+                    removePagesForAnchorIds(succeededAnchorIds);
+                const QString msg = succeededAnchorIds.isEmpty()
+                                        ? error
+                                        : tr("Archived %1/%2 PDFs, stopped on document %3: %4")
+                                              .arg(succeededAnchorIds.size())
+                                              .arg(totalCount)
+                                              .arg(failedDocNumber)
+                                              .arg(error);
+                setError(msg, authNeeded);
+                return;
+            }
+
             m_archivedCleanly = true;
             if (m_awaitingBackSides) {
                 m_awaitingBackSides = false;
                 m_duplexFrontCount = 0;
                 emit duplexStateChanged();
             }
-            recordRecentSender(senderUsed);
             emit documentStateChanged();
-            setStatus(tr("Archived to %1").arg(archivedLocation), archivedLocation);
-            emit archiveSucceeded(archivedLocation);
+
+            const QString lastLoc = archivedLocations.last();
+            const QString folderLoc = Archiver::isSmbDestination(lastLoc)
+                                          ? lastLoc.left(lastLoc.lastIndexOf(QLatin1Char('/')))
+                                          : QFileInfo(lastLoc).absolutePath();
+            setStatus(tr("Archived %n PDFs to %1", "", archivedLocations.size())
+                          .arg(Archiver::displayDestination(folderLoc)),
+                      lastLoc);
+            emit archiveSucceeded(lastLoc);
         }, Qt::QueuedConnection);
     });
 }
@@ -1231,6 +2013,12 @@ void Backend::setBusyState(bool busy, const QString &message) {
     m_busy = busy;
     m_busyMessage = message;
     emit busyChanged();
+}
+
+void Backend::setAiBusyState(bool busy, const QString &message) {
+    m_aiBusy = busy;
+    m_aiBusyMessage = message;
+    emit aiBusyChanged();
 }
 
 void Backend::setError(const QString &message, bool authNeeded) {

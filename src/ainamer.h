@@ -2,6 +2,7 @@
 
 #include "archiver.h"
 
+#include <QHash>
 #include <QList>
 #include <QMap>
 #include <QString>
@@ -27,15 +28,40 @@ struct AiSuggestion {
     QString usedProvider;
 };
 
-// Extracts document text (pdftotext or Tesseract) and infers filename metadata via AI.
+struct AiDocSplit {
+    int startPage = 1; // 1-based page index
+    QString date;
+    QString title;
+    QString party;
+};
+
+// Extracts document text (pdftotext or fast downscaled Tesseract) and infers filename / split metadata via AI.
 class AiNamer {
 public:
+    static QString pageOcrCacheKey(const PageItem &page, const QString &ocrLang);
+
+    static QString extractPageText(const PageItem &page, const QString &ocrLang, QString *errorOut = nullptr);
+
     static QString extractDocumentText(const QList<PageItem> &pages, const QString &unmodifiedPdf,
-                                       const QString &ocrLang, QString *errorOut);
+                                       const QString &ocrLang, QString *errorOut,
+                                       const QHash<QString, QString> *cache = nullptr,
+                                       QHash<QString, QString> *newCacheEntriesOut = nullptr);
+
+    static QStringList extractPagesTextParallel(const QList<PageItem> &pages, const QString &unmodifiedPdf,
+                                                const QString &ocrLang,
+                                                const QHash<QString, QString> *cache = nullptr,
+                                                QHash<QString, QString> *newCacheEntriesOut = nullptr);
+
+    static QString pickFastAgyModel(const QString &modelsOutput);
 
     static bool parseAiJson(const QString &raw, AiSuggestion *out);
 
     static bool parseAgyEnvelope(const QString &raw, AiSuggestion *out, QString *errorOut = nullptr);
+
+    static bool parseSplitJson(const QString &raw, int totalPages, QList<AiDocSplit> *out);
+
+    static bool parseAgySplitEnvelope(const QString &raw, int totalPages,
+                                      QList<AiDocSplit> *out, QString *errorOut = nullptr);
 
     static QString normalizeAgentId(const QString &raw);
 
@@ -46,4 +72,7 @@ public:
 
     static bool suggestMetadata(const QString &docText, const AiConfig &cfg,
                                 AiSuggestion *out, QString *errorOut);
+
+    static bool suggestDocumentSplits(const QStringList &pageTexts, const AiConfig &cfg,
+                                      QList<AiDocSplit> *out, QString *usedProviderOut, QString *errorOut);
 };

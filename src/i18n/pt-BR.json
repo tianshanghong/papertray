@@ -44,6 +44,16 @@
   "Save": "Salvar",
   "Keyboard Shortcuts": "Atalhos de teclado",
   "Auto-fill metadata with AI": "Preencher metadados com IA",
+  "Auto (fast model)": "Auto (modelo rápido)",
+  "Auto-fill with AI after scanning": "Preencher automaticamente com IA após digitalizar",
+  "Documents (%1)": "Documentos (%1)",
+  "Doc %1": "Doc %1",
+  "Merge All": "Juntar tudo",
+  "This Only": "Só este",
+  "✦ Split": "✦ Dividir",
+  "Split": "Dividir",
+  "Merge": "Juntar",
+  "Archive All %n PDFs": { "one": "Arquivar %n PDF", "other": "Arquivar todos (%n PDFs)" },
   "Close": "Fechar",
   "Quit": "Sair"
 }

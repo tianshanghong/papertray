@@ -49,6 +49,8 @@ Button {
                         return control.active ? theme.accent : (control.hovered ? "#e6e7ef" : "#9799a6")
                     if (control.variant === "ghost")
                         return control.active ? theme.accent : (control.hovered ? "#f0f1f6" : "#b2b4c0")
+                    if (control.active)
+                        return theme.accent
                     return control.hovered ? "#f4f5f9" : "#dcdee6"
                 }
             }
@@ -100,6 +102,7 @@ Button {
             }
             // secondary
             if (control.down) return "#272936"
+            if (control.active) return "#222430"
             if (control.hovered) return "#222430"
             return "#1b1d26"
         }
@@ -107,6 +110,7 @@ Button {
         border.color: {
             if (!control.enabled) return "#242530"
             if (control.variant === "danger") return "#6e2c39"
+            if (control.active) return theme.accent
             if (control.hovered) return "#3d4052"
             return "#2d2f3c"
         }

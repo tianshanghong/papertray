@@ -1,5 +1,6 @@
 #pragma once
 
+#include "ainamer.h"
 #include "archiver.h"
 #include "filepicker.h"
 #include "scanner.h"
@@ -9,9 +10,12 @@
 #include <QObject>
 #include <QPointer>
 #include <QQuickImageProvider>
+#include <QSet>
 #include <QTemporaryDir>
 #include <QThread>
 #include <QVariantList>
+
+#include <atomic>
 
 class PageImageProvider : public QQuickImageProvider {
 public:
@@ -58,6 +62,12 @@ class Backend : public QObject {
     Q_PROPERTY(bool canRedo READ canRedo NOTIFY historyChanged)
     Q_PROPERTY(bool hasUnsavedWork READ hasUnsavedWork NOTIFY documentStateChanged)
 
+    Q_PROPERTY(int documentCount READ documentCount NOTIFY documentsChanged)
+    Q_PROPERTY(int activeDocumentIndex READ activeDocumentIndex NOTIFY documentsChanged)
+    Q_PROPERTY(QVariantList documentsModel READ documentsModel NOTIFY documentsChanged)
+    Q_PROPERTY(bool canSplitAtSelected READ canSplitAtSelected NOTIFY documentsChanged)
+    Q_PROPERTY(bool selectedStartsNewDoc READ selectedStartsNewDoc NOTIFY documentsChanged)
+
     Q_PROPERTY(QString dateText READ dateText WRITE setDateText NOTIFY namingChanged)
     Q_PROPERTY(QString subject READ subject WRITE setSubject NOTIFY namingChanged)
     Q_PROPERTY(QString sender READ sender WRITE setSender NOTIFY namingChanged)
@@ -75,6 +85,7 @@ class Backend : public QObject {
     Q_PROPERTY(QString aiEndpoint READ aiEndpoint NOTIFY settingsChanged)
     Q_PROPERTY(QString aiModel READ aiModel NOTIFY settingsChanged)
     Q_PROPERTY(QString aiApiKey READ aiApiKey NOTIFY settingsChanged)
+    Q_PROPERTY(bool aiAutoFillOnScan READ aiAutoFillOnScan NOTIFY settingsChanged)
     Q_PROPERTY(QStringList availableOcrLangs READ availableOcrLangs CONSTANT)
     Q_PROPERTY(QStringList recentSenders READ recentSenders NOTIFY settingsChanged)
 
@@ -84,6 +95,8 @@ class Backend : public QObject {
     Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
     Q_PROPERTY(bool scanning READ scanning NOTIFY busyChanged)
     Q_PROPERTY(QString busyMessage READ busyMessage NOTIFY busyChanged)
+    Q_PROPERTY(bool aiBusy READ aiBusy NOTIFY aiBusyChanged)
+    Q_PROPERTY(QString aiBusyMessage READ aiBusyMessage NOTIFY aiBusyChanged)
     Q_PROPERTY(QString errorMessage READ errorMessage NOTIFY statusChanged)
     Q_PROPERTY(bool smbAuthNeeded READ smbAuthNeeded NOTIFY statusChanged)
     Q_PROPERTY(QString statusMessage READ statusMessage NOTIFY statusChanged)
@@ -134,11 +147,17 @@ public:
     bool canRedo() const { return !m_redoStack.isEmpty(); }
     bool hasUnsavedWork() const { return !m_pages.isEmpty() && !m_archivedCleanly; }
 
-    QString dateText() const { return m_dateText; }
+    int documentCount() const;
+    int activeDocumentIndex() const;
+    QVariantList documentsModel() const;
+    bool canSplitAtSelected() const;
+    bool selectedStartsNewDoc() const;
+
+    QString dateText() const;
     void setDateText(const QString &date);
-    QString subject() const { return m_subject; }
+    QString subject() const;
     void setSubject(const QString &subject);
-    QString sender() const { return m_sender; }
+    QString sender() const;
     void setSender(const QString &sender);
     QString previewFilename() const;
 
@@ -155,16 +174,19 @@ public:
     QString aiEndpoint() const { return m_aiEndpoint; }
     QString aiModel() const { return m_aiModel; }
     QString aiApiKey() const { return m_aiApiKey; }
+    bool aiAutoFillOnScan() const { return m_aiAutoFillOnScan; }
     QStringList availableOcrLangs() const;
     QStringList recentSenders() const { return m_recentSenders; }
 
-    QString selectedSubfolder() const { return m_selectedSubfolder; }
+    QString selectedSubfolder() const;
     void setSelectedSubfolder(const QString &subfolder);
     QStringList subfolders() const { return m_subfolders; }
 
     bool busy() const { return m_busy; }
     bool scanning() const { return m_scanner.isBusy(); }
     QString busyMessage() const { return m_busyMessage; }
+    bool aiBusy() const { return m_aiBusy; }
+    QString aiBusyMessage() const { return m_aiBusyMessage; }
     QString errorMessage() const { return m_errorMessage; }
     bool smbAuthNeeded() const { return m_smbAuthNeeded; }
     QString statusMessage() const { return m_statusMessage; }
@@ -186,24 +208,30 @@ public:
     Q_INVOKABLE void rotatePage(int index, int deltaDegrees);
     Q_INVOKABLE void movePage(int fromIndex, int toIndex);
     Q_INVOKABLE void deletePage(int index);
+    Q_INVOKABLE void toggleSplitAtPage(int index);
+    Q_INVOKABLE void selectDocument(int docIndex);
+    Q_INVOKABLE void clearAllSplits();
     Q_INVOKABLE void combineSides();
     Q_INVOKABLE void undo();
     Q_INVOKABLE void redo();
     Q_INVOKABLE void clearDocument();
     Q_INVOKABLE void resetDateToToday();
     Q_INVOKABLE void autoFillWithAi();
+    Q_INVOKABLE void autoSplitWithAi();
 
     Q_INVOKABLE void pickArchiveFolder();
     Q_INVOKABLE void saveSettings(const QString &archiveDestination, const QString &defaultSubfolder,
                                   const QString &namingTemplate, bool ocrEnabled,
                                   const QString &ocrLanguage, bool ocrClean,
                                   const QString &aiProvider = {}, const QString &aiEndpoint = {},
-                                  const QString &aiModel = {}, const QString &aiApiKey = {});
+                                  const QString &aiModel = {}, const QString &aiApiKey = {},
+                                  bool aiAutoFillOnScan = true);
     Q_INVOKABLE void refreshSubfolders();
     Q_INVOKABLE void createSubfolder(const QString &name);
     Q_INVOKABLE void testConnection(const QString &overrideDest = {});
     Q_INVOKABLE void openSmbSignIn();
     Q_INVOKABLE void archiveDocument();
+    Q_INVOKABLE void archiveAllDocuments();
     Q_INVOKABLE void openLastArchived();
     Q_INVOKABLE void clearMessages();
 
@@ -213,6 +241,7 @@ public:
     void setScannersForTesting(const QList<ScannerDevice> &devices, const ScannerOptions &opts);
     void setAwaitingBackSidesForTesting(int frontCount);
     void interleaveBacksForTesting(int frontCount, bool reverseBacks);
+    void applySplitsForTesting(const QList<AiDocSplit> &splits);
     void runChainedWorkersForTesting();
     QString configFilePath() const { return m_configFilePath; }
     static QString defaultArchivePath();
@@ -226,6 +255,7 @@ signals:
     void duplexStateChanged();
     void pagesChanged();
     void selectedPageChanged();
+    void documentsChanged();
     void historyChanged();
     void documentStateChanged();
     void namingChanged();
@@ -233,6 +263,7 @@ signals:
     void subfolderChanged();
     void subfoldersChanged();
     void busyChanged();
+    void aiBusyChanged();
     void statusChanged();
     void pickedFolderInSettings(const QString &path);
     void archiveSucceeded(const QString &location);
@@ -240,14 +271,51 @@ signals:
 private:
     enum class PickerPurpose { ImportFiles, ArchiveFolder };
 
+    struct DocMeta {
+        QString date;
+        QString title;
+        QString party;
+        QString subfolder;
+        bool hasCustomSubfolder = false;
+        bool dateEdited = false;
+    };
+
+    struct DocRange {
+        int docIndex = 0;
+        int startPage = 0;
+        int endPage = 0;
+        int anchorPageId = 0;
+    };
+
+    struct WorkspaceSnapshot {
+        QList<PageItem> pages;
+        QHash<int, DocMeta> docMeta;
+    };
+
     void loadSettings();
     void persistSettings();
     void pushUndoSnapshot();
     void syncImageProvider();
     void addImportedImagePaths(const QStringList &imagePaths, int dpi, const QString &sourcePdfPath);
     void interleaveBacks(int frontCount, bool reverseBacks);
+
+    QList<DocRange> computeDocumentRanges() const;
+    int docIndexForPage(int pageIndex, const QList<DocRange> &ranges) const;
+    void normalizeDocumentBreaks();
+    int activeDocAnchorId() const;
+    DocMeta &activeDocMeta();
+    const DocMeta &activeDocMeta() const;
+    QString effectiveSubfolderForDoc(const DocMeta &meta) const;
+    void applyDocumentSplits(const QList<AiDocSplit> &splits);
+    void removePagesForAnchorIds(const QSet<int> &anchorIds);
+
+    void scheduleBackgroundAiPrefetch();
+    void runAiNamingForActiveDoc(bool automatic);
+    void startAiWorker(const QString &message, std::function<void(int generation)> work);
+
     void startWorker(const QString &message, std::function<void()> work);
     void setBusyState(bool busy, const QString &message = {});
+    void setAiBusyState(bool busy, const QString &message = {});
     void setError(const QString &message, bool authNeeded = false);
     void setStatus(const QString &message, const QString &archivedLocation = {});
     void recordRecentSender(const QString &senderName);
@@ -284,12 +352,10 @@ private:
     int m_revision = 1;
     bool m_archivedCleanly = false;
     QString m_unmodifiedSourcePdf;
-    QList<QList<PageItem>> m_undoStack;
-    QList<QList<PageItem>> m_redoStack;
-
-    QString m_dateText;
-    QString m_subject;
-    QString m_sender;
+    QHash<int, DocMeta> m_docMeta;
+    DocMeta m_emptyDocMeta;
+    QList<WorkspaceSnapshot> m_undoStack;
+    QList<WorkspaceSnapshot> m_redoStack;
 
     QString m_archiveDestination;
     QString m_defaultSubfolder;
@@ -301,6 +367,7 @@ private:
     QString m_aiEndpoint;
     QString m_aiModel;
     QString m_aiApiKey;
+    bool m_aiAutoFillOnScan = true;
     QStringList m_recentSenders;
 
     QString m_selectedSubfolder;
@@ -308,6 +375,12 @@ private:
 
     bool m_busy = false;
     QString m_busyMessage;
+    bool m_aiBusy = false;
+    QString m_aiBusyMessage;
+    std::atomic<int> m_aiGeneration{0};
+    QList<QPointer<QThread>> m_aiThreads;
+    QHash<QString, QString> m_pageOcrCache;
+
     QString m_errorMessage;
     bool m_smbAuthNeeded = false;
     QString m_statusMessage;

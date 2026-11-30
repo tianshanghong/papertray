@@ -48,6 +48,16 @@
   "Save": "Speichern",
   "Keyboard Shortcuts": "Tastenkürzel",
   "Auto-fill metadata with AI": "Metadaten per KI ausfüllen",
+  "Auto (fast model)": "Auto (schnelles Modell)",
+  "Auto-fill with AI after scanning": "Nach dem Scannen automatisch mit KI ausfüllen",
+  "Documents (%1)": "Dokumente (%1)",
+  "Doc %1": "Dok %1",
+  "Merge All": "Alle zusammenführen",
+  "This Only": "Nur dieses",
+  "✦ Split": "✦ Trennen",
+  "Split": "Trennen",
+  "Merge": "Verbinden",
+  "Archive All %n PDFs": { "one": "%n PDF archivieren", "other": "Alle %n PDFs archivieren" },
   "Close": "Schließen",
   "Quit": "Beenden"
 }

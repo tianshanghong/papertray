@@ -28,6 +28,7 @@ Dialog {
         aiModelField.text = backend.aiModel
         aiEndpointField.text = backend.aiEndpoint
         aiApiKeyField.text = backend.aiApiKey
+        aiAutoFillSwitch.checked = backend.aiAutoFillOnScan
         open()
     }
 
@@ -211,7 +212,7 @@ Dialog {
                     id: aiModelField
                     Layout.fillWidth: true
                     label: qsTr("AI Model (optional)")
-                    placeholderText: qsTr("Default model")
+                    placeholderText: qsTr("Auto (fast model)")
                 }
             }
 
@@ -222,6 +223,11 @@ Dialog {
                 font.pixelSize: 11
                 color: "#8b8c98"
                 wrapMode: Text.WordWrap
+            }
+
+            FolioSwitch {
+                id: aiAutoFillSwitch
+                text: qsTr("Auto-fill with AI after scanning")
             }
 
             FolioField {
@@ -285,7 +291,8 @@ Dialog {
             dialog.selectedAiProvider,
             aiEndpointField.text,
             aiModelField.text,
-            aiApiKeyField.text
+            aiApiKeyField.text,
+            aiAutoFillSwitch.checked
         )
     }
 }

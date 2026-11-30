@@ -10,6 +10,7 @@ struct PageItem {
     QString imagePath;
     int rotation = 0;
     int dpi = 300;
+    bool startsNewDoc = false;
 };
 
 // Naming, PDF assembly, OCR, and local/SMB archiving operations.

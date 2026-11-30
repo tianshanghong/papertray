@@ -50,6 +50,23 @@ Rectangle {
                 }
 
                 FolioButton {
+                    text: {
+                        var _l = translator.language
+                        return backend.selectedStartsNewDoc
+                               ? (stage.compact ? "✂" : qsTr("Merge"))
+                               : (stage.compact ? "✂" : qsTr("Split"))
+                    }
+                    variant: backend.selectedStartsNewDoc ? "primary" : "ghost"
+                    compact: true
+                    visible: backend.canSplitAtSelected
+                    tooltipText: backend.selectedStartsNewDoc
+                                 ? qsTr("Merge with previous document (S)")
+                                 : qsTr("Start new document at this page (S)")
+                    enabled: !backend.busy
+                    onClicked: backend.toggleSplitAtPage(backend.selectedPageIndex)
+                }
+
+                FolioButton {
                     text: stage.compact ? "↺" : qsTr("Rotate Left")
                     variant: "ghost"
                     compact: true

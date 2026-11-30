@@ -1,5 +1,6 @@
 #include "ainamer.h"
 
+#include <QDateTime>
 #include <QDir>
 #include <QEventLoop>
 #include <QFile>
@@ -8,18 +9,36 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QMutex>
+#include <QMutexLocker>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QObject>
 #include <QProcess>
 #include <QRegularExpression>
+#include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QTimer>
 #include <QTransform>
 #include <QUrl>
 
+#include <algorithm>
+#include <atomic>
+#include <thread>
+
 namespace {
+
+const QRegularExpression &dateRegex() {
+    static const QRegularExpression re(QStringLiteral(R"re(^\d{4}-\d{2}-\d{2}$)re"));
+    return re;
+}
+
+const QString kMetaSchema = QStringLiteral(
+    R"({"type":"object","properties":{"date":{"type":"string"},"title":{"type":"string"},"party":{"type":"string"}},"required":["date","title","party"]})");
+
+const QString kSplitSchema = QStringLiteral(
+    R"({"type":"object","properties":{"documents":{"type":"array","items":{"type":"object","properties":{"start_page":{"type":"integer"},"date":{"type":"string"},"title":{"type":"string"},"party":{"type":"string"}},"required":["start_page","date","title","party"]}}},"required":["documents"]})");
 
 bool runTextProcess(const QString &program, const QStringList &args, const QByteArray &stdinData,
                     int timeoutMs, QString *stdoutOut, QString *stderrOut,
@@ -67,6 +86,40 @@ QString buildPrompt(const QString &docText) {
                "- Keep title and party concise and suitable for a filename.\n\n"
                "Document text:\n---\n%1\n---")
         .arg(docText.left(3000));
+}
+
+QString buildSplitPrompt(const QStringList &pageTexts) {
+    QStringList blocks;
+    const int limit = qMin(pageTexts.size(), 30);
+    for (int i = 0; i < limit; ++i) {
+        const QString txt = pageTexts.at(i).trimmed().left(600);
+        blocks.append(QStringLiteral("Page %1:\n%2")
+                          .arg(i + 1)
+                          .arg(txt.isEmpty() ? QStringLiteral("(blank or unreadable page)") : txt));
+    }
+
+    return QStringLiteral(
+               "You are given OCR text previews from %1 scanned pages stacked together.\n"
+               "Group consecutive pages that belong to the same letter, bill, receipt, or contract, "
+               "and start a new document ONLY where a clearly distinct document begins.\n"
+               "Return ONLY a single JSON object:\n"
+               "{\n"
+               "  \"documents\": [\n"
+               "    {\n"
+               "      \"start_page\": 1,\n"
+               "      \"date\": \"YYYY-MM-DD or empty string if unclear\",\n"
+               "      \"title\": \"concise 2-6 word document title in that document's primary language\",\n"
+               "      \"party\": \"organization, sender, or counterparty name in that document's primary language\"\n"
+               "    }\n"
+               "  ]\n"
+               "}\n"
+               "Rules:\n"
+               "- Always start with start_page 1, strictly increasing.\n"
+               "- Keep continuation pages in the same document when unsure.\n"
+               "- No markdown code fences, no explanation, no file extension, no underscores.\n\n"
+               "%2")
+        .arg(limit)
+        .arg(blocks.join(QStringLiteral("\n\n")));
 }
 
 QString normalizeChatCompletionsUrl(const QString &rawEndpoint) {
@@ -121,8 +174,8 @@ bool httpGetJson(const QString &urlStr, int timeoutMs, QJsonDocument *docOut, QS
     return true;
 }
 
-bool callOpenAiApi(const QString &prompt, const QString &endpoint, const QString &model,
-                   const QString &apiKey, AiSuggestion *out, QString *errorOut) {
+bool callOpenAiRaw(const QString &prompt, const QString &endpoint, const QString &model,
+                   const QString &apiKey, QString *contentOut, QString *errorOut) {
     const QString urlStr = normalizeChatCompletionsUrl(endpoint);
     const QUrl url(urlStr);
     if (!url.isValid() || url.scheme().isEmpty()) {
@@ -190,12 +243,10 @@ bool callOpenAiApi(const QString &prompt, const QString &endpoint, const QString
         if (errorOut) *errorOut = QObject::tr("AI API returned no choices.");
         return false;
     }
-    const QString content = choices.first().toObject()
-                                .value(QStringLiteral("message")).toObject()
-                                .value(QStringLiteral("content")).toString();
-    if (!AiNamer::parseAiJson(content, out)) {
-        if (errorOut) *errorOut = QObject::tr("Could not parse AI metadata JSON from API response.");
-        return false;
+    if (contentOut) {
+        *contentOut = choices.first().toObject()
+                          .value(QStringLiteral("message")).toObject()
+                          .value(QStringLiteral("content")).toString();
     }
     return true;
 }
@@ -255,13 +306,240 @@ void applyOmarchyAccountHome(QProcessEnvironment &env, const QString &agent) {
     }
 }
 
+QMutex g_agyModelMutex;
+bool g_agyModelProbed = false;
+QString g_agyFastModel;
+
+QString agyFastModelCachePath() {
+    QString cacheDir = QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
+    if (cacheDir.trimmed().isEmpty())
+        cacheDir = QDir::homePath() + QStringLiteral("/.cache/folio");
+    return QDir(cacheDir).filePath(QStringLiteral("agy-fast-model.txt"));
+}
+
+void invalidateFastAgyModelCache() {
+    QMutexLocker lock(&g_agyModelMutex);
+    g_agyModelProbed = false;
+    g_agyFastModel.clear();
+    QFile::remove(agyFastModelCachePath());
+}
+
+QString cachedFastAgyModel(const QString &agyExe) {
+    {
+        QMutexLocker lock(&g_agyModelMutex);
+        if (g_agyModelProbed)
+            return g_agyFastModel;
+
+        const QFileInfo info(agyFastModelCachePath());
+        if (info.exists() && info.lastModified().secsTo(QDateTime::currentDateTime()) < 86400) {
+            QFile f(info.filePath());
+            if (f.open(QIODevice::ReadOnly | QIODevice::Text)) {
+                const QString val = QString::fromUtf8(f.readAll()).trimmed();
+                g_agyFastModel = (val == QStringLiteral("__none__")) ? QString() : val;
+                g_agyModelProbed = true;
+                return g_agyFastModel;
+            }
+        }
+    }
+
+    QString out, err;
+    QString picked;
+    if (runTextProcess(agyExe, {QStringLiteral("models")}, {}, 8000, &out, &err))
+        picked = AiNamer::pickFastAgyModel(out);
+
+    const QString cacheFile = agyFastModelCachePath();
+    QDir().mkpath(QFileInfo(cacheFile).absolutePath());
+    QFile f(cacheFile);
+    if (f.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text))
+        f.write((picked.isEmpty() ? QStringLiteral("__none__") : picked).toUtf8());
+
+    QMutexLocker lock(&g_agyModelMutex);
+    g_agyFastModel = picked;
+    g_agyModelProbed = true;
+    return g_agyFastModel;
+}
+
+bool agyEnvelopeHasError(const QString &raw, QString *errorOut) {
+    const QString trimmed = raw.trimmed();
+    const int start = trimmed.indexOf(QLatin1Char('{'));
+    const int end = trimmed.lastIndexOf(QLatin1Char('}'));
+    if (start < 0 || end <= start)
+        return false;
+    const QJsonDocument doc = QJsonDocument::fromJson(trimmed.mid(start, end - start + 1).toUtf8());
+    if (!doc.isObject())
+        return false;
+    const QJsonObject root = doc.object();
+    const QString status = root.value(QStringLiteral("status")).toString().trimmed();
+    QString errMsg;
+    const QJsonValue errVal = root.value(QStringLiteral("error"));
+    if (errVal.isString())
+        errMsg = errVal.toString().trimmed();
+    else if (errVal.isObject())
+        errMsg = errVal.toObject().value(QStringLiteral("message")).toString().trimmed();
+    if (!errMsg.isEmpty() || (!status.isEmpty() && status.compare(QStringLiteral("SUCCESS"), Qt::CaseInsensitive) != 0)) {
+        if (errorOut) {
+            *errorOut = !errMsg.isEmpty()
+                            ? errMsg
+                            : QObject::tr("agy returned status: %1").arg(status);
+        }
+        return true;
+    }
+    return false;
+}
+
+bool runAgyRaw(const QString &prompt, const QString &jsonSchema, const QString &model,
+               QString *stdoutOut, QString *errorOut) {
+    const QString agy = resolveAgentExecutable(QStringLiteral("agy"));
+    if (agy.isEmpty()) {
+        if (errorOut) *errorOut = QObject::tr("agy CLI not found or not installed.");
+        return false;
+    }
+
+    QString effectiveModel = model.trimmed();
+    bool autoPicked = false;
+    if (effectiveModel.isEmpty()) {
+        effectiveModel = cachedFastAgyModel(agy);
+        autoPicked = !effectiveModel.isEmpty();
+    }
+
+    auto execOnce = [&](const QString &m, QString *outStr, QString *errStr) {
+        QStringList args{
+            QStringLiteral("--output-format"), QStringLiteral("json"),
+            QStringLiteral("--disable-slash-commands"),
+            QStringLiteral("--print-timeout"), QStringLiteral("75s"),
+            QStringLiteral("--json-schema"), jsonSchema,
+        };
+        if (!m.isEmpty())
+            args << QStringLiteral("--model") << m;
+        args << (QStringLiteral("--print=") + prompt);
+        return runTextProcess(agy, args, {}, 90000, outStr, errStr);
+    };
+
+    QString outStr, stderrStr;
+    const bool ok = execOnce(effectiveModel, &outStr, &stderrStr);
+    QString envErr;
+    const bool hasEnvErr = agyEnvelopeHasError(outStr, &envErr);
+
+    if (autoPicked && (!ok || hasEnvErr)) {
+        // Cached fast model may no longer exist or be allowed; invalidate and retry once with agy's default.
+        invalidateFastAgyModelCache();
+        QString retryOut, retryErr;
+        if (execOnce({}, &retryOut, &retryErr)) {
+            QString retryEnvErr;
+            if (!agyEnvelopeHasError(retryOut, &retryEnvErr)) {
+                if (stdoutOut) *stdoutOut = retryOut;
+                return true;
+            }
+            if (errorOut) *errorOut = retryEnvErr;
+            return false;
+        }
+        if (errorOut) {
+            QString parsed;
+            *errorOut = agyEnvelopeHasError(retryOut, &parsed)
+                            ? parsed
+                            : (retryErr.isEmpty() ? QObject::tr("agy CLI failed.") : retryErr);
+        }
+        return false;
+    }
+
+    if (!ok) {
+        if (errorOut)
+            *errorOut = hasEnvErr ? envErr : (stderrStr.isEmpty() ? QObject::tr("agy CLI failed.") : stderrStr);
+        return false;
+    }
+    if (hasEnvErr) {
+        if (errorOut) *errorOut = envErr;
+        return false;
+    }
+    if (stdoutOut)
+        *stdoutOut = outStr;
+    return true;
+}
+
+bool runClaudeRaw(const QString &prompt, const QString &model, QString *stdoutOut, QString *errorOut) {
+    const QString claude = resolveAgentExecutable(QStringLiteral("claude"));
+    if (claude.isEmpty()) {
+        if (errorOut) *errorOut = QObject::tr("claude CLI not found or not installed.");
+        return false;
+    }
+
+    QProcessEnvironment env = Archiver::enrichedEnvironment();
+    applyOmarchyAccountHome(env, QStringLiteral("claude"));
+
+    auto execOnce = [&](const QString &m, QString *outStr, QString *errStr) {
+        QStringList args{
+            QStringLiteral("-p"),
+            QStringLiteral("--output-format"), QStringLiteral("text"),
+            QStringLiteral("--no-session-persistence"),
+            QStringLiteral("--effort"), QStringLiteral("low"),
+            QStringLiteral("--tools"), QString(),
+        };
+        if (!m.isEmpty())
+            args << QStringLiteral("--model") << m;
+        return runTextProcess(claude, args, prompt.toUtf8(), 45000, outStr, errStr, &env);
+    };
+
+    const QString trimmedModel = model.trimmed();
+    QString outStr, stderrStr;
+    if (trimmedModel.isEmpty()) {
+        if (execOnce(QStringLiteral("haiku"), &outStr, &stderrStr)) {
+            if (stdoutOut) *stdoutOut = outStr;
+            return true;
+        }
+        // Fallback to --effort low without --model in case account doesn't alias haiku.
+        if (execOnce({}, &outStr, &stderrStr)) {
+            if (stdoutOut) *stdoutOut = outStr;
+            return true;
+        }
+    } else if (execOnce(trimmedModel, &outStr, &stderrStr)) {
+        if (stdoutOut) *stdoutOut = outStr;
+        return true;
+    }
+
+    if (errorOut)
+        *errorOut = stderrStr.isEmpty() ? QObject::tr("claude CLI failed.") : stderrStr;
+    return false;
+}
+
+bool runCodexRaw(const QString &prompt, const QString &model, QString *stdoutOut, QString *errorOut) {
+    const QString codex = resolveAgentExecutable(QStringLiteral("codex"));
+    if (codex.isEmpty()) {
+        if (errorOut) *errorOut = QObject::tr("codex CLI not found or not installed.");
+        return false;
+    }
+
+    QStringList args{
+        QStringLiteral("exec"),
+        QStringLiteral("--ephemeral"),
+        QStringLiteral("--skip-git-repo-check"),
+    };
+    if (!model.trimmed().isEmpty()) {
+        args << QStringLiteral("-m") << model.trimmed();
+    } else {
+        args << QStringLiteral("-c") << QStringLiteral("model_reasoning_effort=\"low\"");
+    }
+    args << QStringLiteral("-");
+
+    QProcessEnvironment env = Archiver::enrichedEnvironment();
+    applyOmarchyAccountHome(env, QStringLiteral("codex"));
+
+    QString outStr, stderrStr;
+    if (!runTextProcess(codex, args, prompt.toUtf8(), 45000, &outStr, &stderrStr, &env)) {
+        if (errorOut)
+            *errorOut = stderrStr.isEmpty() ? QObject::tr("codex CLI failed.") : stderrStr;
+        return false;
+    }
+    if (stdoutOut)
+        *stdoutOut = outStr;
+    return true;
+}
+
 bool extractSuggestionFromObject(const QJsonObject &obj, AiSuggestion *out) {
     if (!out)
         return false;
 
     QString date = obj.value(QStringLiteral("date")).toString().trimmed();
-    static const QRegularExpression dateRe(QStringLiteral(R"re(^\d{4}-\d{2}-\d{2}$)re"));
-    if (!dateRe.match(date).hasMatch())
+    if (!dateRegex().match(date).hasMatch())
         date.clear();
 
     QString title = obj.value(QStringLiteral("title")).toString();
@@ -283,104 +561,56 @@ bool extractSuggestionFromObject(const QJsonObject &obj, AiSuggestion *out) {
     return true;
 }
 
-bool callAgyCli(const QString &prompt, const QString &model, AiSuggestion *out, QString *errorOut) {
-    const QString agy = resolveAgentExecutable(QStringLiteral("agy"));
-    if (agy.isEmpty()) {
-        if (errorOut) *errorOut = QObject::tr("agy CLI not found or not installed.");
+bool extractSplitsFromArray(const QJsonArray &arr, int totalPages, QList<AiDocSplit> *out) {
+    if (!out || totalPages <= 0)
         return false;
+
+    QList<AiDocSplit> items;
+    for (const QJsonValue &val : arr) {
+        if (!val.isObject())
+            continue;
+        const QJsonObject item = val.toObject();
+        int sp = item.value(QStringLiteral("start_page")).toInt(-1);
+        if (sp <= 0)
+            sp = item.value(QStringLiteral("startPage")).toInt(-1);
+        if (sp <= 0)
+            sp = item.value(QStringLiteral("page")).toInt(-1);
+        if (sp < 1 || sp > totalPages)
+            continue;
+
+        AiDocSplit split;
+        split.startPage = sp;
+        QString date = item.value(QStringLiteral("date")).toString().trimmed();
+        if (dateRegex().match(date).hasMatch())
+            split.date = date;
+        QString title = item.value(QStringLiteral("title")).toString();
+        if (title.trimmed().isEmpty())
+            title = item.value(QStringLiteral("subject")).toString();
+        split.title = Archiver::sanitizeSegment(title);
+        QString party = item.value(QStringLiteral("party")).toString();
+        if (party.trimmed().isEmpty())
+            party = item.value(QStringLiteral("sender")).toString();
+        split.party = Archiver::sanitizeSegment(party);
+        items.append(split);
     }
 
-    static const QString kSchema = QStringLiteral(
-        R"({"type":"object","properties":{"date":{"type":"string"},"title":{"type":"string"},"party":{"type":"string"}},"required":["date","title","party"]})");
-    QStringList args{
-        QStringLiteral("--output-format"), QStringLiteral("json"),
-        QStringLiteral("--disable-slash-commands"),
-        QStringLiteral("--print-timeout"), QStringLiteral("75s"),
-        QStringLiteral("--json-schema"), kSchema,
-    };
-    if (!model.trimmed().isEmpty())
-        args << QStringLiteral("--model") << model.trimmed();
-    args << (QStringLiteral("--print=") + prompt);
-
-    QString stdoutStr, stderrStr;
-    if (!runTextProcess(agy, args, {}, 90000, &stdoutStr, &stderrStr)) {
-        AiSuggestion dummy;
-        QString parsedErr;
-        if (!stdoutStr.trimmed().isEmpty() && !AiNamer::parseAgyEnvelope(stdoutStr, &dummy, &parsedErr) && !parsedErr.isEmpty()) {
-            if (errorOut) *errorOut = parsedErr;
-        } else if (errorOut) {
-            *errorOut = stderrStr.isEmpty() ? QObject::tr("agy CLI failed.") : stderrStr;
-        }
+    if (items.isEmpty())
         return false;
+
+    std::stable_sort(items.begin(), items.end(), [](const AiDocSplit &a, const AiDocSplit &b) {
+        return a.startPage < b.startPage;
+    });
+
+    QList<AiDocSplit> deduped;
+    for (const AiDocSplit &it : items) {
+        if (deduped.isEmpty() || deduped.last().startPage != it.startPage)
+            deduped.append(it);
     }
 
-    if (!AiNamer::parseAgyEnvelope(stdoutStr, out, errorOut))
-        return false;
-    out->usedProvider = QStringLiteral("Antigravity CLI (agy)");
-    return true;
-}
+    if (deduped.first().startPage != 1)
+        deduped.prepend(AiDocSplit{1, {}, {}, {}});
 
-bool callClaudeCli(const QString &prompt, const QString &model, AiSuggestion *out, QString *errorOut) {
-    const QString claude = resolveAgentExecutable(QStringLiteral("claude"));
-    if (claude.isEmpty()) {
-        if (errorOut) *errorOut = QObject::tr("claude CLI not found or not installed.");
-        return false;
-    }
-    QStringList args{
-        QStringLiteral("-p"),
-        QStringLiteral("--output-format"), QStringLiteral("text"),
-        QStringLiteral("--no-session-persistence"),
-        QStringLiteral("--tools"), QString(),
-    };
-    if (!model.trimmed().isEmpty())
-        args << QStringLiteral("--model") << model.trimmed();
-
-    QProcessEnvironment env = Archiver::enrichedEnvironment();
-    applyOmarchyAccountHome(env, QStringLiteral("claude"));
-
-    QString stdoutStr, stderrStr;
-    if (!runTextProcess(claude, args, prompt.toUtf8(), 45000, &stdoutStr, &stderrStr, &env)) {
-        if (errorOut)
-            *errorOut = stderrStr.isEmpty() ? QObject::tr("claude CLI failed.") : stderrStr;
-        return false;
-    }
-    if (!AiNamer::parseAiJson(stdoutStr, out)) {
-        if (errorOut) *errorOut = QObject::tr("Could not parse AI JSON returned by claude.");
-        return false;
-    }
-    out->usedProvider = QStringLiteral("Claude CLI");
-    return true;
-}
-
-bool callCodexCli(const QString &prompt, const QString &model, AiSuggestion *out, QString *errorOut) {
-    const QString codex = resolveAgentExecutable(QStringLiteral("codex"));
-    if (codex.isEmpty()) {
-        if (errorOut) *errorOut = QObject::tr("codex CLI not found or not installed.");
-        return false;
-    }
-    QStringList args{
-        QStringLiteral("exec"),
-        QStringLiteral("--ephemeral"),
-        QStringLiteral("--skip-git-repo-check"),
-    };
-    if (!model.trimmed().isEmpty())
-        args << QStringLiteral("-m") << model.trimmed();
-    args << QStringLiteral("-");
-
-    QProcessEnvironment env = Archiver::enrichedEnvironment();
-    applyOmarchyAccountHome(env, QStringLiteral("codex"));
-
-    QString stdoutStr, stderrStr;
-    if (!runTextProcess(codex, args, prompt.toUtf8(), 45000, &stdoutStr, &stderrStr, &env)) {
-        if (errorOut)
-            *errorOut = stderrStr.isEmpty() ? QObject::tr("codex CLI failed.") : stderrStr;
-        return false;
-    }
-    if (!AiNamer::parseAiJson(stdoutStr, out)) {
-        if (errorOut) *errorOut = QObject::tr("Could not parse AI JSON returned by codex.");
-        return false;
-    }
-    out->usedProvider = QStringLiteral("Codex CLI");
+    *out = deduped;
     return true;
 }
 
@@ -395,10 +625,168 @@ QString firstLocalOllamaModel() {
     return models.first().toObject().value(QStringLiteral("name")).toString().trimmed();
 }
 
+template <typename ParseStandardFn, typename ParseAgyFn>
+bool dispatchAiRequest(const QString &prompt, const QString &jsonSchema, const AiConfig &cfg,
+                       ParseStandardFn parseStandard, ParseAgyFn parseAgy,
+                       QString *usedProviderOut, QString *errorOut) {
+    const QString provider = cfg.provider.trimmed().isEmpty() ? QStringLiteral("auto") : cfg.provider.trimmed();
+
+    auto tryAgy = [&](QString *err) {
+        QString raw;
+        if (!runAgyRaw(prompt, jsonSchema, cfg.model, &raw, err))
+            return false;
+        if (!parseAgy(raw, err))
+            return false;
+        if (usedProviderOut) *usedProviderOut = QStringLiteral("Antigravity CLI (agy)");
+        return true;
+    };
+    auto tryClaude = [&](QString *err) {
+        QString raw;
+        if (!runClaudeRaw(prompt, cfg.model, &raw, err))
+            return false;
+        if (!parseStandard(raw, QStringLiteral("claude"), err))
+            return false;
+        if (usedProviderOut) *usedProviderOut = QStringLiteral("Claude CLI");
+        return true;
+    };
+    auto tryCodex = [&](QString *err) {
+        QString raw;
+        if (!runCodexRaw(prompt, cfg.model, &raw, err))
+            return false;
+        if (!parseStandard(raw, QStringLiteral("codex"), err))
+            return false;
+        if (usedProviderOut) *usedProviderOut = QStringLiteral("Codex CLI");
+        return true;
+    };
+
+    if (provider == QStringLiteral("openai")) {
+        const QString endpoint = cfg.endpoint.trimmed().isEmpty()
+                                     ? QStringLiteral("http://127.0.0.1:11434/v1")
+                                     : cfg.endpoint.trimmed();
+        QString content;
+        if (!callOpenAiRaw(prompt, endpoint, cfg.model, cfg.apiKey, &content, errorOut))
+            return false;
+        if (!parseStandard(content, QStringLiteral("api"), errorOut))
+            return false;
+        if (usedProviderOut) {
+            *usedProviderOut = endpoint.contains(QStringLiteral("11434"))
+                                   ? QStringLiteral("Ollama")
+                                   : QStringLiteral("OpenAI API");
+        }
+        return true;
+    }
+    if (provider == QStringLiteral("agy"))
+        return tryAgy(errorOut);
+    if (provider == QStringLiteral("claude"))
+        return tryClaude(errorOut);
+    if (provider == QStringLiteral("codex"))
+        return tryCodex(errorOut);
+
+    QStringList failures;
+    const QStringList order = AiNamer::autoProviderOrder(cfg, AiNamer::readOmarchyContext());
+    for (const QString &step : order) {
+        if (step == QStringLiteral("openai")) {
+            QString content, err;
+            if (callOpenAiRaw(prompt, cfg.endpoint, cfg.model, cfg.apiKey, &content, &err) &&
+                parseStandard(content, QStringLiteral("api"), &err)) {
+                if (usedProviderOut) *usedProviderOut = QStringLiteral("OpenAI API");
+                return true;
+            }
+            failures.append(QStringLiteral("API: %1").arg(err.isEmpty() ? QObject::tr("invalid JSON") : err));
+        } else if (step == QStringLiteral("ollama")) {
+            const QString detectedModel = firstLocalOllamaModel();
+            if (!detectedModel.isEmpty()) {
+                const QString ollamaModel = cfg.model.trimmed().isEmpty() ? detectedModel : cfg.model.trimmed();
+                QString content, err;
+                if (callOpenAiRaw(prompt, QStringLiteral("http://127.0.0.1:11434/v1"), ollamaModel, {}, &content, &err) &&
+                    parseStandard(content, QStringLiteral("ollama"), &err)) {
+                    if (usedProviderOut) *usedProviderOut = QStringLiteral("Ollama (%1)").arg(ollamaModel);
+                    return true;
+                }
+                failures.append(QStringLiteral("Ollama: %1").arg(err.isEmpty() ? QObject::tr("invalid JSON") : err));
+            }
+        } else if (step == QStringLiteral("agy")) {
+            QString err;
+            if (tryAgy(&err))
+                return true;
+            failures.append(QStringLiteral("agy: %1").arg(err));
+        } else if (step == QStringLiteral("claude")) {
+            QString err;
+            if (tryClaude(&err))
+                return true;
+            failures.append(QStringLiteral("Claude: %1").arg(err));
+        } else if (step == QStringLiteral("codex")) {
+            QString err;
+            if (tryCodex(&err))
+                return true;
+            failures.append(QStringLiteral("Codex: %1").arg(err));
+        }
+    }
+
+    if (errorOut) {
+        *errorOut = QObject::tr("No AI provider succeeded (%1). Configure an AI provider or API endpoint in Settings.")
+                        .arg(failures.join(QStringLiteral("; ")));
+    }
+    return false;
+}
+
 } // namespace
 
+QString AiNamer::pageOcrCacheKey(const PageItem &page, const QString &ocrLang) {
+    const QString lang = ocrLang.trimmed().isEmpty() ? QStringLiteral("default") : ocrLang.trimmed();
+    return QStringLiteral("%1:%2:%3").arg(page.id).arg(page.rotation).arg(lang);
+}
+
+QString AiNamer::extractPageText(const PageItem &page, const QString &ocrLang, QString *errorOut) {
+    const QString tesseract = Archiver::findExecutable(QStringLiteral("tesseract"));
+    if (tesseract.isEmpty()) {
+        if (errorOut) *errorOut = QObject::tr("tesseract was not found to read scanned text.");
+        return {};
+    }
+
+    QImage img(page.imagePath);
+    if (img.isNull()) {
+        if (errorOut) *errorOut = QObject::tr("Could not read page image for OCR.");
+        return {};
+    }
+
+    const int normRot = ((page.rotation % 360) + 360) % 360;
+    if (normRot != 0) {
+        QTransform tr;
+        tr.rotate(normRot);
+        img = img.transformed(tr, Qt::SmoothTransformation);
+    }
+
+    // Downscale high-DPI archival scans to ~150 DPI and convert to grayscale in memory for fast preview OCR.
+    if (qMax(img.width(), img.height()) > 1600)
+        img = img.scaled(1600, 1600, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+    img = img.convertToFormat(QImage::Format_Grayscale8);
+
+    QTemporaryDir tempDir;
+    const QString ocrImgPath = tempDir.filePath(QStringLiteral("ocr.png"));
+    if (!img.save(ocrImgPath, "PNG")) {
+        if (errorOut) *errorOut = QObject::tr("Could not prepare image for preview OCR.");
+        return {};
+    }
+
+    const QString lang = ocrLang.trimmed().isEmpty() ? Archiver::detectDefaultOcrLang() : ocrLang.trimmed();
+    QProcessEnvironment env = Archiver::enrichedEnvironment();
+    env.insert(QStringLiteral("OMP_THREAD_LIMIT"), QStringLiteral("1"));
+
+    QString out, err;
+    if (!runTextProcess(tesseract, {ocrImgPath, QStringLiteral("stdout"), QStringLiteral("-l"), lang},
+                        {}, 25000, &out, &err, &env)) {
+        if (errorOut && errorOut->isEmpty())
+            *errorOut = err.isEmpty() ? QObject::tr("Preview OCR failed.") : err;
+        return {};
+    }
+    return out.trimmed();
+}
+
 QString AiNamer::extractDocumentText(const QList<PageItem> &pages, const QString &unmodifiedPdf,
-                                     const QString &ocrLang, QString *errorOut) {
+                                     const QString &ocrLang, QString *errorOut,
+                                     const QHash<QString, QString> *cache,
+                                     QHash<QString, QString> *newCacheEntriesOut) {
     if (pages.isEmpty()) {
         if (errorOut) *errorOut = QObject::tr("No pages available for AI analysis.");
         return {};
@@ -419,49 +807,141 @@ QString AiNamer::extractDocumentText(const QList<PageItem> &pages, const QString
         }
     }
 
-    const QString tesseract = Archiver::findExecutable(QStringLiteral("tesseract"));
-    if (tesseract.isEmpty()) {
-        if (errorOut) *errorOut = QObject::tr("tesseract was not found to read scanned text.");
-        return {};
-    }
-
     const QString lang = ocrLang.trimmed().isEmpty() ? Archiver::detectDefaultOcrLang() : ocrLang.trimmed();
-    QTemporaryDir tempDir;
+    auto fetchPage = [&](int idx, QString *errPtr) {
+        const PageItem &page = pages.at(idx);
+        const QString key = pageOcrCacheKey(page, lang);
+        if (cache && cache->contains(key))
+            return cache->value(key);
+        const QString text = extractPageText(page, lang, errPtr);
+        if (newCacheEntriesOut && !text.isEmpty())
+            newCacheEntriesOut->insert(key, text);
+        return text;
+    };
+
     QStringList collected;
+    const QString p0 = fetchPage(0, errorOut);
+    if (!p0.isEmpty())
+        collected.append(p0);
 
-    const int maxPages = qMin(pages.size(), 2);
-    for (int i = 0; i < maxPages; ++i) {
-        const PageItem &page = pages.at(i);
-        QString imgPath = page.imagePath;
-        const int normRot = ((page.rotation % 360) + 360) % 360;
-        if (normRot != 0) {
-            QImage img(page.imagePath);
-            if (!img.isNull()) {
-                QTransform tr;
-                tr.rotate(normRot);
-                img = img.transformed(tr, Qt::SmoothTransformation);
-                const QString rotatedPath = tempDir.filePath(QStringLiteral("rot_%1.png").arg(i));
-                if (img.save(rotatedPath, "PNG"))
-                    imgPath = rotatedPath;
-            }
-        }
-
-        QString out, err;
-        if (runTextProcess(tesseract, {imgPath, QStringLiteral("stdout"), QStringLiteral("-l"), lang},
-                           {}, 30000, &out, &err)) {
-            const QString trimmed = out.trimmed();
-            if (!trimmed.isEmpty())
-                collected.append(trimmed);
-        }
-
-        if (collected.join(QLatin1Char('\n')).size() >= 300)
-            break;
+    if (pages.size() >= 2 && p0.size() < 150) {
+        const QString p1 = fetchPage(1, nullptr);
+        if (!p1.isEmpty())
+            collected.append(p1);
     }
 
     const QString combined = collected.join(QStringLiteral("\n\n")).trimmed().left(3000);
-    if (combined.isEmpty() && errorOut)
+    if (combined.isEmpty() && errorOut && errorOut->isEmpty())
         *errorOut = QObject::tr("Could not extract readable text from the document.");
     return combined;
+}
+
+QStringList AiNamer::extractPagesTextParallel(const QList<PageItem> &pages, const QString &unmodifiedPdf,
+                                              const QString &ocrLang,
+                                              const QHash<QString, QString> *cache,
+                                              QHash<QString, QString> *newCacheEntriesOut) {
+    QStringList results(pages.size());
+    if (pages.isEmpty())
+        return results;
+
+    const QString lang = ocrLang.trimmed().isEmpty() ? Archiver::detectDefaultOcrLang() : ocrLang.trimmed();
+
+    if (!unmodifiedPdf.isEmpty() && QFileInfo::exists(unmodifiedPdf)) {
+        const QString pdftotext = Archiver::findExecutable(QStringLiteral("pdftotext"));
+        if (!pdftotext.isEmpty()) {
+            for (int i = 0; i < pages.size(); ++i) {
+                QString out, err;
+                const QString pageNum = QString::number(i + 1);
+                if (runTextProcess(pdftotext, {QStringLiteral("-f"), pageNum,
+                                               QStringLiteral("-l"), pageNum,
+                                               unmodifiedPdf, QStringLiteral("-")},
+                                   {}, 5000, &out, &err)) {
+                    const QString trimmed = out.trimmed();
+                    if (trimmed.size() >= 30)
+                        results[i] = trimmed.left(1200);
+                }
+            }
+        }
+    }
+
+    QList<int> toOcr;
+    for (int i = 0; i < pages.size(); ++i) {
+        if (!results.at(i).isEmpty())
+            continue;
+        const QString key = pageOcrCacheKey(pages.at(i), lang);
+        if (cache && cache->contains(key))
+            results[i] = cache->value(key);
+        else
+            toOcr.append(i);
+    }
+
+    if (!toOcr.isEmpty()) {
+        const int hw = qMax(1, static_cast<int>(std::thread::hardware_concurrency()));
+        const int workerCount = qBound(1, qMin(toOcr.size(), hw), 6);
+        std::atomic<int> cursor{0};
+        QMutex outMutex;
+
+        std::vector<std::thread> workers;
+        workers.reserve(workerCount);
+        for (int w = 0; w < workerCount; ++w) {
+            workers.emplace_back([&]() {
+                while (true) {
+                    const int pos = cursor.fetch_add(1);
+                    if (pos >= toOcr.size())
+                        break;
+                    const int pageIdx = toOcr.at(pos);
+                    const PageItem &page = pages.at(pageIdx);
+                    const QString text = extractPageText(page, lang, nullptr);
+                    const QString key = pageOcrCacheKey(page, lang);
+                    QMutexLocker lock(&outMutex);
+                    results[pageIdx] = text;
+                    if (newCacheEntriesOut && !text.isEmpty())
+                        newCacheEntriesOut->insert(key, text);
+                }
+            });
+        }
+        for (std::thread &worker : workers)
+            worker.join();
+    }
+
+    return results;
+}
+
+QString AiNamer::pickFastAgyModel(const QString &modelsOutput) {
+    QString clean = modelsOutput;
+    clean.remove(QRegularExpression(QStringLiteral(R"re(\x1b\[[0-9;]*[A-Za-z])re")));
+
+    static const QRegularExpression idRegex(QStringLiteral(R"re(^[a-z0-9][a-z0-9._-]+$)re"));
+    QStringList flashLow, flashMedium, flashAny, otherLow, anyLow;
+
+    const QStringList lines = clean.split(QRegularExpression(QStringLiteral("[\r\n]+")), Qt::SkipEmptyParts);
+    for (const QString &line : lines) {
+        const QString trimmed = line.trimmed();
+        if (trimmed.isEmpty())
+            continue;
+        const QString token = trimmed.section(QLatin1Char(' '), 0, 0).trimmed();
+        if (!token.contains(QLatin1Char('-')) || !idRegex.match(token).hasMatch())
+            continue;
+
+        if (token.contains(QStringLiteral("flash")) && token.endsWith(QStringLiteral("-low")))
+            flashLow.append(token);
+        else if (token.contains(QStringLiteral("flash")) && token.endsWith(QStringLiteral("-medium")))
+            flashMedium.append(token);
+        else if (token.contains(QStringLiteral("flash")))
+            flashAny.append(token);
+        else if (token.endsWith(QStringLiteral("-low")) &&
+                 !token.contains(QStringLiteral("opus")) &&
+                 !token.contains(QStringLiteral("neon")))
+            otherLow.append(token);
+        else if (token.endsWith(QStringLiteral("-low")))
+            anyLow.append(token);
+    }
+
+    for (const QStringList &bucket : {flashLow, flashMedium, flashAny, otherLow, anyLow}) {
+        if (!bucket.isEmpty())
+            return bucket.first();
+    }
+    return {};
 }
 
 bool AiNamer::parseAiJson(const QString &raw, AiSuggestion *out) {
@@ -469,7 +949,6 @@ bool AiNamer::parseAiJson(const QString &raw, AiSuggestion *out) {
         return false;
 
     QString text = raw.trimmed();
-    // Strip optional ```json ... ``` fences.
     text.remove(QRegularExpression(QStringLiteral(R"re(^```(?:json)?\s*)re"), QRegularExpression::CaseInsensitiveOption));
     text.remove(QRegularExpression(QStringLiteral(R"re(\s*```$)re")));
 
@@ -490,6 +969,9 @@ bool AiNamer::parseAgyEnvelope(const QString &raw, AiSuggestion *out, QString *e
     if (!out)
         return false;
 
+    if (agyEnvelopeHasError(raw, errorOut))
+        return false;
+
     const QString trimmed = raw.trimmed();
     const int start = trimmed.indexOf(QLatin1Char('{'));
     const int end = trimmed.lastIndexOf(QLatin1Char('}'));
@@ -505,37 +987,89 @@ bool AiNamer::parseAgyEnvelope(const QString &raw, AiSuggestion *out, QString *e
     }
 
     const QJsonObject root = doc.object();
-    const QString status = root.value(QStringLiteral("status")).toString().trimmed();
-    QString errMsg;
-    const QJsonValue errVal = root.value(QStringLiteral("error"));
-    if (errVal.isString())
-        errMsg = errVal.toString().trimmed();
-    else if (errVal.isObject())
-        errMsg = errVal.toObject().value(QStringLiteral("message")).toString().trimmed();
-
-    if (!errMsg.isEmpty() || (!status.isEmpty() && status.compare(QStringLiteral("SUCCESS"), Qt::CaseInsensitive) != 0)) {
-        if (errorOut) {
-            *errorOut = !errMsg.isEmpty()
-                            ? errMsg
-                            : QObject::tr("agy returned status: %1").arg(status);
-        }
-        return false;
-    }
-
     if (root.value(QStringLiteral("structured_output")).isObject()) {
         if (extractSuggestionFromObject(root.value(QStringLiteral("structured_output")).toObject(), out))
             return true;
     }
-
     if (root.value(QStringLiteral("response")).isString()) {
         if (AiNamer::parseAiJson(root.value(QStringLiteral("response")).toString(), out))
             return true;
     }
-
     if (extractSuggestionFromObject(root, out))
         return true;
 
     if (errorOut) *errorOut = QObject::tr("Could not parse AI metadata returned by agy.");
+    return false;
+}
+
+bool AiNamer::parseSplitJson(const QString &raw, int totalPages, QList<AiDocSplit> *out) {
+    if (!out || totalPages <= 0)
+        return false;
+
+    QString text = raw.trimmed();
+    text.remove(QRegularExpression(QStringLiteral(R"re(^```(?:json)?\s*)re"), QRegularExpression::CaseInsensitiveOption));
+    text.remove(QRegularExpression(QStringLiteral(R"re(\s*```$)re")));
+
+    const int objStart = text.indexOf(QLatin1Char('{'));
+    const int objEnd = text.lastIndexOf(QLatin1Char('}'));
+    const int arrStart = text.indexOf(QLatin1Char('['));
+    const int arrEnd = text.lastIndexOf(QLatin1Char(']'));
+
+    if (objStart >= 0 && objEnd > objStart && (arrStart < 0 || objStart < arrStart)) {
+        const QJsonDocument doc = QJsonDocument::fromJson(text.mid(objStart, objEnd - objStart + 1).toUtf8());
+        if (doc.isObject() && doc.object().value(QStringLiteral("documents")).isArray())
+            return extractSplitsFromArray(doc.object().value(QStringLiteral("documents")).toArray(), totalPages, out);
+    }
+
+    if (arrStart >= 0 && arrEnd > arrStart) {
+        const QJsonDocument doc = QJsonDocument::fromJson(text.mid(arrStart, arrEnd - arrStart + 1).toUtf8());
+        if (doc.isArray())
+            return extractSplitsFromArray(doc.array(), totalPages, out);
+    }
+
+    return false;
+}
+
+bool AiNamer::parseAgySplitEnvelope(const QString &raw, int totalPages,
+                                    QList<AiDocSplit> *out, QString *errorOut) {
+    if (!out || totalPages <= 0)
+        return false;
+
+    if (agyEnvelopeHasError(raw, errorOut))
+        return false;
+
+    const QString trimmed = raw.trimmed();
+    const int start = trimmed.indexOf(QLatin1Char('{'));
+    const int end = trimmed.lastIndexOf(QLatin1Char('}'));
+    if (start < 0 || end <= start) {
+        if (errorOut) *errorOut = QObject::tr("Could not parse document split JSON returned by agy.");
+        return false;
+    }
+
+    const QJsonDocument doc = QJsonDocument::fromJson(trimmed.mid(start, end - start + 1).toUtf8());
+    if (!doc.isObject()) {
+        if (errorOut) *errorOut = QObject::tr("Could not parse document split JSON returned by agy.");
+        return false;
+    }
+
+    const QJsonObject root = doc.object();
+    if (root.value(QStringLiteral("structured_output")).isObject()) {
+        const QJsonObject so = root.value(QStringLiteral("structured_output")).toObject();
+        if (so.value(QStringLiteral("documents")).isArray() &&
+            extractSplitsFromArray(so.value(QStringLiteral("documents")).toArray(), totalPages, out)) {
+            return true;
+        }
+    }
+    if (root.value(QStringLiteral("response")).isString()) {
+        if (AiNamer::parseSplitJson(root.value(QStringLiteral("response")).toString(), totalPages, out))
+            return true;
+    }
+    if (root.value(QStringLiteral("documents")).isArray()) {
+        if (extractSplitsFromArray(root.value(QStringLiteral("documents")).toArray(), totalPages, out))
+            return true;
+    }
+
+    if (errorOut) *errorOut = QObject::tr("Could not parse document split JSON returned by agy.");
     return false;
 }
 
@@ -676,70 +1210,41 @@ bool AiNamer::suggestMetadata(const QString &docText, const AiConfig &cfg,
         return false;
 
     const QString prompt = buildPrompt(docText);
-    const QString provider = cfg.provider.trimmed().isEmpty() ? QStringLiteral("auto") : cfg.provider.trimmed();
+    return dispatchAiRequest(
+        prompt, kMetaSchema, cfg,
+        [out](const QString &raw, const QString &src, QString *err) {
+            if (parseAiJson(raw, out))
+                return true;
+            if (err)
+                *err = QObject::tr("Could not parse AI metadata JSON from %1.").arg(src);
+            return false;
+        },
+        [out](const QString &raw, QString *err) {
+            return parseAgyEnvelope(raw, out, err);
+        },
+        &out->usedProvider, errorOut);
+}
 
-    if (provider == QStringLiteral("openai")) {
-        const QString endpoint = cfg.endpoint.trimmed().isEmpty()
-                                     ? QStringLiteral("http://127.0.0.1:11434/v1")
-                                     : cfg.endpoint.trimmed();
-        if (callOpenAiApi(prompt, endpoint, cfg.model, cfg.apiKey, out, errorOut)) {
-            out->usedProvider = endpoint.contains(QStringLiteral("11434"))
-                                    ? QStringLiteral("Ollama")
-                                    : QStringLiteral("OpenAI API");
-            return true;
-        }
+bool AiNamer::suggestDocumentSplits(const QStringList &pageTexts, const AiConfig &cfg,
+                                    QList<AiDocSplit> *out, QString *usedProviderOut, QString *errorOut) {
+    if (!out || pageTexts.isEmpty()) {
+        if (errorOut) *errorOut = QObject::tr("No pages available to split.");
         return false;
     }
-    if (provider == QStringLiteral("agy"))
-        return callAgyCli(prompt, cfg.model, out, errorOut);
-    if (provider == QStringLiteral("claude"))
-        return callClaudeCli(prompt, cfg.model, out, errorOut);
-    if (provider == QStringLiteral("codex"))
-        return callCodexCli(prompt, cfg.model, out, errorOut);
 
-    // Auto mode: explicit API endpoint (if any) -> Omarchy order/default/ready CLIs & local Ollama.
-    QStringList failures;
-    const QStringList order = autoProviderOrder(cfg, readOmarchyContext());
-    for (const QString &step : order) {
-        if (step == QStringLiteral("openai")) {
-            QString err;
-            if (callOpenAiApi(prompt, cfg.endpoint, cfg.model, cfg.apiKey, out, &err)) {
-                out->usedProvider = QStringLiteral("OpenAI API");
+    const int totalPages = pageTexts.size();
+    const QString prompt = buildSplitPrompt(pageTexts);
+    return dispatchAiRequest(
+        prompt, kSplitSchema, cfg,
+        [out, totalPages](const QString &raw, const QString &src, QString *err) {
+            if (parseSplitJson(raw, totalPages, out))
                 return true;
-            }
-            failures.append(QStringLiteral("API: %1").arg(err));
-        } else if (step == QStringLiteral("ollama")) {
-            const QString detectedModel = firstLocalOllamaModel();
-            if (!detectedModel.isEmpty()) {
-                const QString ollamaModel = cfg.model.trimmed().isEmpty() ? detectedModel : cfg.model.trimmed();
-                QString err;
-                if (callOpenAiApi(prompt, QStringLiteral("http://127.0.0.1:11434/v1"), ollamaModel, {}, out, &err)) {
-                    out->usedProvider = QStringLiteral("Ollama (%1)").arg(ollamaModel);
-                    return true;
-                }
-                failures.append(QStringLiteral("Ollama: %1").arg(err));
-            }
-        } else if (step == QStringLiteral("agy")) {
-            QString err;
-            if (callAgyCli(prompt, cfg.model, out, &err))
-                return true;
-            failures.append(QStringLiteral("agy: %1").arg(err));
-        } else if (step == QStringLiteral("claude")) {
-            QString err;
-            if (callClaudeCli(prompt, cfg.model, out, &err))
-                return true;
-            failures.append(QStringLiteral("Claude: %1").arg(err));
-        } else if (step == QStringLiteral("codex")) {
-            QString err;
-            if (callCodexCli(prompt, cfg.model, out, &err))
-                return true;
-            failures.append(QStringLiteral("Codex: %1").arg(err));
-        }
-    }
-
-    if (errorOut) {
-        *errorOut = QObject::tr("No AI provider succeeded (%1). Configure an AI provider or API endpoint in Settings.")
-                        .arg(failures.join(QStringLiteral("; ")));
-    }
-    return false;
+            if (err)
+                *err = QObject::tr("Could not parse document split JSON from %1.").arg(src);
+            return false;
+        },
+        [out, totalPages](const QString &raw, QString *err) {
+            return parseAgySplitEnvelope(raw, totalPages, out, err);
+        },
+        usedProviderOut, errorOut);
 }

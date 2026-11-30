@@ -50,6 +50,16 @@
   "Save": "حفظ",
   "Keyboard Shortcuts": "اختصارات لوحة المفاتيح",
   "Auto-fill metadata with AI": "تعبئة تلقائية بالذكاء الاصطناعي",
+  "Auto (fast model)": "تلقائي (نموذج سريع)",
+  "Auto-fill with AI after scanning": "تعبئة تلقائية بالذكاء الاصطناعي بعد المسح",
+  "Documents (%1)": "المستندات (%1)",
+  "Doc %1": "مستند %1",
+  "Merge All": "دمج الكل",
+  "This Only": "هذا فقط",
+  "✦ Split": "✦ تقسيم",
+  "Split": "تقسيم",
+  "Merge": "دمج",
+  "Archive All %n PDFs": { "zero": "أرشفة %n PDF", "one": "أرشفة ملف PDF", "two": "أرشفة ملفين PDF", "few": "أرشفة %n ملفات PDF", "many": "أرشفة %n ملف PDF", "other": "أرشفة %n ملف PDF" },
   "Close": "إغلاق",
   "Quit": "خروج"
 }

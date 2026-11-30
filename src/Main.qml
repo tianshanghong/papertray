@@ -75,6 +75,18 @@ ApplicationWindow {
         onActivated: backend.autoFillWithAi()
     }
     Shortcut {
+        sequence: "Ctrl+Shift+G"
+        context: Qt.ApplicationShortcut
+        enabled: !settingsDialog.opened && !confirmDialog.opened && !win.helpVisible && backend.pageCount >= 2
+        onActivated: backend.autoSplitWithAi()
+    }
+    Shortcut {
+        sequence: "S"
+        context: Qt.ApplicationShortcut
+        enabled: !win.textInputActive && !settingsDialog.opened && !confirmDialog.opened && !win.helpVisible && backend.selectedPageIndex > 0
+        onActivated: backend.toggleSplitAtPage(backend.selectedPageIndex)
+    }
+    Shortcut {
         sequence: "Ctrl+,"
         context: Qt.ApplicationShortcut
         onActivated: settingsDialog.openWithCurrent()
@@ -83,7 +95,12 @@ ApplicationWindow {
         sequence: "Ctrl+Return"
         context: Qt.ApplicationShortcut
         enabled: !settingsDialog.opened && !confirmDialog.opened
-        onActivated: backend.archiveDocument()
+        onActivated: {
+            if (backend.documentCount > 1)
+                backend.archiveAllDocuments()
+            else
+                backend.archiveDocument()
+        }
     }
     Shortcut {
         sequences: [StandardKey.Undo]

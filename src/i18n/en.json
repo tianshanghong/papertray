@@ -17,5 +17,21 @@
   "Scanned %n front pages. Flip the stack and load it into the feeder for back sides.": {
     "one": "Scanned %n front page. Flip the page and load it into the feeder for the back side.",
     "other": "Scanned %n front pages. Flip the stack and load it into the feeder for back sides."
+  },
+  "Archive All %n PDFs": {
+    "one": "Archive %n PDF",
+    "other": "Archive All %n PDFs"
+  },
+  "AI split into %n documents via %1": {
+    "one": "AI kept %n document via %1",
+    "other": "AI split into %n documents via %1"
+  },
+  "Archived %1 (%n remaining)": {
+    "one": "Archived %1 (%n remaining)",
+    "other": "Archived %1 (%n remaining)"
+  },
+  "Archived %n PDFs to %1": {
+    "one": "Archived %n PDF to %1",
+    "other": "Archived %n PDFs to %1"
   }
 }

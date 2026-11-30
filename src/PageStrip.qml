@@ -23,7 +23,7 @@ Rectangle {
                 anchors.fill: parent
                 anchors.leftMargin: 12
                 anchors.rightMargin: 8
-                spacing: 6
+                spacing: 4
 
                 Label {
                     text: {
@@ -37,6 +37,16 @@ Rectangle {
                     color: "#c8c9d4"
                     Layout.fillWidth: true
                     elide: Text.ElideRight
+                }
+
+                FolioButton {
+                    text: qsTr("✦ Split")
+                    variant: "secondary"
+                    compact: true
+                    visible: backend.pageCount >= 2
+                    enabled: !backend.busy && !backend.aiBusy
+                    tooltipText: qsTr("Auto-split stack into documents with AI (Ctrl+Shift+G)")
+                    onClicked: backend.autoSplitWithAi()
                 }
 
                 FolioButton {
@@ -74,97 +84,158 @@ Rectangle {
             delegate: Item {
                 id: vDelegateRoot
                 width: ListView.view.width
-                height: 174
-
+                readonly property bool showDocHeader: backend.documentCount > 1 && (index === 0 || modelData.startsNewDoc)
                 readonly property bool isSelected: index === backend.selectedPageIndex
+                height: showDocHeader ? 200 : 174
 
-                Rectangle {
-                    anchors.horizontalCenter: parent.horizontalCenter
-                    width: vDelegateRoot.width - 20
-                    height: vDelegateRoot.height - 4
-                    radius: Math.min(6, theme.radius)
-                    color: isSelected ? "#1d1e28" : "#17171d"
-                    border.width: isSelected ? 2 : 1
-                    border.color: isSelected ? theme.accent : "#272732"
+                ColumnLayout {
+                    anchors.fill: parent
+                    anchors.leftMargin: 10
+                    anchors.rightMargin: 10
+                    anchors.bottomMargin: 4
+                    spacing: 4
 
-                    MouseArea {
-                        anchors.fill: parent
-                        onClicked: backend.selectPage(index)
-                    }
+                    Rectangle {
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 22
+                        visible: vDelegateRoot.showDocHeader
+                        radius: Math.min(4, theme.radius)
+                        color: modelData.docIndex === backend.activeDocumentIndex ? "#1d202d" : "#16171f"
+                        border.width: 1
+                        border.color: modelData.docIndex === backend.activeDocumentIndex ? theme.accent : "#272936"
 
-                    ColumnLayout {
-                        anchors.fill: parent
-                        anchors.margins: 7
-                        spacing: 5
-
-                        Rectangle {
-                            Layout.fillWidth: true
-                            Layout.fillHeight: true
-                            radius: Math.min(4, theme.radius)
-                            color: "#0c0c10"
-                            clip: true
-
-                            Image {
-                                anchors.fill: parent
-                                anchors.margins: 4
-                                fillMode: Image.PreserveAspectFit
-                                asynchronous: true
-                                cache: false
-                                source: modelData.thumbUrl
-                            }
-
-                            Rectangle {
-                                anchors.top: parent.top
-                                anchors.left: parent.left
-                                anchors.margins: 5
-                                width: vNumLabel.implicitWidth + 10
-                                height: 20
-                                radius: Math.min(4, theme.radius)
-                                color: isSelected ? theme.accent : "#cc141418"
-
-                                Label {
-                                    id: vNumLabel
-                                    anchors.centerIn: parent
-                                    text: modelData.pageNumber.toLocaleString(Qt.locale(), 'f', 0)
-                                    font.pixelSize: 11
-                                    font.weight: Font.Bold
-                                    color: isSelected ? theme.accentForeground : "#e8e8ee"
-                                }
-                            }
+                        MouseArea {
+                            anchors.fill: parent
+                            onClicked: backend.selectPage(index)
                         }
 
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: 2
+                        Label {
+                            anchors.fill: parent
+                            anchors.leftMargin: 7
+                            anchors.rightMargin: 7
+                            verticalAlignment: Text.AlignVCenter
+                            elide: Text.ElideRight
+                            text: qsTr("Doc %1").arg(modelData.docNumber)
+                            font.pixelSize: 11
+                            font.weight: Font.DemiBold
+                            color: modelData.docIndex === backend.activeDocumentIndex ? theme.accent : "#b9bbc8"
+                        }
+                    }
 
-                            FolioButton {
-                                text: "↑"
-                                variant: "ghost"
-                                compact: true
-                                enabled: !backend.busy && index > 0
-                                onClicked: backend.movePage(index, index - 1)
+                    Rectangle {
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        radius: Math.min(6, theme.radius)
+                        color: vDelegateRoot.isSelected ? "#1d1e28" : "#17171d"
+                        border.width: vDelegateRoot.isSelected ? 2 : 1
+                        border.color: vDelegateRoot.isSelected ? theme.accent : "#272732"
+
+                        MouseArea {
+                            anchors.fill: parent
+                            onClicked: backend.selectPage(index)
+                        }
+
+                        ColumnLayout {
+                            anchors.fill: parent
+                            anchors.margins: 7
+                            spacing: 5
+
+                            Rectangle {
+                                Layout.fillWidth: true
+                                Layout.fillHeight: true
+                                radius: Math.min(4, theme.radius)
+                                color: "#0c0c10"
+                                clip: true
+
+                                Image {
+                                    anchors.fill: parent
+                                    anchors.margins: 4
+                                    fillMode: Image.PreserveAspectFit
+                                    asynchronous: true
+                                    cache: false
+                                    source: modelData.thumbUrl
+                                }
+
+                                Rectangle {
+                                    anchors.top: parent.top
+                                    anchors.left: parent.left
+                                    anchors.margins: 5
+                                    width: vNumLabel.implicitWidth + 10
+                                    height: 20
+                                    radius: Math.min(4, theme.radius)
+                                    color: vDelegateRoot.isSelected ? theme.accent : "#cc141418"
+
+                                    Label {
+                                        id: vNumLabel
+                                        anchors.centerIn: parent
+                                        text: backend.documentCount > 1
+                                              ? ("D" + modelData.docNumber + "·" + modelData.pageInDoc)
+                                              : modelData.pageNumber.toLocaleString(Qt.locale(), 'f', 0)
+                                        font.pixelSize: 11
+                                        font.weight: Font.Bold
+                                        color: vDelegateRoot.isSelected ? theme.accentForeground : "#e8e8ee"
+                                    }
+                                }
                             }
-                            FolioButton {
-                                text: "↓"
-                                variant: "ghost"
-                                compact: true
-                                enabled: !backend.busy && index + 1 < backend.pageCount
-                                onClicked: backend.movePage(index, index + 1)
-                            }
-                            FolioButton {
-                                text: "↻"
-                                variant: "ghost"
-                                compact: true
-                                enabled: !backend.busy
-                                onClicked: backend.rotatePage(index, 90)
-                            }
-                            Item { Layout.fillWidth: true }
-                            FolioButton {
-                                text: "✕"
-                                variant: "danger"
-                                compact: true
-                                enabled: !backend.busy
-                                onClicked: backend.deletePage(index)
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 2
+
+                                FolioButton {
+                                    text: "↑"
+                                    variant: "ghost"
+                                    compact: true
+                                    implicitWidth: 24
+                                    leftPadding: 3
+                                    rightPadding: 3
+                                    enabled: !backend.busy && index > 0
+                                    onClicked: backend.movePage(index, index - 1)
+                                }
+                                FolioButton {
+                                    text: "↓"
+                                    variant: "ghost"
+                                    compact: true
+                                    implicitWidth: 24
+                                    leftPadding: 3
+                                    rightPadding: 3
+                                    enabled: !backend.busy && index + 1 < backend.pageCount
+                                    onClicked: backend.movePage(index, index + 1)
+                                }
+                                FolioButton {
+                                    text: "↻"
+                                    variant: "ghost"
+                                    compact: true
+                                    implicitWidth: 24
+                                    leftPadding: 3
+                                    rightPadding: 3
+                                    enabled: !backend.busy
+                                    onClicked: backend.rotatePage(index, 90)
+                                }
+                                FolioButton {
+                                    text: "✂"
+                                    variant: "ghost"
+                                    compact: true
+                                    implicitWidth: 24
+                                    leftPadding: 3
+                                    rightPadding: 3
+                                    visible: index > 0
+                                    active: modelData.startsNewDoc
+                                    tooltipText: qsTr("Split / merge document here (S)")
+                                    enabled: !backend.busy
+                                    onClicked: backend.toggleSplitAtPage(index)
+                                }
+                                Item { Layout.fillWidth: true }
+                                FolioButton {
+                                    text: "✕"
+                                    variant: "danger"
+                                    compact: true
+                                    implicitWidth: 24
+                                    leftPadding: 3
+                                    rightPadding: 3
+                                    enabled: !backend.busy
+                                    onClicked: backend.deletePage(index)
+                                }
                             }
                         }
                     }
@@ -180,13 +251,13 @@ Rectangle {
         visible: strip.horizontal
 
         Item {
-            Layout.preferredWidth: 78
+            Layout.preferredWidth: 88
             Layout.fillHeight: true
 
             ColumnLayout {
                 anchors.fill: parent
-                anchors.margins: 8
-                spacing: 6
+                anchors.margins: 7
+                spacing: 4
 
                 Label {
                     Layout.fillWidth: true
@@ -202,6 +273,17 @@ Rectangle {
                 }
 
                 Item { Layout.fillHeight: true }
+
+                FolioButton {
+                    Layout.fillWidth: true
+                    text: qsTr("✦ Split")
+                    variant: "secondary"
+                    compact: true
+                    visible: backend.pageCount >= 2
+                    enabled: !backend.busy && !backend.aiBusy
+                    tooltipText: qsTr("Auto-split stack into documents with AI (Ctrl+Shift+G)")
+                    onClicked: backend.autoSplitWithAi()
+                }
 
                 FolioButton {
                     Layout.fillWidth: true
@@ -245,8 +327,21 @@ Rectangle {
                 readonly property bool isSelected: index === backend.selectedPageIndex
 
                 Rectangle {
+                    anchors.left: parent.left
+                    anchors.top: parent.top
+                    anchors.bottom: parent.bottom
+                    anchors.topMargin: 8
+                    anchors.bottomMargin: 8
+                    width: 2
+                    visible: backend.documentCount > 1 && modelData.startsNewDoc
+                    color: theme.accent
+                }
+
+                Rectangle {
                     anchors.verticalCenter: parent.verticalCenter
-                    width: hDelegateRoot.width - 4
+                    anchors.left: parent.left
+                    anchors.leftMargin: (backend.documentCount > 1 && modelData.startsNewDoc) ? 5 : 2
+                    width: hDelegateRoot.width - ((backend.documentCount > 1 && modelData.startsNewDoc) ? 7 : 4)
                     height: hDelegateRoot.height - 14
                     radius: Math.min(6, theme.radius)
                     color: isSelected ? "#1d1e28" : "#17171d"
@@ -291,7 +386,9 @@ Rectangle {
                                 Label {
                                     id: hNumLabel
                                     anchors.centerIn: parent
-                                    text: modelData.pageNumber.toLocaleString(Qt.locale(), 'f', 0)
+                                    text: backend.documentCount > 1
+                                          ? ("D" + modelData.docNumber + "·" + modelData.pageInDoc)
+                                          : modelData.pageNumber.toLocaleString(Qt.locale(), 'f', 0)
                                     font.pixelSize: 10
                                     font.weight: Font.Bold
                                     color: isSelected ? theme.accentForeground : "#e8e8ee"

@@ -183,8 +183,9 @@ private slots:
         {
             FakeFilePicker picker;
             Backend backend(cfgDir.path(), &picker);
+            QCOMPARE(backend.aiAutoFillOnScan(), true);
             backend.saveSettings("/tmp/my-archive", "Contracts", "{date} - {sender} - {subject}", false, "eng", false,
-                                 QStringLiteral("agy"));
+                                 QStringLiteral("agy"), {}, {}, {}, false);
         }
         {
             FakeFilePicker picker;
@@ -197,6 +198,7 @@ private slots:
             QCOMPARE(reloaded.ocrLanguage(), QString("eng"));
             QCOMPARE(reloaded.ocrClean(), false);
             QCOMPARE(reloaded.aiProvider(), QString("agy"));
+            QCOMPARE(reloaded.aiAutoFillOnScan(), false);
         }
     }
 
@@ -489,6 +491,232 @@ private slots:
             QVERIFY(!AiNamer::parseAgyEnvelope(QStringLiteral("not json at all"), &s, &err));
             QVERIFY(!err.isEmpty());
         }
+    }
+
+    void fastAgyModelSelection()
+    {
+        const QString agyList = QStringLiteral(
+            "\x1b[2KFetching available models...\n"
+            "gemini-4-neon-xhigh            Gemini 4 Neon (XHigh)\n"
+            "gemini-4-hydrogen-low          Gemini 4 Hydrogen (Low)\n"
+            "gemini-3.8-flash-high          Gemini 3.8 Flash (High)\n"
+            "gemini-3.8-flash-medium        Gemini 3.8 Flash (Medium)\n"
+            "gemini-3.8-flash-low           Gemini 3.8 Flash (Low)\n"
+            "claude-opus-5-5-low            Claude Opus 5.5 (Low)\n");
+        QCOMPARE(AiNamer::pickFastAgyModel(agyList), QStringLiteral("gemini-3.8-flash-low"));
+
+        const QString noFlash = QStringLiteral(
+            "gemini-4-neon-high             Gemini 4 Neon (High)\n"
+            "gemini-4-hydrogen-low          Gemini 4 Hydrogen (Low)\n");
+        QCOMPARE(AiNamer::pickFastAgyModel(noFlash), QStringLiteral("gemini-4-hydrogen-low"));
+
+        QVERIFY(AiNamer::pickFastAgyModel(QStringLiteral("Fetching available models...\n")).isEmpty());
+    }
+
+    void splitJsonAndAgyEnvelopeParsing()
+    {
+        {
+            const QString raw = QStringLiteral(
+                "```json\n"
+                "{\"documents\":["
+                "{\"start_page\":4,\"date\":\"2026-11-28\",\"title\":\"电费账单/11月\",\"party\":\"国家电网\"},"
+                "{\"start_page\":2,\"date\":\"bad-date\",\"title\":\"Lease\",\"party\":\"Northwind\"},"
+                "{\"start_page\":2,\"date\":\"2026-11-01\",\"title\":\"Duplicate\",\"party\":\"X\"},"
+                "{\"start_page\":99,\"date\":\"2026-11-01\",\"title\":\"OutOfRange\",\"party\":\"Y\"}"
+                "]}\n"
+                "```");
+            QList<AiDocSplit> splits;
+            QVERIFY(AiNamer::parseSplitJson(raw, 5, &splits));
+            QCOMPARE(splits.size(), 3);
+            QCOMPARE(splits.at(0).startPage, 1); // Prepended automatically when page 1 was omitted
+            QCOMPARE(splits.at(1).startPage, 2);
+            QVERIFY(splits.at(1).date.isEmpty());
+            QCOMPARE(splits.at(1).title, QStringLiteral("Lease"));
+            QCOMPARE(splits.at(1).party, QStringLiteral("Northwind"));
+            QCOMPARE(splits.at(2).startPage, 4);
+            QCOMPARE(splits.at(2).title, QStringLiteral("电费账单11月"));
+            QCOMPARE(splits.at(2).party, QStringLiteral("国家电网"));
+        }
+
+        {
+            const QByteArray payload =
+                "{"
+                "\"status\":\"SUCCESS\","
+                "\"structured_output\":{\"documents\":["
+                "{\"start_page\":1,\"date\":\"2026-11-01\",\"title\":\"Tax Notice\",\"party\":\"City Revenue\"},"
+                "{\"start_page\":3,\"date\":\"2026-11-15\",\"title\":\"Bank Statement\",\"party\":\"First Bank\"}"
+                "]}"
+                "}";
+            QList<AiDocSplit> splits;
+            QString err;
+            QVERIFY2(AiNamer::parseAgySplitEnvelope(QString::fromUtf8(payload), 4, &splits, &err), qPrintable(err));
+            QCOMPARE(splits.size(), 2);
+            QCOMPARE(splits.at(0).title, QStringLiteral("Tax Notice"));
+            QCOMPARE(splits.at(1).startPage, 3);
+            QCOMPARE(splits.at(1).party, QStringLiteral("First Bank"));
+        }
+
+        {
+            const QByteArray errPayload = "{\"status\":\"ERROR\",\"error\":\"rate limited\"}";
+            QList<AiDocSplit> splits;
+            QString err;
+            QVERIFY(!AiNamer::parseAgySplitEnvelope(QString::fromUtf8(errPayload), 4, &splits, &err));
+            QCOMPARE(err, QStringLiteral("rate limited"));
+        }
+    }
+
+    void manualSplitPerDocMetadataUndoAndClear()
+    {
+        QTemporaryDir cfgDir;
+        QTemporaryDir imgDir;
+        FakeFilePicker picker;
+        Backend backend(cfgDir.path(), &picker);
+
+        QStringList imgs;
+        for (int i = 1; i <= 5; ++i)
+            imgs.append(createSampleImage(imgDir.filePath(QString("m%1.png").arg(i)), QString("Mail %1").arg(i)));
+
+        backend.addPageImagesForTesting(imgs, 300);
+        QCOMPARE(backend.documentCount(), 1);
+        QVERIFY(!backend.canSplitAtSelected()); // Page 0 cannot split
+
+        // Split at index 2 and 4 -> 3 documents: p.1-2, p.3-4, p.5
+        backend.toggleSplitAtPage(2);
+        backend.toggleSplitAtPage(4);
+        QCOMPARE(backend.documentCount(), 3);
+
+        backend.selectDocument(0);
+        QCOMPARE(backend.selectedPageIndex(), 0);
+        backend.setDateText(QStringLiteral("2026-11-01"));
+        backend.setSubject(QStringLiteral("Lease"));
+        backend.setSender(QStringLiteral("Northwind"));
+        backend.setSelectedSubfolder(QStringLiteral("Contracts"));
+
+        backend.selectDocument(1);
+        QCOMPARE(backend.selectedPageIndex(), 2);
+        QVERIFY(backend.canSplitAtSelected());
+        QVERIFY(backend.selectedStartsNewDoc());
+        backend.setDateText(QStringLiteral("2026-11-10"));
+        backend.setSubject(QStringLiteral("Power Bill"));
+        backend.setSender(QStringLiteral("Utility Co"));
+        backend.setSelectedSubfolder(QStringLiteral("Bills"));
+
+        backend.selectDocument(2);
+        QCOMPARE(backend.selectedPageIndex(), 4);
+        backend.setSubject(QStringLiteral("Receipt"));
+
+        // Switching back updates fields and subfolder independently
+        backend.selectDocument(0);
+        QCOMPARE(backend.subject(), QStringLiteral("Lease"));
+        QCOMPARE(backend.selectedSubfolder(), QStringLiteral("Contracts"));
+        QCOMPARE(backend.previewFilename(), QStringLiteral("2026-11-01_Lease_Northwind.pdf"));
+
+        backend.selectPage(3); // Page 4 is inside Doc 2
+        QCOMPARE(backend.activeDocumentIndex(), 1);
+        QCOMPARE(backend.subject(), QStringLiteral("Power Bill"));
+        QCOMPARE(backend.selectedSubfolder(), QStringLiteral("Bills"));
+
+        // Deleting Doc 2's anchor page (index 2) transfers its metadata to page index 3!
+        backend.deletePage(2);
+        QCOMPARE(backend.pageCount(), 4);
+        QCOMPARE(backend.documentCount(), 3);
+        backend.selectDocument(1);
+        QCOMPARE(backend.subject(), QStringLiteral("Power Bill"));
+        QCOMPARE(backend.selectedSubfolder(), QStringLiteral("Bills"));
+
+        // Undo restores the deleted page and original 5-page layout
+        backend.undo();
+        QCOMPARE(backend.pageCount(), 5);
+        QCOMPARE(backend.documentCount(), 3);
+        backend.redo();
+        QCOMPARE(backend.pageCount(), 4);
+
+        // Merge All collapses back into 1 document
+        backend.clearAllSplits();
+        QCOMPARE(backend.documentCount(), 1);
+    }
+
+    void singleAndBatchArchiveSplitDocuments()
+    {
+        QTemporaryDir cfgDir;
+        QTemporaryDir destDir;
+        QTemporaryDir imgDir;
+        FakeFilePicker picker;
+        Backend backend(cfgDir.path(), &picker);
+        backend.saveSettings(destDir.path(), "", "{date}_{title}_{party}", false, "eng", false,
+                             QStringLiteral("auto"), {}, {}, {}, false);
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy(), 5000);
+
+        QStringList imgs;
+        for (int i = 1; i <= 4; ++i)
+            imgs.append(createSampleImage(imgDir.filePath(QString("s%1.png").arg(i)), QString("Sheet %1").arg(i)));
+
+        backend.addPageImagesForTesting(imgs, 300);
+        QList<AiDocSplit> splits{
+            {1, QStringLiteral("2026-11-01"), QStringLiteral("Tax Return"), QStringLiteral("IRS")},
+            {3, QStringLiteral("2026-11-15"), QStringLiteral("Water Bill"), QStringLiteral("City Water")},
+            {4, QStringLiteral("2026-11-20"), QStringLiteral("NDA"), QStringLiteral("Acme")},
+        };
+        backend.applySplitsForTesting(splits);
+        QCOMPARE(backend.documentCount(), 3);
+
+        backend.selectDocument(1);
+        backend.setSelectedSubfolder(QStringLiteral("Bills"));
+        backend.selectDocument(2);
+        backend.setSelectedSubfolder(QStringLiteral("Contracts"));
+
+        // Archive only Doc 2 (Water Bill)
+        backend.selectDocument(1);
+        backend.archiveDocument();
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy(), 10000);
+        QVERIFY2(backend.errorMessage().isEmpty(), qPrintable(backend.errorMessage()));
+        QVERIFY(QFileInfo::exists(destDir.filePath(QStringLiteral("Bills/2026-11-15_Water Bill_City Water.pdf"))));
+        QVERIFY(!QFileInfo::exists(destDir.filePath(QStringLiteral("2026-11-01_Tax Return_IRS.pdf"))));
+        QCOMPARE(backend.documentCount(), 2);
+        QCOMPARE(backend.pageCount(), 3);
+
+        // Batch archive the remaining 2 PDFs at once
+        backend.archiveAllDocuments();
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy(), 10000);
+        QVERIFY2(backend.errorMessage().isEmpty(), qPrintable(backend.errorMessage()));
+        QVERIFY(QFileInfo::exists(destDir.filePath(QStringLiteral("2026-11-01_Tax Return_IRS.pdf"))));
+        QVERIFY(QFileInfo::exists(destDir.filePath(QStringLiteral("Contracts/2026-11-20_NDA_Acme.pdf"))));
+        QVERIFY(!backend.hasUnsavedWork());
+    }
+
+    void fastPreviewOcrDownscalesWithoutMutatingSource()
+    {
+        if (Archiver::findExecutable(QStringLiteral("tesseract")).isEmpty())
+            QSKIP("tesseract not installed in test environment");
+
+        QTemporaryDir imgDir;
+        const QString bigPath = imgDir.filePath(QStringLiteral("large_scan.png"));
+        QImage big(2400, 3200, QImage::Format_RGB32);
+        big.fill(Qt::white);
+        QPainter p(&big);
+        p.setPen(Qt::black);
+        QFont f = p.font();
+        f.setPixelSize(72);
+        p.setFont(f);
+        p.drawText(200, 320, QStringLiteral("NORTHWIND LEASE AGREEMENT"));
+        p.drawText(200, 440, QStringLiteral("DATED 2026-11-29"));
+        p.end();
+        QVERIFY(big.save(bigPath, "PNG"));
+
+        PageItem item;
+        item.id = 42;
+        item.imagePath = bigPath;
+        item.rotation = 0;
+        item.dpi = 300;
+
+        QString err;
+        const QString extracted = AiNamer::extractPageText(item, QStringLiteral("eng"), &err);
+        QVERIFY2(!extracted.isEmpty(), qPrintable(err));
+        QVERIFY(extracted.contains(QStringLiteral("NORTHWIND"), Qt::CaseInsensitive));
+
+        // Original high-resolution archival image must remain untouched.
+        const QImage after(bigPath);
+        QCOMPARE(after.size(), QSize(2400, 3200));
     }
 
 private:

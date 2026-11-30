@@ -48,6 +48,16 @@
   "Save": "保存",
   "Keyboard Shortcuts": "キーボードショートカット",
   "Auto-fill metadata with AI": "AI でファイル名項目を自動入力",
+  "Auto (fast model)": "自動（高速モデル）",
+  "Auto-fill with AI after scanning": "スキャン後に AI で自動入力",
+  "Documents (%1)": "文書 (%1件)",
+  "Doc %1": "文書 %1",
+  "Merge All": "すべて結合",
+  "This Only": "この文書のみ",
+  "✦ Split": "✦ 分割",
+  "Split": "ここで分割",
+  "Merge": "前に結合",
+  "Archive All %n PDFs": { "other": "すべてアーカイブ (%n 件)" },
   "Close": "閉じる",
   "Quit": "終了"
 }

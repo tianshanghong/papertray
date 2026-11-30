@@ -39,7 +39,7 @@ Rectangle {
                     variant: "secondary"
                     compact: true
                     tooltipText: qsTr("Auto-fill Date, Title, and Party with AI (Ctrl+G)")
-                    enabled: !backend.busy && backend.pageCount > 0
+                    enabled: !backend.busy && !backend.aiBusy && backend.pageCount > 0
                     onClicked: backend.autoFillWithAi()
                 }
 
@@ -71,6 +71,45 @@ Rectangle {
             }
         }
 
+        // Non-blocking AI progress strip
+        Rectangle {
+            Layout.fillWidth: true
+            visible: backend.aiBusy
+            implicitHeight: aiBusyCol.implicitHeight + 10
+            color: "#12131a"
+
+            ColumnLayout {
+                id: aiBusyCol
+                anchors.fill: parent
+                anchors.leftMargin: 14
+                anchors.rightMargin: 14
+                anchors.topMargin: 5
+                anchors.bottomMargin: 5
+                spacing: 4
+
+                ProgressBar {
+                    Layout.fillWidth: true
+                    indeterminate: true
+                }
+
+                Label {
+                    Layout.fillWidth: true
+                    text: backend.aiBusyMessage
+                    font.pixelSize: 11
+                    color: theme.accent
+                    elide: Text.ElideRight
+                }
+            }
+
+            Rectangle {
+                anchors.bottom: parent.bottom
+                anchors.left: parent.left
+                anchors.right: parent.right
+                height: 1
+                color: "#22222b"
+            }
+        }
+
         // Scrollable form body
         Flickable {
             id: formFlick
@@ -89,6 +128,84 @@ Rectangle {
                 x: 14
                 y: 12
                 spacing: 11
+
+                // Document Switcher strip (only visible when split into 2+ documents)
+                Rectangle {
+                    Layout.fillWidth: true
+                    visible: backend.documentCount > 1
+                    implicitHeight: docSwitchCol.implicitHeight + 14
+                    radius: Math.min(4, theme.radius)
+                    color: "#101116"
+                    border.color: "#2a2c3a"
+
+                    ColumnLayout {
+                        id: docSwitchCol
+                        anchors.fill: parent
+                        anchors.margins: 7
+                        spacing: 6
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 4
+
+                            Label {
+                                Layout.fillWidth: true
+                                text: qsTr("Documents (%1)").arg(backend.documentCount)
+                                font.pixelSize: 11
+                                font.weight: Font.DemiBold
+                                color: "#c8c9d4"
+                                elide: Text.ElideRight
+                            }
+
+                            FolioButton {
+                                text: "‹"
+                                variant: "ghost"
+                                compact: true
+                                implicitWidth: 24
+                                leftPadding: 3
+                                rightPadding: 3
+                                enabled: backend.activeDocumentIndex > 0
+                                onClicked: backend.selectDocument(backend.activeDocumentIndex - 1)
+                            }
+
+                            FolioButton {
+                                text: "›"
+                                variant: "ghost"
+                                compact: true
+                                implicitWidth: 24
+                                leftPadding: 3
+                                rightPadding: 3
+                                enabled: backend.activeDocumentIndex >= 0 && backend.activeDocumentIndex + 1 < backend.documentCount
+                                onClicked: backend.selectDocument(backend.activeDocumentIndex + 1)
+                            }
+
+                            FolioButton {
+                                text: qsTr("Merge All")
+                                variant: "ghost"
+                                compact: true
+                                enabled: !backend.busy
+                                onClicked: backend.clearAllSplits()
+                            }
+                        }
+
+                        Flow {
+                            Layout.fillWidth: true
+                            spacing: 5
+
+                            Repeater {
+                                model: backend.documentsModel
+                                delegate: FolioButton {
+                                    text: "#" + modelData.docNumber + " · " + modelData.pageRangeLabel
+                                    variant: "secondary"
+                                    compact: true
+                                    active: modelData.isActive
+                                    tooltipText: modelData.filename
+                                    onClicked: backend.selectDocument(modelData.docIndex)
+                                }
+                            }
+                        }
+                    }
+                }
 
                 FolioField {
                     Layout.fillWidth: true
@@ -430,11 +547,38 @@ Rectangle {
             FolioButton {
                 anchors.fill: parent
                 anchors.margins: 12
+                visible: backend.documentCount <= 1
                 text: qsTr("Archive PDF")
                 variant: "primary"
                 shortcutHint: "Ctrl+↵"
                 enabled: !backend.busy && backend.pageCount > 0
                 onClicked: backend.archiveDocument()
+            }
+
+            RowLayout {
+                anchors.fill: parent
+                anchors.margins: 12
+                spacing: 8
+                visible: backend.documentCount > 1
+
+                FolioButton {
+                    text: qsTr("This Only")
+                    variant: "secondary"
+                    enabled: !backend.busy && backend.pageCount > 0
+                    tooltipText: qsTr("Archive only the currently selected document")
+                    onClicked: backend.archiveDocument()
+                }
+
+                FolioButton {
+                    Layout.fillWidth: true
+                    text: {
+                        var _l = translator.language
+                        return qsTr("Archive All %n PDFs", "", backend.documentCount)
+                    }
+                    variant: "primary"
+                    enabled: !backend.busy && backend.pageCount > 0
+                    onClicked: backend.archiveAllDocuments()
+                }
             }
         }
     }
