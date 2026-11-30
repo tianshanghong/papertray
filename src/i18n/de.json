@@ -22,7 +22,10 @@
   "Settings": "Einstellungen",
   "Clear": "Leeren",
   "Pages": "Seiten",
-  "%n pages": { "one": "%n Seite", "other": "%n Seiten" },
+  "%n pages": {
+    "one": "%n Seite",
+    "other": "%n Seiten"
+  },
   "Combine Sides": "Vorder- und Rückseiten zusammenführen",
   "Scanned and imported pages appear here.": "Gescannte und importierte Seiten erscheinen hier.",
   "Page %1 of %2": "Seite %1 von %2",
@@ -58,7 +61,10 @@
   "✦ Split": "✦ Trennen",
   "Split": "Trennen",
   "Merge": "Verbinden",
-  "Archive All %n PDFs": { "one": "%n PDF archivieren", "other": "Alle %n PDFs archivieren" },
+  "Archive All %n PDFs": {
+    "one": "%n PDF archivieren",
+    "other": "Alle %n PDFs archivieren"
+  },
   "OCR ready": "OCR bereit",
   "OCR %1/%2": "OCR %1/%2",
   "Close": "Schließen",
@@ -95,9 +101,18 @@
   "Lossless (1)": "Verlustfrei (1)",
   "Balanced (2)": "Ausgewogen (2)",
   "Compact (3)": "Kompakt (3)",
-  "Straightened %n pages.": { "one": "%n Seite begradigt.", "other": "%n Seiten begradigt." },
-  "Removed %n blank pages.": { "one": "%n leere Seite entfernt.", "other": "%n leere Seiten entfernt." },
-  "(%n blank skipped)": { "one": "(%n leere Seite übersprungen)", "other": "(%n leere Seiten übersprungen)" },
+  "Straightened %n pages.": {
+    "one": "%n Seite begradigt.",
+    "other": "%n Seiten begradigt."
+  },
+  "Removed %n blank pages.": {
+    "one": "%n leere Seite entfernt.",
+    "other": "%n leere Seiten entfernt."
+  },
+  "(%n blank skipped)": {
+    "one": "(%n leere Seite übersprungen)",
+    "other": "(%n leere Seiten übersprungen)"
+  },
   "Copy PDF": "PDF kopieren",
   "Save As...": "Speichern unter...",
   "Copy PDF file to clipboard": "PDF-Datei in Zwischenablage kopieren",
@@ -105,5 +120,30 @@
   "Save PDF Copy As": "PDF-Kopie speichern unter",
   "Copied %1 to clipboard.": "%1 in die Zwischenablage kopiert.",
   "Saved copy to %1": "Kopie gespeichert unter %1",
-  "No generated PDF file is available to copy.": "Keine erzeugte PDF-Datei zum Kopieren verfügbar."
+  "No generated PDF file is available to copy.": "Keine erzeugte PDF-Datei zum Kopieren verfügbar.",
+  "SMB shares mount automatically on startup and before saving using your keyring credentials.": "SMB-Freigaben werden beim Start und vor dem Speichern automatisch über den Schlüsselbund eingebunden.",
+  "Preview: %1": "Vorschau: %1",
+  "Automatically straightens slightly tilted pages in preview and removes blank backs.": "Begradigt leicht schiefe Seiten automatisch in der Vorschau und entfernt leere Rückseiten.",
+  "Keeps original scanned colors and tones without altering brightness.": "Behält die ursprünglichen Farben und Helligkeiten des Scans unverändert bei.",
+  "Removes gray or yellowed paper tint while keeping colored stamps and signatures.": "Entfernt grauen oder vergilbten Papierstich und erhält farbige Stempel und Unterschriften.",
+  "Converts pages into high-contrast black and white for crisp text documents.": "Wandelt Seiten in kontrastreiches Schwarz-Weiß für gestochen scharfen Text um.",
+  "Embeds searchable, selectable text into saved PDFs.": "Bettet durchsuchbaren und markierbaren Text in gespeicherte PDFs ein.",
+  "Document Languages": "Dokumentsprachen",
+  "Selected: %1. Install additional tesseract-data-* packages to add languages.": "Ausgewählt: %1. Weitere tesseract-data-* Pakete installieren, um Sprachen hinzuzufügen.",
+  "Auto-rotate sideways pages": "Querformat-Seiten automatisch drehen",
+  "Extra tilt fix during OCR": "Zusätzliche Begradigung bei OCR",
+  "Improve OCR only (Recommended)": "Nur OCR verbessern (Empfohlen)",
+  "Also clean saved PDF": "Auch gespeichertes PDF bereinigen",
+  "Leaves scanned pages untouched during OCR.": "Lässt gescannte Seiten bei der Texterkennung unverändert.",
+  "Cleans speckles only temporarily for OCR accuracy; saved PDF keeps the original look.": "Bereinigt Störungen nur vorübergehend für bessere Texterkennung; das gespeicherte PDF bleibt originalgetreu.",
+  "Writes the cleaned, high-contrast background permanently into the saved PDF.": "Übernimmt den bereinigten, kontrastreichen Hintergrund dauerhaft ins gespeicherte PDF.",
+  "No compression": "Keine Komprimierung",
+  "Lossless (Recommended)": "Verlustfrei (Empfohlen)",
+  "Smaller file (Balanced)": "Kleinere Datei (Ausgewogen)",
+  "Smallest file (Compact)": "Kleinste Datei (Kompakt)",
+  "Saves fastest without recompressing images; produces the largest PDFs.": "Speichert am schnellsten ohne erneute Bildkomprimierung; erzeugt größte PDFs.",
+  "Shrinks file size with zero loss in image quality. Best for contracts and records.": "Verkleinert die Datei völlig verlustfrei. Ideal für Verträge und wichtige Belege.",
+  "Mild compression that cuts file size while keeping text and scans sharp.": "Sanfte Komprimierung für kleinere Dateien bei weiterhin scharfem Text.",
+  "Strongest compression for smallest storage footprint; photos may soften slightly.": "Stärkste Komprimierung für minimalen Speicherbedarf; Fotos werden leicht weicher.",
+  "%1 If this share is not mounted yet, click \"Open in Files to Sign In\" and try again.": "%1 Falls diese Freigabe noch nicht eingebunden ist, klicken Sie auf „In Dateien anmelden“ und versuchen Sie es erneut."
 }

@@ -29,7 +29,10 @@
   "Quit": "Afslut",
   "Clear": "Ryd",
   "Pages": "Sider",
-  "%n pages": { "one": "%n side", "other": "%n sider" },
+  "%n pages": {
+    "one": "%n side",
+    "other": "%n sider"
+  },
   "Combine Sides": "Flet for- og bagsider",
   "Scanned and imported pages appear here.": "Scannede og importerede sider vises her.",
   "Page %1 of %2": "Side %1 af %2",
@@ -96,8 +99,14 @@
   "Undo / Redo": "Fortryd / Gendan",
   "Open settings": "Åbn indstillinger",
   "Toggle shortcuts": "Vis eller skjul genveje",
-  "Scanned %n pages.": { "one": "Scannede %n side.", "other": "Scannede %n sider." },
-  "Imported %n pages.": { "one": "Importerede %n side.", "other": "Importerede %n sider." },
+  "Scanned %n pages.": {
+    "one": "Scannede %n side.",
+    "other": "Scannede %n sider."
+  },
+  "Imported %n pages.": {
+    "one": "Importerede %n side.",
+    "other": "Importerede %n sider."
+  },
   "Scanned %n back pages and interleaved with fronts.": {
     "one": "Scannede %n bagside og flettede med forsider.",
     "other": "Scannede %n bagsider og flettede med forsider."
@@ -124,14 +133,29 @@
   "Auto-split stack into documents with AI (Ctrl+Shift+G)": "Opdel automatisk bunken i dokumenter med AI (Ctrl+Shift+G)",
   "Auto-split stack into documents with AI": "Opdel automatisk dokumenter med AI",
   "Split / merge document at page": "Opdel / flet dokument ved side",
-  "Archive All %n PDFs": { "one": "Arkivér %n PDF", "other": "Arkivér alle %n PDF'er" },
-  "AI split into %n documents via %1": { "one": "AI beholdt %n dokument via %1", "other": "AI opdelte i %n dokumenter via %1" },
-  "Archived %1 (%n remaining)": { "one": "Arkiverede %1 (%n tilbage)", "other": "Arkiverede %1 (%n tilbage)" },
-  "Archived %n PDFs to %1": { "one": "Arkiverede %n PDF til %1", "other": "Arkiverede %n PDF'er til %1" },
+  "Archive All %n PDFs": {
+    "one": "Arkivér %n PDF",
+    "other": "Arkivér alle %n PDF'er"
+  },
+  "AI split into %n documents via %1": {
+    "one": "AI beholdt %n dokument via %1",
+    "other": "AI opdelte i %n dokumenter via %1"
+  },
+  "Archived %1 (%n remaining)": {
+    "one": "Arkiverede %1 (%n tilbage)",
+    "other": "Arkiverede %1 (%n tilbage)"
+  },
+  "Archived %n PDFs to %1": {
+    "one": "Arkiverede %n PDF til %1",
+    "other": "Arkiverede %n PDF'er til %1"
+  },
   "Merging pre-OCR pages...": "Fletter klargjorte OCR-sider...",
   "OCR ready": "OCR klar",
   "OCR %1/%2": "OCR %1/%2",
-  "Scan cancelled (%n pages kept).": { "one": "Scanning annulleret (%n side beholdt).", "other": "Scanning annulleret (%n sider beholdt)." },
+  "Scan cancelled (%n pages kept).": {
+    "one": "Scanning annulleret (%n side beholdt).",
+    "other": "Scanning annulleret (%n sider beholdt)."
+  },
   "AI filled details via %1": "AI udfyldte felterne via %1",
   "Enhance": "Forbedr",
   "Deskew": "Ret op",
@@ -160,9 +184,18 @@
   "Lossless (1)": "Tabsfri (1)",
   "Balanced (2)": "Balanceret (2)",
   "Compact (3)": "Kompakt (3)",
-  "Straightened %n pages.": { "one": "Rettede %n side op.", "other": "Rettede %n sider op." },
-  "Removed %n blank pages.": { "one": "Fjernede %n blank side.", "other": "Fjernede %n blanke sider." },
-  "(%n blank skipped)": { "one": "(%n blank sprunget over)", "other": "(%n blanke sprunget over)" },
+  "Straightened %n pages.": {
+    "one": "Rettede %n side op.",
+    "other": "Rettede %n sider op."
+  },
+  "Removed %n blank pages.": {
+    "one": "Fjernede %n blank side.",
+    "other": "Fjernede %n blanke sider."
+  },
+  "(%n blank skipped)": {
+    "one": "(%n blank sprunget over)",
+    "other": "(%n blanke sprunget over)"
+  },
   "Copy PDF": "Kopiér PDF",
   "Save As...": "Gem som...",
   "Copy PDF file to clipboard": "Kopiér PDF-fil til udklipsholder",
@@ -170,5 +203,30 @@
   "Save PDF Copy As": "Gem PDF-kopi som",
   "Copied %1 to clipboard.": "Kopierede %1 til udklipsholder.",
   "Saved copy to %1": "Gemte kopi i %1",
-  "No generated PDF file is available to copy.": "Ingen genereret PDF-fil er klar til kopiering."
+  "No generated PDF file is available to copy.": "Ingen genereret PDF-fil er klar til kopiering.",
+  "SMB shares mount automatically on startup and before saving using your keyring credentials.": "SMB-delinger monteres automatisk ved start og før arkivering med dine nøgleringsoplysninger.",
+  "Preview: %1": "Eksempel: %1",
+  "Automatically straightens slightly tilted pages in preview and removes blank backs.": "Retter automatisk let skæve sider i forhåndsvisningen og fjerner blanke bagsider.",
+  "Keeps original scanned colors and tones without altering brightness.": "Beholder scannede farver og toner uændret.",
+  "Removes gray or yellowed paper tint while keeping colored stamps and signatures.": "Fjerner gråt eller gulnet papirskær, men bevarer farvede stempler og signaturer.",
+  "Converts pages into high-contrast black and white for crisp text documents.": "Konverterer sider til skarp sort/hvid høj kontrast.",
+  "Embeds searchable, selectable text into saved PDFs.": "Indlejrer søgbar og markérbar tekst i gemte PDF-filer.",
+  "Document Languages": "Dokumentsprog",
+  "Selected: %1. Install additional tesseract-data-* packages to add languages.": "Valgt: %1. Installér flere tesseract-data-* pakker for at tilføje sprog.",
+  "Auto-rotate sideways pages": "Drej sidelæns sider automatisk",
+  "Extra tilt fix during OCR": "Ekstra skævhedsrettelse ved OCR",
+  "Improve OCR only (Recommended)": "Kun til bedre OCR (anbefalet)",
+  "Also clean saved PDF": "Rens også gemt PDF",
+  "Leaves scanned pages untouched during OCR.": "Efterlader scannede sider urørte under OCR.",
+  "Cleans speckles only temporarily for OCR accuracy; saved PDF keeps the original look.": "Renser kun midlertidigt for OCR-nøjagtighed; den gemte PDF beholder originaludseendet.",
+  "Writes the cleaned, high-contrast background permanently into the saved PDF.": "Gemmer den rensede høj-kontrast baggrund permanent i PDF-filen.",
+  "No compression": "Ingen komprimering",
+  "Lossless (Recommended)": "Tabsfri (anbefalet)",
+  "Smaller file (Balanced)": "Mindre fil (afbalanceret)",
+  "Smallest file (Compact)": "Mindste fil (kompakt)",
+  "Saves fastest without recompressing images; produces the largest PDFs.": "Gemmer hurtigst uden at rekomprimere billeder; giver største PDF'er.",
+  "Shrinks file size with zero loss in image quality. Best for contracts and records.": "Reducerer filstørrelsen uden kvalitetstab. Bedst til kontrakter og arkiv.",
+  "Mild compression that cuts file size while keeping text and scans sharp.": "Mild komprimering som mindsker filstørrelsen og holder teksten skarp.",
+  "Strongest compression for smallest storage footprint; photos may soften slightly.": "Kraftigste komprimering for mindst pladsforbrug; fotos kan blive lidt blødere.",
+  "%1 If this share is not mounted yet, click \"Open in Files to Sign In\" and try again.": "%1 Hvis denne deling ikke er monteret endnu, klik på \"Åbn i Filer for at logge ind\" og prøv igen."
 }

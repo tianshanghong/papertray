@@ -22,7 +22,10 @@
   "Settings": "Paramètres",
   "Clear": "Vider",
   "Pages": "Pages",
-  "%n pages": { "one": "%n page", "other": "%n pages" },
+  "%n pages": {
+    "one": "%n page",
+    "other": "%n pages"
+  },
   "Combine Sides": "Intercaler rectos et versos",
   "Scanned and imported pages appear here.": "Les pages numérisées et importées apparaissent ici.",
   "Page %1 of %2": "Page %1 sur %2",
@@ -58,7 +61,10 @@
   "✦ Split": "✦ Scinder",
   "Split": "Scinder",
   "Merge": "Fusionner",
-  "Archive All %n PDFs": { "one": "Archiver %n PDF", "other": "Tout archiver (%n PDF)" },
+  "Archive All %n PDFs": {
+    "one": "Archiver %n PDF",
+    "other": "Tout archiver (%n PDF)"
+  },
   "OCR ready": "OCR prêt",
   "OCR %1/%2": "OCR %1/%2",
   "Close": "Fermer",
@@ -90,9 +96,18 @@
   "Lossless (1)": "Sans perte (1)",
   "Balanced (2)": "Équilibrée (2)",
   "Compact (3)": "Compacte (3)",
-  "Straightened %n pages.": { "one": "%n page redressée.", "other": "%n pages redressées." },
-  "Removed %n blank pages.": { "one": "%n page blanche supprimée.", "other": "%n pages blanches supprimées." },
-  "(%n blank skipped)": { "one": "(%n page blanche ignorée)", "other": "(%n pages blanches ignorées)" },
+  "Straightened %n pages.": {
+    "one": "%n page redressée.",
+    "other": "%n pages redressées."
+  },
+  "Removed %n blank pages.": {
+    "one": "%n page blanche supprimée.",
+    "other": "%n pages blanches supprimées."
+  },
+  "(%n blank skipped)": {
+    "one": "(%n page blanche ignorée)",
+    "other": "(%n pages blanches ignorées)"
+  },
   "Copy PDF": "Copier PDF",
   "Save As...": "Enregistrer sous...",
   "Copy PDF file to clipboard": "Copier le PDF dans le presse-papiers",
@@ -100,5 +115,30 @@
   "Save PDF Copy As": "Enregistrer une copie PDF",
   "Copied %1 to clipboard.": "%1 copié dans le presse-papiers.",
   "Saved copy to %1": "Copie enregistrée dans %1",
-  "No generated PDF file is available to copy.": "Aucun fichier PDF généré disponible à copier."
+  "No generated PDF file is available to copy.": "Aucun fichier PDF généré disponible à copier.",
+  "SMB shares mount automatically on startup and before saving using your keyring credentials.": "Les partages SMB sont montés automatiquement au démarrage et avant l'enregistrement via le trousseau.",
+  "Preview: %1": "Aperçu : %1",
+  "Automatically straightens slightly tilted pages in preview and removes blank backs.": "Redresse automatiquement les pages légèrement inclinées dans l'aperçu et supprime les versos blancs.",
+  "Keeps original scanned colors and tones without altering brightness.": "Conserve les couleurs et tons d'origine de la numérisation.",
+  "Removes gray or yellowed paper tint while keeping colored stamps and signatures.": "Supprime le fond gris ou jauni du papier tout en préservant les tampons et signatures en couleur.",
+  "Converts pages into high-contrast black and white for crisp text documents.": "Convertit les pages en noir et blanc à fort contraste pour un texte net.",
+  "Embeds searchable, selectable text into saved PDFs.": "Intègre un calque de texte indexable et sélectionnable dans les PDF enregistrés.",
+  "Document Languages": "Langues du document",
+  "Selected: %1. Install additional tesseract-data-* packages to add languages.": "Sélection : %1. Installez d'autres paquets tesseract-data-* pour ajouter des langues.",
+  "Auto-rotate sideways pages": "Pivoter automatiquement les pages couchées",
+  "Extra tilt fix during OCR": "Correction d'inclinaison lors de l'OCR",
+  "Improve OCR only (Recommended)": "Améliorer l'OCR uniquement (Recommandé)",
+  "Also clean saved PDF": "Nettoyer aussi le PDF final",
+  "Leaves scanned pages untouched during OCR.": "Laisse les pages numérisées intactes pendant l'OCR.",
+  "Cleans speckles only temporarily for OCR accuracy; saved PDF keeps the original look.": "Nettoie le bruit temporairement pour l'OCR ; le PDF enregistré garde son aspect d'origine.",
+  "Writes the cleaned, high-contrast background permanently into the saved PDF.": "Enregistre définitivement l'arrière-plan nettoyé à fort contraste dans le PDF final.",
+  "No compression": "Aucune compression",
+  "Lossless (Recommended)": "Sans perte (Recommandé)",
+  "Smaller file (Balanced)": "Fichier réduit (Équilibré)",
+  "Smallest file (Compact)": "Fichier minimal (Compact)",
+  "Saves fastest without recompressing images; produces the largest PDFs.": "Enregistre le plus rapidement sans recompresser les images ; fichiers plus volumineux.",
+  "Shrinks file size with zero loss in image quality. Best for contracts and records.": "Réduit la taille du fichier sans aucune perte de qualité. Idéal pour contrats et archives.",
+  "Mild compression that cuts file size while keeping text and scans sharp.": "Compression douce réduisant la taille tout en gardant le texte net.",
+  "Strongest compression for smallest storage footprint; photos may soften slightly.": "Compression maximale pour un encombrement minimal ; les photos peuvent légèrement s'adoucir.",
+  "%1 If this share is not mounted yet, click \"Open in Files to Sign In\" and try again.": "%1 Si ce partage n'est pas encore monté, cliquez sur « Ouvrir dans Fichiers pour se connecter » et réessayez."
 }

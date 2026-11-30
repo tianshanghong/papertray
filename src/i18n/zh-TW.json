@@ -18,12 +18,18 @@
   "Settings": "設定",
   "Clear scanned pages?": "清除已掃描頁面？",
   "Discard unarchived pages?": "放棄尚未歸檔的頁面？",
-  "You have %n page(s) that have not been archived yet.": { "other": "目前仍有 %n 頁尚未歸檔。" },
-  "This removes all %n page(s) from the current workspace.": { "other": "這會從目前工作區移除全部 %n 頁。" },
+  "You have %n page(s) that have not been archived yet.": {
+    "other": "目前仍有 %n 頁尚未歸檔。"
+  },
+  "This removes all %n page(s) from the current workspace.": {
+    "other": "這會從目前工作區移除全部 %n 頁。"
+  },
   "Quit": "結束",
   "Clear": "清除",
   "Pages": "頁面",
-  "%n pages": { "other": "%n 頁" },
+  "%n pages": {
+    "other": "%n 頁"
+  },
   "Combine Sides": "合併正反面",
   "Scanned and imported pages appear here.": "掃描或匯入的頁面會顯示在這裡。",
   "Page %1 of %2": "第 %1 / %2 頁",
@@ -110,14 +116,24 @@
   "Reading pages in parallel for AI split...": "正在平行預覽辨識各頁文字...",
   "Grouping letters and bills with AI...": "正在以 AI 分析各份文件邊界並命名...",
   "AI kept all pages as 1 document via %1": "AI 判斷所有頁面屬於同一份文件（%1）",
-  "Archive All %n PDFs": { "other": "全部歸檔 (%n 份)" },
-  "AI split into %n documents via %1": { "other": "AI 已透過 %1 自動拆分為 %n 份文件" },
-  "Archived %1 (%n remaining)": { "other": "已歸檔 %1（尚餘 %n 份）" },
-  "Archived %n PDFs to %1": { "other": "已批次歸檔 %n 份 PDF 至：%1" },
+  "Archive All %n PDFs": {
+    "other": "全部歸檔 (%n 份)"
+  },
+  "AI split into %n documents via %1": {
+    "other": "AI 已透過 %1 自動拆分為 %n 份文件"
+  },
+  "Archived %1 (%n remaining)": {
+    "other": "已歸檔 %1（尚餘 %n 份）"
+  },
+  "Archived %n PDFs to %1": {
+    "other": "已批次歸檔 %n 份 PDF 至：%1"
+  },
   "Merging pre-OCR pages...": "正在合併已預處理的 OCR 頁面...",
   "OCR ready": "預 OCR 就緒",
   "OCR %1/%2": "預 OCR %1/%2",
-  "Scan cancelled (%n pages kept).": { "other": "已取消掃描（保留已掃 %n 頁）。" },
+  "Scan cancelled (%n pages kept).": {
+    "other": "已取消掃描（保留已掃 %n 頁）。"
+  },
   "Toggle shortcuts": "顯示 / 隱藏快速鍵",
   "Enhance": "影像增強",
   "Straighten, whiten, and clean scans (E)": "糾偏扶正、去灰底增白與空白頁清理 (E)",
@@ -161,11 +177,17 @@
   "Straightened page %1 (%2°).": "已將第 %1 頁糾偏扶正 (%2°)。",
   "Auto-deskewing pages...": "正在批次自動糾偏...",
   "All pages are already straight.": "所有頁面均已端正。",
-  "Straightened %n pages.": { "other": "已自動糾偏 %n 頁。" },
+  "Straightened %n pages.": {
+    "other": "已自動糾偏 %n 頁。"
+  },
   "Checking for blank pages...": "正在偵測空白頁...",
   "No blank pages detected.": "未偵測到空白頁。",
-  "Removed %n blank pages.": { "other": "已移除 %n 頁空白頁。" },
-  "(%n blank skipped)": { "other": "（已跳過 %n 頁空白頁）" },
+  "Removed %n blank pages.": {
+    "other": "已移除 %n 頁空白頁。"
+  },
+  "(%n blank skipped)": {
+    "other": "（已跳過 %n 頁空白頁）"
+  },
   "Copy PDF": "複製 PDF",
   "Save As...": "另存新檔...",
   "Copy generated PDF file to clipboard": "將產生的 PDF 檔案複製到剪貼簿",
@@ -177,5 +199,30 @@
   "Copied %1 to clipboard.": "已複製 PDF 檔案至剪貼簿：%1",
   "Saved copy to %1": "已另存至：%1",
   "Saving copy...": "正在儲存副本...",
-  "No generated PDF file is available to copy.": "目前沒有可複製的已產生 PDF 檔案。"
+  "No generated PDF file is available to copy.": "目前沒有可複製的已產生 PDF 檔案。",
+  "SMB shares mount automatically on startup and before saving using your keyring credentials.": "SMB 共享會在啟動與儲存前自動使用系統鑰匙圈憑證掛載。",
+  "Preview: %1": "檔名範例：%1",
+  "Automatically straightens slightly tilted pages in preview and removes blank backs.": "掃描後自動扶正輕微歪斜頁面，並移除空白背面。",
+  "Keeps original scanned colors and tones without altering brightness.": "保留掃描器原始色彩與明暗，不做畫面調整。",
+  "Removes gray or yellowed paper tint while keeping colored stamps and signatures.": "去除灰底與發黃紙底，同時保留彩章與手寫簽名。",
+  "Converts pages into high-contrast black and white for crisp text documents.": "轉為高對比黑白畫面，讓文字更清晰銳利。",
+  "Embeds searchable, selectable text into saved PDFs.": "為儲存的 PDF 嵌入可搜尋、可選取的文字層。",
+  "Document Languages": "文件語言（可複選）",
+  "Selected: %1. Install additional tesseract-data-* packages to add languages.": "已選：%1。安裝更多 tesseract-data-* 語言包後會自動顯示。",
+  "Auto-rotate sideways pages": "自動轉正橫放頁面",
+  "Extra tilt fix during OCR": "OCR 時額外糾偏",
+  "Improve OCR only (Recommended)": "僅提升辨識率（推薦）",
+  "Also clean saved PDF": "同時清理輸出 PDF",
+  "Leaves scanned pages untouched during OCR.": "OCR 過程直接辨識原畫面，不清理背景。",
+  "Cleans speckles only temporarily for OCR accuracy; saved PDF keeps the original look.": "僅於辨識時暫時除噪提升準確率，儲存的 PDF 維持原貌。",
+  "Writes the cleaned, high-contrast background permanently into the saved PDF.": "將清理後的高對比背景永久寫入最終儲存的 PDF。",
+  "No compression": "不壓縮",
+  "Lossless (Recommended)": "無損最佳化（推薦）",
+  "Smaller file (Balanced)": "較小檔案（均衡）",
+  "Smallest file (Compact)": "最小檔案（高壓縮）",
+  "Saves fastest without recompressing images; produces the largest PDFs.": "不重新壓縮影像，儲存最快但檔案最大。",
+  "Shrinks file size with zero loss in image quality. Best for contracts and records.": "零畫質損失地縮小檔案體積，適合合約與重要檔案。",
+  "Mild compression that cuts file size while keeping text and scans sharp.": "適度壓縮可顯著縮小檔案，同時維持文字銳利清晰。",
+  "Strongest compression for smallest storage footprint; photos may soften slightly.": "最強壓縮以節省空間，相片或彩色背景可能略微柔和。",
+  "%1 If this share is not mounted yet, click \"Open in Files to Sign In\" and try again.": "%1 若此共享尚未掛載，請點擊「在檔案管理員中登入」後再試一次。"
 }

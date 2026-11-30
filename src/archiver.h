@@ -37,6 +37,8 @@ public:
                                   const QString &subject, const QString &sender);
 
     static bool isSmbDestination(const QString &dest);
+    static QString gvfsPathToSmbUri(const QString &path);
+    static QString normalizeDestination(const QString &dest);
     static QString normalizeSmbUri(const QString &rawUri);
     static QString smbShareRoot(const QString &smbUri);
     static QString displayDestination(const QString &dest);

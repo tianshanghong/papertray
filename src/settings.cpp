@@ -78,7 +78,7 @@ bool AppSettings::loadFromFile(const QString &filePath) {
         return false;
 
     const QJsonObject obj = doc.object();
-    const QString dest = obj.value(QStringLiteral("archiveDestination")).toString().trimmed();
+    const QString dest = Archiver::normalizeDestination(obj.value(QStringLiteral("archiveDestination")).toString());
     if (!dest.isEmpty())
         archiveDestination = dest;
 
@@ -208,7 +208,7 @@ bool AppSettings::saveToFile(const QString &filePath) const {
 }
 
 void AppSettings::applyVariantMap(const QVariantMap &map) {
-    const QString trimmedDest = map.value(QStringLiteral("archiveDestination")).toString().trimmed();
+    const QString trimmedDest = Archiver::normalizeDestination(map.value(QStringLiteral("archiveDestination")).toString());
     archiveDestination = trimmedDest.isEmpty() ? defaultArchivePath() : trimmedDest;
     defaultSubfolder = map.value(QStringLiteral("defaultSubfolder")).toString().trimmed();
 

@@ -22,7 +22,9 @@
   "Settings": "設定",
   "Clear": "クリア",
   "Pages": "ページ",
-  "%n pages": { "other": "%n ページ" },
+  "%n pages": {
+    "other": "%n ページ"
+  },
   "Combine Sides": "表裏を統合",
   "Scanned and imported pages appear here.": "スキャン・取り込みしたページがここに表示されます。",
   "Page %1 of %2": "%1 / %2 ページ",
@@ -58,7 +60,9 @@
   "✦ Split": "✦ 分割",
   "Split": "ここで分割",
   "Merge": "前に結合",
-  "Archive All %n PDFs": { "other": "すべてアーカイブ (%n 件)" },
+  "Archive All %n PDFs": {
+    "other": "すべてアーカイブ (%n 件)"
+  },
   "OCR ready": "OCR 準備完了",
   "OCR %1/%2": "OCR %1/%2",
   "Close": "閉じる",
@@ -95,9 +99,15 @@
   "Lossless (1)": "可逆最適化 (1)",
   "Balanced (2)": "バランス圧縮 (2)",
   "Compact (3)": "高圧縮 (3)",
-  "Straightened %n pages.": { "other": "%n ページの傾きを補正しました。" },
-  "Removed %n blank pages.": { "other": "%n ページの白紙を削除しました。" },
-  "(%n blank skipped)": { "other": "（白紙 %n 枚をスキップ）" },
+  "Straightened %n pages.": {
+    "other": "%n ページの傾きを補正しました。"
+  },
+  "Removed %n blank pages.": {
+    "other": "%n ページの白紙を削除しました。"
+  },
+  "(%n blank skipped)": {
+    "other": "（白紙 %n 枚をスキップ）"
+  },
   "Copy PDF": "PDF をコピー",
   "Save As...": "別名で保存...",
   "Copy PDF file to clipboard": "PDF ファイルをクリップボードにコピー",
@@ -105,5 +115,30 @@
   "Save PDF Copy As": "PDF のコピーを保存",
   "Copied %1 to clipboard.": "PDF をクリップボードにコピーしました: %1",
   "Saved copy to %1": "コピーを保存しました: %1",
-  "No generated PDF file is available to copy.": "コピー可能な生成済み PDF ファイルがありません。"
+  "No generated PDF file is available to copy.": "コピー可能な生成済み PDF ファイルがありません。",
+  "SMB shares mount automatically on startup and before saving using your keyring credentials.": "SMB 共有は起動時および保存前にキーリングの認証情報で自動マウントされます。",
+  "Preview: %1": "例: %1",
+  "Automatically straightens slightly tilted pages in preview and removes blank backs.": "スキャン後にプレビューで傾きを自動補正し、白紙の裏面を取り除きます。",
+  "Keeps original scanned colors and tones without altering brightness.": "明るさや色味を変更せず、スキャンした元の状態を保ちます。",
+  "Removes gray or yellowed paper tint while keeping colored stamps and signatures.": "カラーの印鑑や署名を保ったまま、紙面の黄ばみやくすみを白く整えます。",
+  "Converts pages into high-contrast black and white for crisp text documents.": "文字がくっきり読める高コントラストの白黒画像に変換します。",
+  "Embeds searchable, selectable text into saved PDFs.": "保存する PDF に検索・コピー可能なテキスト層を埋め込みます。",
+  "Document Languages": "文書の言語",
+  "Selected: %1. Install additional tesseract-data-* packages to add languages.": "選択中: %1。追加の tesseract-data-* パッケージを入れると自動で増えます。",
+  "Auto-rotate sideways pages": "横向きページを自動回転",
+  "Extra tilt fix during OCR": "OCR 時の追加傾き補正",
+  "Improve OCR only (Recommended)": "OCR 精度のみ改善（推奨）",
+  "Also clean saved PDF": "保存 PDF もクリーン化",
+  "Leaves scanned pages untouched during OCR.": "OCR 時に背景除去を行わずそのまま認識します。",
+  "Cleans speckles only temporarily for OCR accuracy; saved PDF keeps the original look.": "認識精度を上げるため裏で一時的にノイズを除去し、保存される PDF は元の見た目を維持します。",
+  "Writes the cleaned, high-contrast background permanently into the saved PDF.": "ノイズを除去した高コントラスト背景を最終保存 PDF にそのまま保存します。",
+  "No compression": "圧縮なし",
+  "Lossless (Recommended)": "可逆圧縮（推奨）",
+  "Smaller file (Balanced)": "サイズ優先（バランス）",
+  "Smallest file (Compact)": "最小サイズ（高圧縮）",
+  "Saves fastest without recompressing images; produces the largest PDFs.": "画像を再圧縮せず最速で保存します（ファイルサイズは最大になります）。",
+  "Shrinks file size with zero loss in image quality. Best for contracts and records.": "画質を一切落とさずに容量を削減します。契約書や重要書類に最適です。",
+  "Mild compression that cuts file size while keeping text and scans sharp.": "文字の鮮明さを保ちつつファイルサイズを軽く圧縮します。",
+  "Strongest compression for smallest storage footprint; photos may soften slightly.": "容量を最小限に抑える強圧縮です（写真や背景が少し柔らかくなる場合があります）。",
+  "%1 If this share is not mounted yet, click \"Open in Files to Sign In\" and try again.": "%1 共有が未マウントの場合は「ファイルマネージャーでサインイン」を開いてから再試行してください。"
 }

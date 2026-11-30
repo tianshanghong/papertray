@@ -1582,6 +1582,36 @@ private slots:
                  QStringLiteral("eng"));
     }
 
+    void gvfsSmbPathNormalization()
+    {
+        const QString gvfsPath = QStringLiteral("/run/user/1000/gvfs/smb-share:server=nas.local,share=docs/Archive - 存档/Mail");
+        QCOMPARE(Archiver::isSmbDestination(gvfsPath), true);
+        QCOMPARE(Archiver::gvfsPathToSmbUri(gvfsPath),
+                 QStringLiteral("smb://nas.local/docs/Archive - 存档/Mail"));
+        QCOMPARE(Archiver::normalizeDestination(gvfsPath),
+                 QStringLiteral("smb://nas.local/docs/Archive - 存档/Mail"));
+        QCOMPARE(Archiver::smbShareRoot(gvfsPath),
+                 QStringLiteral("smb://nas.local/docs"));
+        QCOMPARE(Archiver::joinDestination(gvfsPath, QStringLiteral("Taxes"), QStringLiteral("doc.pdf")),
+                 QStringLiteral("smb://nas.local/docs/Archive%20-%20%E5%AD%98%E6%A1%A3/Mail/Taxes/doc.pdf"));
+
+        const QString gvfsAuthPath = QStringLiteral(
+            "/run/user/1000/gvfs/smb-share:domain=WORK,port=4450,server=nas.local,share=docs,user=alice/Tax");
+        QCOMPARE(Archiver::isSmbDestination(gvfsAuthPath), true);
+        QCOMPARE(Archiver::gvfsPathToSmbUri(gvfsAuthPath),
+                 QStringLiteral("smb://WORK;alice@nas.local:4450/docs/Tax"));
+
+        const QString dotGvfsPath = QStringLiteral("/home/user/.gvfs/smb-share:server=nas.local,share=scans");
+        QCOMPARE(Archiver::isSmbDestination(dotGvfsPath), true);
+        QCOMPARE(Archiver::gvfsPathToSmbUri(dotGvfsPath),
+                 QStringLiteral("smb://nas.local/scans"));
+
+        const QString localPath = QStringLiteral("/home/user/Documents/Archive");
+        QVERIFY(Archiver::gvfsPathToSmbUri(localPath).isEmpty());
+        QCOMPARE(Archiver::normalizeDestination(localPath), localPath);
+        QCOMPARE(Archiver::isSmbDestination(localPath), false);
+    }
+
 private:
     static void write(const QString &path, const QByteArray &contents)
     {

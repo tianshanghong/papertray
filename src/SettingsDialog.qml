@@ -7,8 +7,8 @@ Dialog {
     id: dialog
     anchors.centerIn: parent
     modal: true
-    width: Math.min(parent ? parent.width - 32 : 560, 560)
-    height: Math.min(parent ? parent.height - 32 : 660, formLayout.implicitHeight + 130)
+    width: Math.min(parent ? parent.width - 32 : 580, 580)
+    height: Math.min(parent ? parent.height - 32 : 700, formLayout.implicitHeight + 130)
     title: qsTr("Settings")
     Material.theme: Material.Dark
     Material.background: "#15161d"
@@ -57,6 +57,122 @@ Dialog {
     property string selectedCleanMode: "ocr"
     property int selectedOptimizeLevel: 1
     property string selectedAiProvider: "auto"
+    property string selectedOcrLangString: "eng"
+
+    function parseOcrLangCodes(str) {
+        var parts = (str || "").split("+")
+        var result = []
+        for (var i = 0; i < parts.length; ++i) {
+            var code = parts[i].trim()
+            if (code.length > 0 && result.indexOf(code) < 0)
+                result.push(code)
+        }
+        return result
+    }
+
+    function buildChipLangList() {
+        var installed = backend.availableOcrLangs || []
+        var saved = parseOcrLangCodes(selectedOcrLangString)
+        var list = []
+        for (var i = 0; i < installed.length; ++i) {
+            if (list.indexOf(installed[i]) < 0)
+                list.push(installed[i])
+        }
+        for (var j = 0; j < saved.length; ++j) {
+            if (list.indexOf(saved[j]) < 0)
+                list.push(saved[j])
+        }
+        return list
+    }
+
+    function hasOcrLang(code) {
+        return parseOcrLangCodes(selectedOcrLangString).indexOf(code) >= 0
+    }
+
+    function toggleOcrLang(code) {
+        var list = parseOcrLangCodes(selectedOcrLangString)
+        var idx = list.indexOf(code)
+        if (idx >= 0) {
+            if (list.length <= 1)
+                return
+            list.splice(idx, 1)
+        } else if (code !== "eng" && list.indexOf("eng") >= 0) {
+            list.splice(list.indexOf("eng"), 0, code)
+        } else {
+            list.push(code)
+        }
+        selectedOcrLangString = list.join("+")
+        ocrLangFallbackField.text = selectedOcrLangString
+    }
+
+    function ocrLangLabel(code) {
+        switch (code) {
+        case "eng": return "English"
+        case "chi_sim": return "简体中文"
+        case "chi_tra": return "繁體中文"
+        case "jpn": return "日本語"
+        case "kor": return "한국어"
+        case "deu": return "Deutsch"
+        case "fra": return "Français"
+        case "spa": return "Español"
+        case "por": return "Português"
+        case "dan": return "Dansk"
+        case "ara": return "العربية"
+        case "ita": return "Italiano"
+        case "nld": return "Nederlands"
+        case "rus": return "Русский"
+        case "pol": return "Polski"
+        default: return code
+        }
+    }
+
+    function selectedOcrLabelsSummary() {
+        var list = parseOcrLangCodes(selectedOcrLangString)
+        if (list.length === 0)
+            return "English"
+        var names = []
+        for (var i = 0; i < list.length; ++i)
+            names.push(ocrLangLabel(list[i]))
+        return names.join(" + ")
+    }
+
+    function formatFilenamePreview(tmpl) {
+        var s = (tmpl || "").trim()
+        if (s.length === 0)
+            s = "{date}_{title}_{party}"
+        s = s.replace(/\{date\}/g, "2026-11-30")
+             .replace(/\{title\}/g, "Lease Agreement")
+             .replace(/\{subject\}/g, "Lease Agreement")
+             .replace(/\{party\}/g, "Northwind Properties")
+             .replace(/\{sender\}/g, "Northwind Properties")
+        return s + ".pdf"
+    }
+
+    function enhanceModeHelp(mode, _lang) {
+        if (mode === "document")
+            return qsTr("Removes gray or yellowed paper tint while keeping colored stamps and signatures.")
+        if (mode === "bw")
+            return qsTr("Converts pages into high-contrast black and white for crisp text documents.")
+        return qsTr("Keeps original scanned colors and tones without altering brightness.")
+    }
+
+    function cleanModeHelp(mode, _lang) {
+        if (mode === "off")
+            return qsTr("Leaves scanned pages untouched during OCR.")
+        if (mode === "final")
+            return qsTr("Writes the cleaned, high-contrast background permanently into the saved PDF.")
+        return qsTr("Cleans speckles only temporarily for OCR accuracy; saved PDF keeps the original look.")
+    }
+
+    function optimizeLevelHelp(level, _lang) {
+        if (level === 0)
+            return qsTr("Saves fastest without recompressing images; produces the largest PDFs.")
+        if (level === 2)
+            return qsTr("Mild compression that cuts file size while keeping text and scans sharp.")
+        if (level === 3)
+            return qsTr("Strongest compression for smallest storage footprint; photos may soften slightly.")
+        return qsTr("Shrinks file size with zero loss in image quality. Best for contracts and records.")
+    }
 
     function openWithCurrent() {
         destField.text = backend.archiveDestination
@@ -70,7 +186,8 @@ Dialog {
         defaultEnhanceCombo.currentIndex = eIdx >= 0 ? eIdx : 0
 
         ocrSwitch.checked = backend.ocrEnabled
-        ocrLangField.text = backend.ocrLanguage
+        selectedOcrLangString = backend.ocrLanguage.length > 0 ? backend.ocrLanguage : "eng"
+        ocrLangFallbackField.text = selectedOcrLangString
         ocrAutoRotateSwitch.checked = backend.ocrAutoRotate
         ocrDeskewSwitch.checked = backend.ocrDeskew
         selectedCleanMode = backend.ocrCleanMode.length > 0 ? backend.ocrCleanMode : "ocr"
@@ -144,7 +261,7 @@ Dialog {
 
             Label {
                 Layout.fillWidth: true
-                text: qsTr("SMB shares reuse your desktop keyring credentials automatically when mounted via gio.")
+                text: qsTr("SMB shares mount automatically on startup and before saving using your keyring credentials.")
                 font.pixelSize: 11
                 color: "#8b8c98"
                 wrapMode: Text.WordWrap
@@ -184,18 +301,26 @@ Dialog {
                 }
 
                 AppButton {
-                    text: "{date}_{subject}_{sender}"
-                    variant: "secondary"
-                    compact: true
-                    onClicked: templateField.text = "{date}_{subject}_{sender}"
-                }
-
-                AppButton {
                     text: "{date} - {party} - {title}"
                     variant: "secondary"
                     compact: true
                     onClicked: templateField.text = "{date} - {party} - {title}"
                 }
+
+                AppButton {
+                    text: "{party}_{date}_{title}"
+                    variant: "secondary"
+                    compact: true
+                    onClicked: templateField.text = "{party}_{date}_{title}"
+                }
+            }
+
+            Label {
+                Layout.fillWidth: true
+                text: qsTr("Preview: %1").arg(dialog.formatFilenamePreview(templateField.text))
+                font.pixelSize: 11
+                color: "#8b8c98"
+                elide: Text.ElideMiddle
             }
 
             // Scan Enhancements section
@@ -227,6 +352,14 @@ Dialog {
                 }
             }
 
+            Label {
+                Layout.fillWidth: true
+                text: qsTr("Automatically straightens slightly tilted pages in preview and removes blank backs.")
+                font.pixelSize: 11
+                color: "#8b8c98"
+                wrapMode: Text.WordWrap
+            }
+
             ColumnLayout {
                 Layout.fillWidth: true
                 spacing: 4
@@ -249,10 +382,22 @@ Dialog {
                             qsTr("Crisp B&W")
                         ]
                     }
+                    onModelChanged: {
+                        var idx = dialog.enhanceModeKeys.indexOf(dialog.selectedEnhanceMode)
+                        currentIndex = idx >= 0 ? idx : 0
+                    }
                     onActivated: function(idx) {
                         if (idx >= 0 && idx < dialog.enhanceModeKeys.length)
                             dialog.selectedEnhanceMode = dialog.enhanceModeKeys[idx]
                     }
+                }
+
+                Label {
+                    Layout.fillWidth: true
+                    text: dialog.enhanceModeHelp(dialog.selectedEnhanceMode, translator.language)
+                    font.pixelSize: 11
+                    color: "#8b8c98"
+                    wrapMode: Text.WordWrap
                 }
             }
 
@@ -275,12 +420,64 @@ Dialog {
                 text: qsTr("Enable OCR (PDF/A)")
             }
 
-            AppField {
-                id: ocrLangField
+            Label {
                 Layout.fillWidth: true
+                text: qsTr("Embeds searchable, selectable text into saved PDFs.")
+                font.pixelSize: 11
+                color: "#8b8c98"
+                wrapMode: Text.WordWrap
+            }
+
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 6
+                visible: (backend.availableOcrLangs || []).length > 0
+
+                Label {
+                    text: qsTr("Document Languages")
+                    font.pixelSize: 11
+                    font.weight: Font.Medium
+                    color: "#8c8e9b"
+                }
+
+                Flow {
+                    Layout.fillWidth: true
+                    spacing: 6
+
+                    Repeater {
+                        model: dialog.opened ? dialog.buildChipLangList() : (backend.availableOcrLangs || [])
+
+                        delegate: AppButton {
+                            required property string modelData
+                            text: dialog.ocrLangLabel(modelData)
+                            variant: "secondary"
+                            compact: true
+                            enabled: ocrSwitch.checked
+                            active: dialog.hasOcrLang(modelData)
+                            tooltipText: modelData
+                            onClicked: dialog.toggleOcrLang(modelData)
+                        }
+                    }
+                }
+
+                Label {
+                    Layout.fillWidth: true
+                    text: qsTr("Selected: %1. Install additional tesseract-data-* packages to add languages.")
+                              .arg(dialog.selectedOcrLabelsSummary())
+                    font.pixelSize: 11
+                    color: "#8b8c98"
+                    wrapMode: Text.WordWrap
+                }
+            }
+
+            AppField {
+                id: ocrLangFallbackField
+                Layout.fillWidth: true
+                visible: (backend.availableOcrLangs || []).length === 0
                 inputEnabled: ocrSwitch.checked
                 label: qsTr("OCR Languages (e.g. eng, deu+eng)")
                 placeholderText: "eng"
+                onTextEdited: dialog.selectedOcrLangString = text.trim()
             }
 
             Flow {
@@ -289,13 +486,13 @@ Dialog {
 
                 AppSwitch {
                     id: ocrAutoRotateSwitch
-                    text: qsTr("Auto-rotate orientation (90°/180°)")
+                    text: qsTr("Auto-rotate sideways pages")
                     enabled: ocrSwitch.checked
                 }
 
                 AppSwitch {
                     id: ocrDeskewSwitch
-                    text: qsTr("OCR deskew")
+                    text: qsTr("Extra tilt fix during OCR")
                     enabled: ocrSwitch.checked
                 }
             }
@@ -303,10 +500,12 @@ Dialog {
             RowLayout {
                 Layout.fillWidth: true
                 spacing: 10
+                Layout.alignment: Qt.AlignTop
 
                 ColumnLayout {
                     Layout.fillWidth: true
                     Layout.preferredWidth: 1
+                    Layout.alignment: Qt.AlignTop
                     spacing: 4
 
                     Label {
@@ -324,20 +523,33 @@ Dialog {
                             var _l = translator.language
                             return [
                                 qsTr("Off"),
-                                qsTr("OCR pass only"),
-                                qsTr("Clean final PDF")
+                                qsTr("Improve OCR only (Recommended)"),
+                                qsTr("Also clean saved PDF")
                             ]
+                        }
+                        onModelChanged: {
+                            var idx = dialog.cleanModeKeys.indexOf(dialog.selectedCleanMode)
+                            currentIndex = idx >= 0 ? idx : 1
                         }
                         onActivated: function(idx) {
                             if (idx >= 0 && idx < dialog.cleanModeKeys.length)
                                 dialog.selectedCleanMode = dialog.cleanModeKeys[idx]
                         }
                     }
+
+                    Label {
+                        Layout.fillWidth: true
+                        text: dialog.cleanModeHelp(dialog.selectedCleanMode, translator.language)
+                        font.pixelSize: 11
+                        color: "#8b8c98"
+                        wrapMode: Text.WordWrap
+                    }
                 }
 
                 ColumnLayout {
                     Layout.fillWidth: true
                     Layout.preferredWidth: 1
+                    Layout.alignment: Qt.AlignTop
                     spacing: 4
 
                     Label {
@@ -354,16 +566,28 @@ Dialog {
                         model: {
                             var _l = translator.language
                             return [
-                                qsTr("None (0)"),
-                                qsTr("Lossless (1)"),
-                                qsTr("Balanced (2)"),
-                                qsTr("Compact (3)")
+                                qsTr("No compression"),
+                                qsTr("Lossless (Recommended)"),
+                                qsTr("Smaller file (Balanced)"),
+                                qsTr("Smallest file (Compact)")
                             ]
+                        }
+                        onModelChanged: {
+                            var idx = dialog.optimizeKeys.indexOf(dialog.selectedOptimizeLevel)
+                            currentIndex = idx >= 0 ? idx : 1
                         }
                         onActivated: function(idx) {
                             if (idx >= 0 && idx < dialog.optimizeKeys.length)
                                 dialog.selectedOptimizeLevel = dialog.optimizeKeys[idx]
                         }
+                    }
+
+                    Label {
+                        Layout.fillWidth: true
+                        text: dialog.optimizeLevelHelp(dialog.selectedOptimizeLevel, translator.language)
+                        font.pixelSize: 11
+                        color: "#8b8c98"
+                        wrapMode: Text.WordWrap
                     }
                 }
             }
@@ -409,6 +633,10 @@ Dialog {
                                 "Codex CLI",
                                 qsTr("OpenAI / Ollama API")
                             ]
+                        }
+                        onModelChanged: {
+                            var idx = dialog.aiProviderKeys.indexOf(dialog.selectedAiProvider)
+                            currentIndex = idx >= 0 ? idx : 0
                         }
                         onActivated: function(idx) {
                             if (idx >= 0 && idx < dialog.aiProviderKeys.length)
@@ -463,6 +691,14 @@ Dialog {
                 font.pixelSize: 12
                 wrapMode: Text.WordWrap
             }
+
+            AppButton {
+                text: qsTr("Open in Files to Sign In")
+                variant: "secondary"
+                compact: true
+                visible: backend.smbAuthNeeded
+                onClicked: backend.openSmbSignIn()
+            }
         }
     }
 
@@ -501,6 +737,9 @@ Dialog {
     }
 
     onAccepted: {
+        var effectiveLang = (backend.availableOcrLangs || []).length > 0
+                            ? dialog.selectedOcrLangString
+                            : ocrLangFallbackField.text
         backend.saveAllSettings({
             archiveDestination: destField.text,
             defaultSubfolder: defaultSubfolderField.text,
@@ -509,7 +748,7 @@ Dialog {
             defaultEnhanceMode: dialog.selectedEnhanceMode,
             skipBlankPages: skipBlankSwitch.checked,
             ocrEnabled: ocrSwitch.checked,
-            ocrLanguage: ocrLangField.text,
+            ocrLanguage: effectiveLang,
             ocrAutoRotate: ocrAutoRotateSwitch.checked,
             ocrDeskew: ocrDeskewSwitch.checked,
             ocrCleanMode: dialog.selectedCleanMode,

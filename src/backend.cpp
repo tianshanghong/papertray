@@ -110,7 +110,7 @@ Backend::Backend(const QString &configDirectory, FilePicker *picker, QObject *pa
     });
     connect(m_picker, &FilePicker::folderPicked, this, [this](const QString &path) {
         if (m_pickerPurpose == PickerPurpose::ArchiveFolder)
-            emit pickedFolderInSettings(path);
+            emit pickedFolderInSettings(Archiver::normalizeDestination(path));
     });
     connect(m_picker, &FilePicker::saveFilePicked, this, [this](const QString &path) {
         if (m_pickerPurpose == PickerPurpose::SavePdfAs)
@@ -1154,7 +1154,7 @@ void Backend::saveSettings(const QString &archiveDestination, const QString &def
                            const QString &aiProvider, const QString &aiEndpoint,
                            const QString &aiModel, const QString &aiApiKey,
                            bool aiAutoFillOnScan) {
-    const QString trimmedDest = archiveDestination.trimmed();
+    const QString trimmedDest = Archiver::normalizeDestination(archiveDestination);
     m_settings.archiveDestination = trimmedDest.isEmpty() ? AppSettings::defaultArchivePath() : trimmedDest;
     m_settings.defaultSubfolder = defaultSubfolder.trimmed();
     m_settings.namingTemplate = namingTemplate.trimmed().isEmpty()

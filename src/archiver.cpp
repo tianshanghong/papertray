@@ -34,6 +34,7 @@ bool runCommand(const QString &program, const QStringList &args, int timeoutMs,
             *stderrOut = proc.errorString();
         return false;
     }
+    proc.closeWriteChannel();
     if (!proc.waitForFinished(timeoutMs)) {
         proc.kill();
         proc.waitForFinished(1000);
@@ -64,6 +65,86 @@ QString encodedSmbUrl(const QUrl &url) {
     return QString::fromUtf8(url.toEncoded());
 }
 
+bool gvfsPathToUrl(const QString &rawPath, QUrl *urlOut) {
+    const QString cleaned = QDir::cleanPath(rawPath.trimmed());
+    int idx = cleaned.indexOf(QStringLiteral("/gvfs/smb-share:"));
+    int prefixLen = 16;
+    if (idx < 0) {
+        idx = cleaned.indexOf(QStringLiteral("/.gvfs/smb-share:"));
+        prefixLen = 17;
+    }
+    if (idx < 0)
+        return false;
+
+    const QString remainder = cleaned.mid(idx + prefixLen);
+    const int slashIdx = remainder.indexOf(QLatin1Char('/'));
+    const QString mountToken = (slashIdx >= 0) ? remainder.left(slashIdx) : remainder;
+    const QString subPath = (slashIdx >= 0) ? remainder.mid(slashIdx + 1) : QString();
+
+    QString server;
+    QString share;
+    QString user;
+    QString domain;
+    int port = 0;
+
+    for (const QString &kv : mountToken.split(QLatin1Char(','), Qt::SkipEmptyParts)) {
+        const int eqIdx = kv.indexOf(QLatin1Char('='));
+        if (eqIdx <= 0)
+            continue;
+        const QString key = kv.left(eqIdx).trimmed().toLower();
+        const QString val = QUrl::fromPercentEncoding(kv.mid(eqIdx + 1).trimmed().toUtf8());
+        if (key == QStringLiteral("server"))
+            server = val;
+        else if (key == QStringLiteral("share"))
+            share = val;
+        else if (key == QStringLiteral("user"))
+            user = val;
+        else if (key == QStringLiteral("domain"))
+            domain = val;
+        else if (key == QStringLiteral("port"))
+            port = val.toInt();
+    }
+
+    if (server.isEmpty() || share.isEmpty())
+        return false;
+
+    QUrl url;
+    url.setScheme(QStringLiteral("smb"));
+    url.setHost(server);
+    if (port > 0)
+        url.setPort(port);
+    if (!user.isEmpty())
+        url.setUserName(domain.isEmpty() ? user : (domain + QLatin1Char(';') + user));
+
+    QString fullPath = QLatin1Char('/') + share;
+    if (!subPath.isEmpty()) {
+        if (!fullPath.endsWith(QLatin1Char('/')))
+            fullPath += QLatin1Char('/');
+        fullPath += subPath;
+    }
+    url.setPath(fullPath);
+    if (!url.isValid())
+        return false;
+
+    if (urlOut)
+        *urlOut = url;
+    return true;
+}
+
+bool parseSmbUrl(const QString &raw, QUrl *urlOut) {
+    const QString trimmed = raw.trimmed();
+    if (trimmed.startsWith(QStringLiteral("smb://"), Qt::CaseInsensitive)) {
+        const QUrl url(trimmed, QUrl::TolerantMode);
+        if (url.isValid() && url.scheme().compare(QStringLiteral("smb"), Qt::CaseInsensitive) == 0) {
+            if (urlOut)
+                *urlOut = url;
+            return true;
+        }
+        return false;
+    }
+    return gvfsPathToUrl(trimmed, urlOut);
+}
+
 bool ensureSmbMounted(const QString &smbUri, QString *errorOut, bool *authNeededOut) {
     const QString gio = Archiver::findExecutable(QStringLiteral("gio"));
     if (gio.isEmpty()) {
@@ -84,17 +165,26 @@ bool ensureSmbMounted(const QString &smbUri, QString *errorOut, bool *authNeeded
         return true;
 
     // Attempt silent mount reusing saved GNOME Keyring / GVFS credentials.
-    if (runCommand(gio, {QStringLiteral("mount"), rootUri}, 15000, &out, &err)) {
+    if (runCommand(gio, {QStringLiteral("mount"), rootUri}, 10000, &out, &err)) {
         if (runCommand(gio, {QStringLiteral("info"), rootUri}, 10000, &out, &err))
             return true;
     }
 
-    if (authNeededOut)
-        *authNeededOut = looksLikeSmbAuthError(err) || err.contains(QStringLiteral("Operation not supported"), Qt::CaseInsensitive);
+    if (authNeededOut) {
+        const QString lower = err.toLower();
+        *authNeededOut = looksLikeSmbAuthError(err) ||
+                         lower.contains(QStringLiteral("operation not supported")) ||
+                         lower.contains(QStringLiteral("not mounted")) ||
+                         lower.contains(QStringLiteral("isn't mounted")) ||
+                         lower.contains(QStringLiteral("timed out")) ||
+                         err.isEmpty();
+    }
     if (errorOut) {
-        *errorOut = err.isEmpty()
-                        ? QObject::tr("Unable to connect to SMB share %1.").arg(Archiver::displayDestination(rootUri))
-                        : err;
+        const QString baseMsg = err.isEmpty()
+                                    ? QObject::tr("Unable to connect to SMB share %1.").arg(Archiver::displayDestination(rootUri))
+                                    : err;
+        *errorOut = QObject::tr("%1 If this share is not mounted yet, click \"Open in Files to Sign In\" and try again.")
+                        .arg(baseMsg);
     }
     return false;
 }
@@ -260,22 +350,34 @@ QString Archiver::formatFilename(const QString &templateStr, const QString &date
 }
 
 bool Archiver::isSmbDestination(const QString &dest) {
-    return dest.trimmed().startsWith(QStringLiteral("smb://"), Qt::CaseInsensitive);
+    const QString trimmed = dest.trimmed();
+    return trimmed.startsWith(QStringLiteral("smb://"), Qt::CaseInsensitive) ||
+           gvfsPathToUrl(trimmed, nullptr);
+}
+
+QString Archiver::gvfsPathToSmbUri(const QString &path) {
+    QUrl url;
+    return gvfsPathToUrl(path, &url) ? url.toDisplayString() : QString();
+}
+
+QString Archiver::normalizeDestination(const QString &dest) {
+    const QString trimmed = dest.trimmed();
+    if (trimmed.isEmpty())
+        return {};
+    const QString smbUri = gvfsPathToSmbUri(trimmed);
+    return smbUri.isEmpty() ? trimmed : smbUri;
 }
 
 QString Archiver::normalizeSmbUri(const QString &rawUri) {
-    const QUrl url(rawUri.trimmed(), QUrl::TolerantMode);
-    if (!url.isValid() || url.scheme().compare(QStringLiteral("smb"), Qt::CaseInsensitive) != 0)
-        return {};
-    return encodedSmbUrl(url);
+    QUrl url;
+    return parseSmbUrl(rawUri, &url) ? encodedSmbUrl(url) : QString();
 }
 
 QString Archiver::smbShareRoot(const QString &smbUri) {
-    QUrl url(smbUri.trimmed(), QUrl::TolerantMode);
-    if (!url.isValid() || url.scheme().compare(QStringLiteral("smb"), Qt::CaseInsensitive) != 0 ||
-        url.host().isEmpty()) {
+    QUrl url;
+    if (!parseSmbUrl(smbUri, &url) || url.host().isEmpty())
         return {};
-    }
+
     const QStringList segs = url.path().split('/', Qt::SkipEmptyParts);
     if (segs.isEmpty())
         return {};
@@ -294,13 +396,15 @@ QString Archiver::smbShareRoot(const QString &smbUri) {
 QString Archiver::displayDestination(const QString &dest) {
     if (!isSmbDestination(dest))
         return dest;
-    const QUrl url(dest, QUrl::TolerantMode);
-    return url.isValid() ? url.toDisplayString() : dest;
+    QUrl url;
+    return parseSmbUrl(dest, &url) ? url.toDisplayString() : dest;
 }
 
 QString Archiver::joinDestination(const QString &base, const QString &subfolder, const QString &filename) {
     if (isSmbDestination(base)) {
-        QUrl url(base.trimmed(), QUrl::TolerantMode);
+        QUrl url;
+        if (!parseSmbUrl(base, &url))
+            return {};
         QStringList segs = url.path().split('/', Qt::SkipEmptyParts);
         for (const QString &part : subfolder.split('/', Qt::SkipEmptyParts)) {
             if (!part.trimmed().isEmpty())

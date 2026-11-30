@@ -20,7 +20,10 @@
   "Settings": "Configuración",
   "Clear": "Limpiar",
   "Pages": "Páginas",
-  "%n pages": { "one": "%n página", "other": "%n páginas" },
+  "%n pages": {
+    "one": "%n página",
+    "other": "%n páginas"
+  },
   "Combine Sides": "Intercalar caras",
   "Page %1 of %2": "Página %1 de %2",
   "Rotate Left": "Girar izquierda",
@@ -54,7 +57,10 @@
   "✦ Split": "✦ Dividir",
   "Split": "Dividir",
   "Merge": "Unir",
-  "Archive All %n PDFs": { "one": "Archivar %n PDF", "other": "Archivar todos (%n PDF)" },
+  "Archive All %n PDFs": {
+    "one": "Archivar %n PDF",
+    "other": "Archivar todos (%n PDF)"
+  },
   "OCR ready": "OCR listo",
   "OCR %1/%2": "OCR %1/%2",
   "Close": "Cerrar",
@@ -86,9 +92,18 @@
   "Lossless (1)": "Sin pérdida (1)",
   "Balanced (2)": "Equilibrada (2)",
   "Compact (3)": "Compacta (3)",
-  "Straightened %n pages.": { "one": "%n página enderezada.", "other": "%n páginas enderezadas." },
-  "Removed %n blank pages.": { "one": "%n página en blanco eliminada.", "other": "%n páginas en blanco eliminadas." },
-  "(%n blank skipped)": { "one": "(%n blanca omitida)", "other": "(%n blancas omitidas)" },
+  "Straightened %n pages.": {
+    "one": "%n página enderezada.",
+    "other": "%n páginas enderezadas."
+  },
+  "Removed %n blank pages.": {
+    "one": "%n página en blanco eliminada.",
+    "other": "%n páginas en blanco eliminadas."
+  },
+  "(%n blank skipped)": {
+    "one": "(%n blanca omitida)",
+    "other": "(%n blancas omitidas)"
+  },
   "Copy PDF": "Copiar PDF",
   "Save As...": "Guardar como...",
   "Copy PDF file to clipboard": "Copiar PDF al portapapeles",
@@ -96,5 +111,30 @@
   "Save PDF Copy As": "Guardar copia PDF como",
   "Copied %1 to clipboard.": "%1 copiado al portapapeles.",
   "Saved copy to %1": "Copia guardada en %1",
-  "No generated PDF file is available to copy.": "No hay ningún PDF generado disponible para copiar."
+  "No generated PDF file is available to copy.": "No hay ningún PDF generado disponible para copiar.",
+  "SMB shares mount automatically on startup and before saving using your keyring credentials.": "Las carpetas SMB se montan automáticamente al iniciar y antes de guardar usando el llavero del sistema.",
+  "Preview: %1": "Ejemplo: %1",
+  "Automatically straightens slightly tilted pages in preview and removes blank backs.": "Endereza páginas ligeramente inclinadas en la vista previa y elimina reversos en blanco.",
+  "Keeps original scanned colors and tones without altering brightness.": "Conserva los colores y tonos originales del escaneo sin modificar el brillo.",
+  "Removes gray or yellowed paper tint while keeping colored stamps and signatures.": "Elimina el tono gris o amarillento del papel conservando sellos y firmas en color.",
+  "Converts pages into high-contrast black and white for crisp text documents.": "Convierte las páginas a blanco y negro de alto contraste para texto nítido.",
+  "Embeds searchable, selectable text into saved PDFs.": "Incrusta texto buscable y seleccionable en los PDF guardados.",
+  "Document Languages": "Idiomas del documento",
+  "Selected: %1. Install additional tesseract-data-* packages to add languages.": "Seleccionado: %1. Instala paquetes tesseract-data-* adicionales para añadir más idiomas.",
+  "Auto-rotate sideways pages": "Girar páginas de lado automáticamente",
+  "Extra tilt fix during OCR": "Corrección extra de inclinación en OCR",
+  "Improve OCR only (Recommended)": "Solo mejorar OCR (Recomendado)",
+  "Also clean saved PDF": "Limpiar también el PDF guardado",
+  "Leaves scanned pages untouched during OCR.": "Deja las páginas sin limpieza de fondo durante el OCR.",
+  "Cleans speckles only temporarily for OCR accuracy; saved PDF keeps the original look.": "Limpia motas solo temporalmente para mejorar el OCR; el PDF guardado conserva la imagen original.",
+  "Writes the cleaned, high-contrast background permanently into the saved PDF.": "Guarda de forma permanente el fondo limpio de alto contraste en el PDF final.",
+  "No compression": "Sin compresión",
+  "Lossless (Recommended)": "Sin pérdida (Recomendado)",
+  "Smaller file (Balanced)": "Archivo más ligero (Equilibrado)",
+  "Smallest file (Compact)": "Archivo mínimo (Compacto)",
+  "Saves fastest without recompressing images; produces the largest PDFs.": "Guarda más rápido sin recomprimir imágenes; genera PDF más grandes.",
+  "Shrinks file size with zero loss in image quality. Best for contracts and records.": "Reduce el peso sin perder calidad de imagen. Ideal para contratos y documentos importantes.",
+  "Mild compression that cuts file size while keeping text and scans sharp.": "Compresión moderada que reduce el tamaño manteniendo el texto nítido.",
+  "Strongest compression for smallest storage footprint; photos may soften slightly.": "Mayor compresión para ocupar menos espacio; las fotos pueden suavizarse ligeramente.",
+  "%1 If this share is not mounted yet, click \"Open in Files to Sign In\" and try again.": "%1 Si este recurso aún no está montado, haz clic en \"Abrir en Archivos para iniciar sesión\" e inténtalo de nuevo."
 }

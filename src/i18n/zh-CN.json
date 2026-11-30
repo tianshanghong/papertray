@@ -18,12 +18,18 @@
   "Settings": "设置",
   "Clear scanned pages?": "清空已扫描页面？",
   "Discard unarchived pages?": "放弃未归档的页面？",
-  "You have %n page(s) that have not been archived yet.": { "other": "当前有 %n 页尚未归档。" },
-  "This removes all %n page(s) from the current workspace.": { "other": "这将从当前工作区移除全部 %n 页。" },
+  "You have %n page(s) that have not been archived yet.": {
+    "other": "当前有 %n 页尚未归档。"
+  },
+  "This removes all %n page(s) from the current workspace.": {
+    "other": "这将从当前工作区移除全部 %n 页。"
+  },
   "Quit": "退出",
   "Clear": "清空",
   "Pages": "页面",
-  "%n pages": { "other": "%n 页" },
+  "%n pages": {
+    "other": "%n 页"
+  },
   "Combine Sides": "合并正反面",
   "Scanned and imported pages appear here.": "扫描或导入的页面将显示在这里。",
   "Page %1 of %2": "第 %1 / %2 页",
@@ -90,10 +96,18 @@
   "Undo / Redo": "撤销 / 重做",
   "Open settings": "打开设置",
   "Toggle shortcuts": "显示 / 隐藏快捷键",
-  "Scanned %n pages.": { "other": "已扫描 %n 页。" },
-  "Imported %n pages.": { "other": "已导入 %n 页。" },
-  "Scanned %n back pages and interleaved with fronts.": { "other": "已扫描 %n 页背面并与正面交叉合并。" },
-  "Scanned %n front pages. Flip the stack and load it into the feeder for back sides.": { "other": "已扫描 %n 页正面，请翻面后放入进纸器继续扫描背面。" },
+  "Scanned %n pages.": {
+    "other": "已扫描 %n 页。"
+  },
+  "Imported %n pages.": {
+    "other": "已导入 %n 页。"
+  },
+  "Scanned %n back pages and interleaved with fronts.": {
+    "other": "已扫描 %n 页背面并与正面交叉合并。"
+  },
+  "Scanned %n front pages. Flip the stack and load it into the feeder for back sides.": {
+    "other": "已扫描 %n 页正面，请翻面后放入进纸器继续扫描背面。"
+  },
   "Connected to %1": "已连接：%1",
   "Archived to %1": "已归档至：%1",
   "Preparing PDF...": "正在组装 PDF...",
@@ -127,17 +141,27 @@
   "Reading pages in parallel for AI split...": "正在并行预览识别每页文字...",
   "Grouping letters and bills with AI...": "正在用 AI 分析每封信件边界并命名...",
   "AI kept all pages as 1 document via %1": "AI 判断全部页面属于同一份文档（%1）",
-  "Archive All %n PDFs": { "other": "全部归档 (%n 份)" },
-  "AI split into %n documents via %1": { "other": "AI 已通过 %1 自动拆分为 %n 份文档" },
-  "Archived %1 (%n remaining)": { "other": "已归档 %1（还剩 %n 份）" },
-  "Archived %n PDFs to %1": { "other": "已批量归档 %n 份 PDF 至：%1" },
+  "Archive All %n PDFs": {
+    "other": "全部归档 (%n 份)"
+  },
+  "AI split into %n documents via %1": {
+    "other": "AI 已通过 %1 自动拆分为 %n 份文档"
+  },
+  "Archived %1 (%n remaining)": {
+    "other": "已归档 %1（还剩 %n 份）"
+  },
+  "Archived %n PDFs to %1": {
+    "other": "已批量归档 %n 份 PDF 至：%1"
+  },
   "Document %1/%2: Preparing PDF...": "第 %1/%2 份：正在组装 PDF...",
   "Document %1/%2: Running OCR...": "第 %1/%2 份：正在执行 OCR...",
   "Document %1/%2: Archiving...": "第 %1/%2 份：正在写入归档...",
   "Merging pre-OCR pages...": "正在合并已预处理的 OCR 页面...",
   "OCR ready": "预 OCR 就绪",
   "OCR %1/%2": "预 OCR %1/%2",
-  "Scan cancelled (%n pages kept).": { "other": "已取消扫描（保留已扫 %n 页）。" },
+  "Scan cancelled (%n pages kept).": {
+    "other": "已取消扫描（保留已扫 %n 页）。"
+  },
   "No scanner selected. Click Refresh Scanners or import a PDF.": "未选择扫描仪，请刷新扫描仪或直接导入 PDF。",
   "Enhance": "图像增强",
   "Straighten, whiten, and clean scans (E)": "纠偏扶正、去灰底增白与空白页清理 (E)",
@@ -181,11 +205,17 @@
   "Straightened page %1 (%2°).": "已将第 %1 页纠偏扶正 (%2°)。",
   "Auto-deskewing pages...": "正在批量自动纠偏...",
   "All pages are already straight.": "所有页面均已端正。",
-  "Straightened %n pages.": { "other": "已自动纠偏 %n 页。" },
+  "Straightened %n pages.": {
+    "other": "已自动纠偏 %n 页。"
+  },
   "Checking for blank pages...": "正在检测空白页...",
   "No blank pages detected.": "未检测到空白页。",
-  "Removed %n blank pages.": { "other": "已移除 %n 页空白页。" },
-  "(%n blank skipped)": { "other": "（已跳过 %n 页空白页）" },
+  "Removed %n blank pages.": {
+    "other": "已移除 %n 页空白页。"
+  },
+  "(%n blank skipped)": {
+    "other": "（已跳过 %n 页空白页）"
+  },
   "Copy PDF": "复制 PDF",
   "Save As...": "另存为...",
   "Copy generated PDF file to clipboard": "将生成的 PDF 文件复制到剪贴板",
@@ -199,5 +229,30 @@
   "Saving copy...": "正在保存副本...",
   "No generated PDF file is available to copy.": "当前没有可复制的已生成 PDF 文件。",
   "Scan or import at least one page before copying.": "请先扫描或导入至少一页后再复制 PDF。",
-  "Scan or import at least one page before saving.": "请先扫描或导入至少一页后再另存为。"
+  "Scan or import at least one page before saving.": "请先扫描或导入至少一页后再另存为。",
+  "SMB shares mount automatically on startup and before saving using your keyring credentials.": "SMB 共享会在启动时以及保存前自动使用系统密钥环凭据挂载。",
+  "Preview: %1": "文件名示例：%1",
+  "Automatically straightens slightly tilted pages in preview and removes blank backs.": "扫描后自动扶正轻微歪斜的页面，并在预览阶段移除空白背面。",
+  "Keeps original scanned colors and tones without altering brightness.": "保持扫描仪原始色彩与明暗，不做画面调整。",
+  "Removes gray or yellowed paper tint while keeping colored stamps and signatures.": "去除灰底或发黄纸底，同时保留红章和彩色签名。",
+  "Converts pages into high-contrast black and white for crisp text documents.": "转为高对比度黑白画面，文字边缘更清晰锐利。",
+  "Embeds searchable, selectable text into saved PDFs.": "为保存的 PDF 嵌入可搜索、可复制的隐藏文字层。",
+  "Document Languages": "文档语言（点击多选）",
+  "Selected: %1. Install additional tesseract-data-* packages to add languages.": "已选：%1。安装更多 tesseract-data-* 语言包后会自动出现在这里。",
+  "Auto-rotate sideways pages": "自动转正横置页面",
+  "Extra tilt fix during OCR": "OCR 时额外纠偏",
+  "Improve OCR only (Recommended)": "仅改善识别率（推荐）",
+  "Also clean saved PDF": "同时清理输出 PDF",
+  "Leaves scanned pages untouched during OCR.": "OCR 阶段直接识别原画面，不做背景清理。",
+  "Cleans speckles only temporarily for OCR accuracy; saved PDF keeps the original look.": "仅在文字识别时临时去除杂点提高准确率，导出的 PDF 保留原始画面。",
+  "Writes the cleaned, high-contrast background permanently into the saved PDF.": "将清理去噪后的高对比度画面直接写入最终保存的 PDF。",
+  "No compression": "不压缩",
+  "Lossless (Recommended)": "无损优化（推荐）",
+  "Smaller file (Balanced)": "体积更小（均衡）",
+  "Smallest file (Compact)": "最小体积（高压缩）",
+  "Saves fastest without recompressing images; produces the largest PDFs.": "不重压缩图像，保存最快，但文件体积最大。",
+  "Shrinks file size with zero loss in image quality. Best for contracts and records.": "画质零损失的无损瘦身，适合合同、证件与重要档案。",
+  "Mild compression that cuts file size while keeping text and scans sharp.": "轻度压缩显著减小体积，文字与扫描件依然清晰。",
+  "Strongest compression for smallest storage footprint; photos may soften slightly.": "压缩率最高以节省存储空间，照片或背景细节可能会轻微变柔和。",
+  "%1 If this share is not mounted yet, click \"Open in Files to Sign In\" and try again.": "%1 如果该共享尚未挂载，请点击“在文件管理器中登录”完成挂载后重试。"
 }
