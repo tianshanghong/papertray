@@ -44,7 +44,7 @@ Rectangle {
                     Layout.fillWidth: true
                 }
 
-                FolioButton {
+                AppButton {
                     text: qsTr("Close")
                     variant: "ghost"
                     compact: true

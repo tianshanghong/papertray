@@ -96,7 +96,7 @@ QImage PageImageProvider::requestImage(const QString &id, QSize *size, const QSi
 
 Backend::Backend(const QString &configDirectory, FilePicker *picker, QObject *parent)
     : QObject(parent),
-      m_configDir(configDirectory.isEmpty() ? FolioSettings::defaultConfigDirectory() : configDirectory),
+      m_configDir(configDirectory.isEmpty() ? AppSettings::defaultConfigDirectory() : configDirectory),
       m_customConfigDir(!configDirectory.isEmpty()),
       m_picker(picker) {
     m_imageProvider = new PageImageProvider();
@@ -1155,7 +1155,7 @@ void Backend::saveSettings(const QString &archiveDestination, const QString &def
                            const QString &aiModel, const QString &aiApiKey,
                            bool aiAutoFillOnScan) {
     const QString trimmedDest = archiveDestination.trimmed();
-    m_settings.archiveDestination = trimmedDest.isEmpty() ? FolioSettings::defaultArchivePath() : trimmedDest;
+    m_settings.archiveDestination = trimmedDest.isEmpty() ? AppSettings::defaultArchivePath() : trimmedDest;
     m_settings.defaultSubfolder = defaultSubfolder.trimmed();
     m_settings.namingTemplate = namingTemplate.trimmed().isEmpty()
                                     ? QStringLiteral("{date}_{subject}_{sender}")

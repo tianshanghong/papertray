@@ -35,9 +35,9 @@ void printJson(const QJsonObject &obj) {
 
 void printUsage() {
     printOut(QStringLiteral(
-        "Usage: folio [command] [options]\n\n"
+        "Usage: papertray [command] [options]\n\n"
         "App:\n"
-        "  open [file]                         Open Folio GUI, optionally importing a PDF/image\n\n"
+        "  open [file]                         Open Papertray GUI, optionally importing a PDF/image\n\n"
         "Headless commands:\n"
         "  scanners [--all] [--json]           List available scanners\n"
         "  status [--json]                     Show config, dependencies, and archive target\n"
@@ -60,7 +60,7 @@ void printUsage() {
         "    --optimize <0-3>                  OCR PDF compression level\n"
         "  archive <pdf> [options] [--json]    OCR and archive an existing PDF\n"
         "    (supports --date, --subject, --sender, --subfolder, --dest, --ocr/--no-ocr, --lang, --optimize)\n"
-        "  skill [install]                     Print agent skill or install to ~/.agents/skills/folio"));
+        "  skill [install]                     Print agent skill or install to ~/.agents/skills/papertray"));
 }
 
 struct CliOptions {
@@ -279,8 +279,8 @@ int cmdScanners(const CliOptions &opts) {
 }
 
 int cmdStatus(const CliOptions &opts) {
-    const QString cfgPath = QDir(FolioSettings::defaultConfigDirectory()).filePath(QStringLiteral("settings.json"));
-    FolioSettings settings;
+    const QString cfgPath = QDir(AppSettings::defaultConfigDirectory()).filePath(QStringLiteral("settings.json"));
+    AppSettings settings;
     settings.loadFromFile(cfgPath);
     const QString scanimage = Archiver::findExecutable(QStringLiteral("scanimage"));
     const QString ocrmypdf = Archiver::findExecutable(QStringLiteral("ocrmypdf"));
@@ -329,7 +329,7 @@ int cmdStatus(const CliOptions &opts) {
 
 int cmdArchive(const CliOptions &opts) {
     if (opts.positional.isEmpty()) {
-        printErr(QStringLiteral("Usage: folio archive <pdf> [options]"));
+        printErr(QStringLiteral("Usage: papertray archive <pdf> [options]"));
         return 1;
     }
 
@@ -339,8 +339,8 @@ int cmdArchive(const CliOptions &opts) {
         return 1;
     }
 
-    FolioSettings settings;
-    settings.loadFromFile(QDir(FolioSettings::defaultConfigDirectory()).filePath(QStringLiteral("settings.json")));
+    AppSettings settings;
+    settings.loadFromFile(QDir(AppSettings::defaultConfigDirectory()).filePath(QStringLiteral("settings.json")));
     const QString date = opts.date.isEmpty() ? QDate::currentDate().toString(QStringLiteral("yyyy-MM-dd")) : opts.date;
     const QString baseDest = opts.dest.isEmpty() ? settings.archiveDestination : opts.dest;
     const QString subfolder = opts.subfolderSet ? opts.subfolder : settings.defaultSubfolder;
@@ -393,8 +393,8 @@ int cmdArchive(const CliOptions &opts) {
 }
 
 int cmdScan(const CliOptions &opts) {
-    FolioSettings settings;
-    settings.loadFromFile(QDir(FolioSettings::defaultConfigDirectory()).filePath(QStringLiteral("settings.json")));
+    AppSettings settings;
+    settings.loadFromFile(QDir(AppSettings::defaultConfigDirectory()).filePath(QStringLiteral("settings.json")));
     Scanner scanner;
 
     QString deviceId = opts.device.isEmpty() ? settings.selectedScannerId : opts.device;
@@ -568,7 +568,7 @@ int cmdSkill(const CliOptions &opts) {
     const QByteArray content = file.readAll();
 
     if (!opts.positional.isEmpty() && opts.positional.first() == QStringLiteral("install")) {
-        const QString agentsDir = QDir::homePath() + QStringLiteral("/.agents/skills/folio");
+        const QString agentsDir = QDir::homePath() + QStringLiteral("/.agents/skills/papertray");
         if (!QDir().mkpath(agentsDir)) {
             printErr(QStringLiteral("Unable to create %1").arg(agentsDir));
             return 1;
@@ -583,7 +583,7 @@ int cmdSkill(const CliOptions &opts) {
 
         const QString claudeSkills = QDir::homePath() + QStringLiteral("/.claude/skills");
         QDir().mkpath(claudeSkills);
-        const QString linkPath = QDir(claudeSkills).filePath(QStringLiteral("folio"));
+        const QString linkPath = QDir(claudeSkills).filePath(QStringLiteral("papertray"));
         QFile::remove(linkPath);
         QFile::link(agentsDir, linkPath);
 
@@ -646,7 +646,7 @@ int runHeadlessCli(QGuiApplication &app) {
         return 0;
     }
     if (opts.command == QStringLiteral("version")) {
-        printOut(QStringLiteral("folio %1").arg(QCoreApplication::applicationVersion()));
+        printOut(QStringLiteral("papertray %1").arg(QCoreApplication::applicationVersion()));
         return 0;
     }
     if (opts.command == QStringLiteral("scanners"))

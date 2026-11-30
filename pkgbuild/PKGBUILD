@@ -1,8 +1,9 @@
-pkgname=folio
+pkgname=papertray
 pkgver=0.5.2
 pkgrel=1
 pkgdesc='Scan, OCR, name, and archive letters and contracts'
 arch=('x86_64' 'aarch64')
+url='https://github.com/tianshanghong/papertray'
 license=('MIT')
 depends=('qt6-base' 'qt6-declarative' 'qt6-svg' 'qt6-wayland' 'xdg-desktop-portal' 'sane' 'poppler' 'glib2')
 optdepends=(
@@ -23,9 +24,9 @@ build() {
 
 package() {
   cd "$startdir/.."
-  install -Dm755 build/folio "$pkgdir/usr/bin/folio"
+  install -Dm755 build/papertray "$pkgdir/usr/bin/papertray"
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
   install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
-  install -Dm644 "$startdir/folio.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/folio.svg"
-  install -Dm644 "$startdir/folio.desktop" "$pkgdir/usr/share/applications/folio.desktop"
+  install -Dm644 "$startdir/papertray.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/papertray.svg"
+  install -Dm644 "$startdir/papertray.desktop" "$pkgdir/usr/share/applications/papertray.desktop"
 }

@@ -5,7 +5,7 @@ ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 mkdir -p "$ROOT/build"
 cd "$ROOT/build"
 
-qmake6 "$ROOT/folio.pro"
+qmake6 "$ROOT/papertray.pro"
 make -j"$(nproc)"
 
-echo "Built $ROOT/build/folio"
+echo "Built $ROOT/build/papertray"

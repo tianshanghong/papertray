@@ -6,10 +6,10 @@
         <file alias="ArchivePanel.qml">ArchivePanel.qml</file>
         <file alias="SettingsDialog.qml">SettingsDialog.qml</file>
         <file alias="HelpOverlay.qml">HelpOverlay.qml</file>
-        <file alias="FolioButton.qml">FolioButton.qml</file>
-        <file alias="FolioField.qml">FolioField.qml</file>
-        <file alias="FolioCombo.qml">FolioCombo.qml</file>
-        <file alias="FolioSwitch.qml">FolioSwitch.qml</file>
+        <file alias="AppButton.qml">AppButton.qml</file>
+        <file alias="AppField.qml">AppField.qml</file>
+        <file alias="AppCombo.qml">AppCombo.qml</file>
+        <file alias="AppSwitch.qml">AppSwitch.qml</file>
         <file alias="skill/SKILL.md">skill/SKILL.md</file>
         <file alias="i18n/en.json">i18n/en.json</file>
         <file alias="i18n/zh-CN.json">i18n/zh-CN.json</file>

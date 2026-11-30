@@ -52,7 +52,7 @@ public:
     }
 };
 
-class FolioTests : public QObject {
+class PapertrayTests : public QObject {
     Q_OBJECT
 
 private slots:
@@ -86,14 +86,14 @@ private slots:
     {
         const QString rawList = QStringLiteral(
             "v4l:/dev/video1|Noname|FaceTime HD Camera|virtual device\n"
-            "escl:http://192.168.1.73:80|Brother|DCP-L2550DW series|eSCL scanner\n"
-            "airscan:e0:Brother DCP-L2550DW series|eSCL|Brother DCP-L2550DW series|ip=192.168.1.73\n");
+            "escl:http://192.0.2.10:80|Acme|MFP-2500 series|eSCL scanner\n"
+            "airscan:e0:Acme MFP-2500 series|eSCL|Acme MFP-2500 series|ip=192.0.2.10\n");
         const auto filtered = Scanner::parseDeviceList(rawList, false);
         QCOMPARE(filtered.size(), 2);
-        QCOMPARE(filtered.at(0).id, QStringLiteral("escl:http://192.168.1.73:80"));
-        QCOMPARE(filtered.at(1).id, QStringLiteral("airscan:e0:Brother DCP-L2550DW series"));
-        QCOMPARE(filtered.at(0).displayLabel, QStringLiteral("Brother DCP-L2550DW series (escl)"));
-        QCOMPARE(filtered.at(1).displayLabel, QStringLiteral("Brother DCP-L2550DW series (airscan)"));
+        QCOMPARE(filtered.at(0).id, QStringLiteral("escl:http://192.0.2.10:80"));
+        QCOMPARE(filtered.at(1).id, QStringLiteral("airscan:e0:Acme MFP-2500 series"));
+        QCOMPARE(filtered.at(0).displayLabel, QStringLiteral("Acme MFP-2500 series (escl)"));
+        QCOMPARE(filtered.at(1).displayLabel, QStringLiteral("Acme MFP-2500 series (airscan)"));
 
         const auto all = Scanner::parseDeviceList(rawList, true);
         QCOMPARE(all.size(), 3);
@@ -831,13 +831,13 @@ private slots:
 
         backend.setDateText(QStringLiteral("2026-11-29"));
         backend.setSubject(QStringLiteral("Merged OCR Test"));
-        backend.setSender(QStringLiteral("Folio"));
+        backend.setSender(QStringLiteral("Papertray"));
         backend.archiveDocument();
 
         QTRY_VERIFY_WITH_TIMEOUT(!backend.busy(), 10000);
         QVERIFY2(backend.errorMessage().isEmpty(), qPrintable(backend.errorMessage()));
 
-        const QString archived = destDir.filePath(QStringLiteral("2026-11-29_Merged OCR Test_Folio.pdf"));
+        const QString archived = destDir.filePath(QStringLiteral("2026-11-29_Merged OCR Test_Papertray.pdf"));
         QVERIFY(QFileInfo::exists(archived));
 
         // Archived PDF must have 2 pages, and cached single-page PDFs must stay untouched.
@@ -878,7 +878,7 @@ private slots:
         p.setFont(f);
         for (int row = 0; row < 16; ++row) {
             p.drawText(80, 120 + row * 52,
-                       QStringLiteral("Folio document scan line number %1 with sufficient horizontal span 2026").arg(row + 1));
+                       QStringLiteral("Papertray document scan line number %1 with sufficient horizontal span 2026").arg(row + 1));
         }
         p.end();
 
@@ -1164,7 +1164,7 @@ private slots:
 
         // Corrupt JSON must fall back cleanly to valid defaults.
         write(path, "{ not valid json !!!");
-        FolioSettings s;
+        AppSettings s;
         QVERIFY(!s.loadFromFile(path));
         QCOMPARE(s.ocrEnabled, true);
         QCOMPARE(s.ocrCleanMode, QStringLiteral("ocr"));
@@ -1201,7 +1201,7 @@ private slots:
         s.ocrCleanMode = QStringLiteral("final");
         QVERIFY(s.saveToFile(path));
         QVERIFY(QDir(dir.path()).entryList({QStringLiteral("*.tmp")}, QDir::Files).isEmpty());
-        FolioSettings reloaded;
+        AppSettings reloaded;
         QVERIFY(reloaded.loadFromFile(path));
         QCOMPARE(reloaded.ocrCleanMode, QStringLiteral("final"));
         QCOMPARE(reloaded.recentSenders, s.recentSenders);
@@ -1581,5 +1581,5 @@ private:
     }
 };
 
-QTEST_MAIN(FolioTests)
-#include "folio_tests.moc"
+QTEST_MAIN(PapertrayTests)
+#include "papertray_tests.moc"

@@ -119,21 +119,21 @@ Dialog {
                 Layout.fillWidth: true
                 spacing: 8
 
-                FolioField {
+                AppField {
                     id: destField
                     Layout.fillWidth: true
                     label: qsTr("Destination")
                     placeholderText: qsTr("Archive Destination (local path or smb://server/share/folder)")
                 }
 
-                FolioButton {
+                AppButton {
                     Layout.alignment: Qt.AlignBottom
                     text: qsTr("Browse")
                     variant: "secondary"
                     onClicked: backend.pickArchiveFolder()
                 }
 
-                FolioButton {
+                AppButton {
                     Layout.alignment: Qt.AlignBottom
                     text: qsTr("Test")
                     variant: "secondary"
@@ -150,14 +150,14 @@ Dialog {
                 wrapMode: Text.WordWrap
             }
 
-            FolioField {
+            AppField {
                 id: defaultSubfolderField
                 Layout.fillWidth: true
                 label: qsTr("Default Subfolder (optional)")
                 placeholderText: "e.g. Contracts"
             }
 
-            FolioField {
+            AppField {
                 id: templateField
                 Layout.fillWidth: true
                 label: qsTr("Filename Template")
@@ -176,21 +176,21 @@ Dialog {
                     verticalAlignment: Text.AlignVCenter
                 }
 
-                FolioButton {
+                AppButton {
                     text: "{date}_{title}_{party}"
                     variant: "secondary"
                     compact: true
                     onClicked: templateField.text = "{date}_{title}_{party}"
                 }
 
-                FolioButton {
+                AppButton {
                     text: "{date}_{subject}_{sender}"
                     variant: "secondary"
                     compact: true
                     onClicked: templateField.text = "{date}_{subject}_{sender}"
                 }
 
-                FolioButton {
+                AppButton {
                     text: "{date} - {party} - {title}"
                     variant: "secondary"
                     compact: true
@@ -216,12 +216,12 @@ Dialog {
                 Layout.fillWidth: true
                 spacing: 16
 
-                FolioSwitch {
+                AppSwitch {
                     id: autoDeskewSwitch
                     text: qsTr("Auto-deskew scanned pages")
                 }
 
-                FolioSwitch {
+                AppSwitch {
                     id: skipBlankSwitch
                     text: qsTr("Skip blank pages on scan")
                 }
@@ -238,7 +238,7 @@ Dialog {
                     color: "#8c8e9b"
                 }
 
-                FolioCombo {
+                AppCombo {
                     id: defaultEnhanceCombo
                     Layout.fillWidth: true
                     model: {
@@ -270,12 +270,12 @@ Dialog {
                 color: "#d8dae4"
             }
 
-            FolioSwitch {
+            AppSwitch {
                 id: ocrSwitch
                 text: qsTr("Enable OCR (PDF/A)")
             }
 
-            FolioField {
+            AppField {
                 id: ocrLangField
                 Layout.fillWidth: true
                 inputEnabled: ocrSwitch.checked
@@ -287,13 +287,13 @@ Dialog {
                 Layout.fillWidth: true
                 spacing: 16
 
-                FolioSwitch {
+                AppSwitch {
                     id: ocrAutoRotateSwitch
                     text: qsTr("Auto-rotate orientation (90°/180°)")
                     enabled: ocrSwitch.checked
                 }
 
-                FolioSwitch {
+                AppSwitch {
                     id: ocrDeskewSwitch
                     text: qsTr("OCR deskew")
                     enabled: ocrSwitch.checked
@@ -316,7 +316,7 @@ Dialog {
                         color: "#8c8e9b"
                     }
 
-                    FolioCombo {
+                    AppCombo {
                         id: ocrCleanModeCombo
                         Layout.fillWidth: true
                         enabled: ocrSwitch.checked
@@ -347,7 +347,7 @@ Dialog {
                         color: "#8c8e9b"
                     }
 
-                    FolioCombo {
+                    AppCombo {
                         id: ocrOptimizeCombo
                         Layout.fillWidth: true
                         enabled: ocrSwitch.checked
@@ -397,7 +397,7 @@ Dialog {
                         color: "#8c8e9b"
                     }
 
-                    FolioCombo {
+                    AppCombo {
                         id: aiProviderCombo
                         Layout.fillWidth: true
                         model: {
@@ -417,7 +417,7 @@ Dialog {
                     }
                 }
 
-                FolioField {
+                AppField {
                     id: aiModelField
                     Layout.fillWidth: true
                     label: qsTr("AI Model (optional)")
@@ -434,12 +434,12 @@ Dialog {
                 wrapMode: Text.WordWrap
             }
 
-            FolioSwitch {
+            AppSwitch {
                 id: aiAutoFillSwitch
                 text: qsTr("Auto-fill with AI after scanning")
             }
 
-            FolioField {
+            AppField {
                 id: aiEndpointField
                 Layout.fillWidth: true
                 visible: dialog.selectedAiProvider === "openai" || aiEndpointField.text.trim().length > 0
@@ -447,7 +447,7 @@ Dialog {
                 placeholderText: "http://127.0.0.1:11434/v1"
             }
 
-            FolioField {
+            AppField {
                 id: aiApiKeyField
                 Layout.fillWidth: true
                 visible: dialog.selectedAiProvider === "openai"
@@ -487,12 +487,12 @@ Dialog {
 
             Item { Layout.fillWidth: true }
 
-            FolioButton {
+            AppButton {
                 text: qsTr("Cancel")
                 variant: "secondary"
                 onClicked: dialog.reject()
             }
-            FolioButton {
+            AppButton {
                 text: qsTr("Save")
                 variant: "primary"
                 onClicked: dialog.accept()

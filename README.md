@@ -1,6 +1,8 @@
-# Folio
+# Papertray
 
-![Folio](screenshot.png)
+[![CI](https://github.com/tianshanghong/papertray/actions/workflows/ci.yml/badge.svg)](https://github.com/tianshanghong/papertray/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
+![Papertray](screenshot.png)
 
 A fast, lightweight Linux desktop app and CLI to scan, enhance, OCR, AI-name, split, and archive paper letters, bills, and contracts.
 
@@ -42,7 +44,7 @@ A fast, lightweight Linux desktop app and CLI to scan, enhance, OCR, AI-name, sp
 
 ## Configuration
 
-Settings are stored in `~/.config/folio/settings.json` (defaulting to `~/Documents/Archive`).
+Settings are stored in `~/.config/papertray/settings.json` (defaulting to `~/Documents/Archive`).
 
 Open **Settings** (`Ctrl+,`) to configure:
 - **Archive Destination**: A local folder path or an SMB URI (`smb://server/share/folder`).
@@ -54,25 +56,27 @@ Open **Settings** (`Ctrl+,`) to configure:
 
 ## Headless CLI
 
-Folio also provides scriptable CLI commands without opening a window:
+Papertray also provides scriptable CLI commands without opening a window:
 
 ```sh
-folio scanners --json
-folio status --json
-folio scan --source ADF --size Letter --enhance document --deskew --skip-blank --subject "Lease Agreement" --sender "Northwind Properties" --json
-folio archive ./scan.pdf --date 2026-11-29 --subject "Invoice" --sender "City Water" --optimize 2 --json
-folio skill install
+papertray scanners --json
+papertray status --json
+papertray scan --source ADF --size Letter --enhance document --deskew --skip-blank --subject "Lease Agreement" --sender "Northwind Properties" --json
+papertray archive ./scan.pdf --date 2026-11-29 --subject "Invoice" --sender "City Water" --optimize 2 --json
+papertray skill install
 ```
 
 ## Build & Install
 
 ```sh
+git clone https://github.com/tianshanghong/papertray.git
+cd papertray
 ./bin/build
 ./bin/test
 ./bin/install   # Arch Linux (builds and installs PKGBUILD)
 ```
 
-For non-Arch distros, build with `qmake6` (`./bin/build`) and install the `build/folio` binary alongside `pkgbuild/folio.desktop` and `pkgbuild/folio.svg`.
+For non-Arch distros, build with `qmake6` (`./bin/build`) and install the `build/papertray` binary alongside `pkgbuild/papertray.desktop` and `pkgbuild/papertray.svg`.
 
 ### Dependencies
 

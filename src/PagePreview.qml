@@ -55,7 +55,7 @@ Rectangle {
                     Layout.fillWidth: true
                 }
 
-                FolioButton {
+                AppButton {
                     text: {
                         var _l = translator.language
                         return backend.selectedStartsNewDoc
@@ -72,7 +72,7 @@ Rectangle {
                     onClicked: backend.toggleSplitAtPage(backend.selectedPageIndex)
                 }
 
-                FolioButton {
+                AppButton {
                     text: {
                         var _l = translator.language
                         return stage.compact ? "✦" : qsTr("Enhance")
@@ -85,7 +85,7 @@ Rectangle {
                     onClicked: stage.toggleEnhanceBar()
                 }
 
-                FolioButton {
+                AppButton {
                     text: stage.compact ? "↺" : qsTr("Rotate Left")
                     variant: "ghost"
                     compact: true
@@ -94,7 +94,7 @@ Rectangle {
                     onClicked: backend.rotatePage(backend.selectedPageIndex, -90)
                 }
 
-                FolioButton {
+                AppButton {
                     text: stage.compact ? "↻" : qsTr("Rotate Right")
                     variant: "ghost"
                     compact: true
@@ -103,7 +103,7 @@ Rectangle {
                     onClicked: backend.rotatePage(backend.selectedPageIndex, 90)
                 }
 
-                FolioButton {
+                AppButton {
                     text: stage.compact ? "✕" : qsTr("Delete")
                     variant: "danger"
                     compact: true
@@ -151,7 +151,7 @@ Rectangle {
                         anchors.centerIn: parent
                         spacing: 3
 
-                        FolioButton {
+                        AppButton {
                             anchors.verticalCenter: parent.verticalCenter
                             text: qsTr("Deskew")
                             variant: "secondary"
@@ -162,7 +162,7 @@ Rectangle {
                             onClicked: backend.autoDeskewPage(backend.selectedPageIndex)
                         }
 
-                        FolioButton {
+                        AppButton {
                             anchors.verticalCenter: parent.verticalCenter
                             text: "−"
                             variant: "ghost"
@@ -252,7 +252,7 @@ Rectangle {
                             }
                         }
 
-                        FolioButton {
+                        AppButton {
                             anchors.verticalCenter: parent.verticalCenter
                             text: "+"
                             variant: "ghost"
@@ -281,7 +281,7 @@ Rectangle {
                                    : "#8c8e9b"
                         }
 
-                        FolioButton {
+                        AppButton {
                             anchors.verticalCenter: parent.verticalCenter
                             visible: Math.abs(backend.selectedPageFineAngle) >= 0.05
                             text: "0°"
@@ -310,7 +310,7 @@ Rectangle {
                         anchors.centerIn: parent
                         spacing: 2
 
-                        FolioButton {
+                        AppButton {
                             text: qsTr("Original")
                             variant: "segment"
                             compact: true
@@ -319,7 +319,7 @@ Rectangle {
                             enabled: !backend.busy && backend.selectedPageIndex >= 0
                             onClicked: backend.setPageEnhanceMode(backend.selectedPageIndex, "none")
                         }
-                        FolioButton {
+                        AppButton {
                             text: qsTr("Whiten")
                             variant: "segment"
                             compact: true
@@ -328,7 +328,7 @@ Rectangle {
                             enabled: !backend.busy && backend.selectedPageIndex >= 0
                             onClicked: backend.setPageEnhanceMode(backend.selectedPageIndex, "document")
                         }
-                        FolioButton {
+                        AppButton {
                             text: qsTr("Crisp B&W")
                             variant: "segment"
                             compact: true
@@ -341,7 +341,7 @@ Rectangle {
                 }
 
                 // Batch actions
-                FolioButton {
+                AppButton {
                     visible: backend.pageCount > 1
                     text: qsTr("Apply All")
                     variant: "secondary"
@@ -351,7 +351,7 @@ Rectangle {
                     onClicked: backend.applyEnhanceModeToAll(backend.selectedPageEnhanceMode)
                 }
 
-                FolioButton {
+                AppButton {
                     visible: backend.pageCount > 1
                     text: qsTr("Deskew All")
                     variant: "secondary"
@@ -361,7 +361,7 @@ Rectangle {
                     onClicked: backend.autoDeskewAllPages()
                 }
 
-                FolioButton {
+                AppButton {
                     visible: backend.pageCount > 0
                     text: qsTr("Remove Blanks")
                     variant: "secondary"
@@ -404,7 +404,7 @@ Rectangle {
                     Layout.fillWidth: true
                     spacing: 6
 
-                    FolioButton {
+                    AppButton {
                         text: backend.reverseBackOrder
                               ? qsTr("Back order: Reversed")
                               : qsTr("Back order: Forward")
@@ -414,7 +414,7 @@ Rectangle {
                         onClicked: backend.reverseBackOrder = !backend.reverseBackOrder
                     }
 
-                    FolioButton {
+                    AppButton {
                         text: qsTr("Scan Back Sides")
                         variant: "primary"
                         compact: true
@@ -422,7 +422,7 @@ Rectangle {
                         onClicked: backend.scanBackSidesAndInterleave()
                     }
 
-                    FolioButton {
+                    AppButton {
                         text: qsTr("Keep 1-Sided")
                         variant: "ghost"
                         compact: true
@@ -519,14 +519,14 @@ Rectangle {
                     Layout.alignment: Qt.AlignHCenter
                     spacing: 10
 
-                    FolioButton {
+                    AppButton {
                         text: qsTr("Scan")
                         variant: "primary"
                         enabled: !backend.busy && backend.scanners.length > 0
                         onClicked: backend.scan()
                     }
 
-                    FolioButton {
+                    AppButton {
                         text: qsTr("Import")
                         variant: "secondary"
                         enabled: !backend.busy

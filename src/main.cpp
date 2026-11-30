@@ -1,4 +1,4 @@
-// Folio — scan, OCR, name, and archive letters and contracts.
+// Papertray — scan, OCR, name, and archive letters and contracts.
 
 #include <QGuiApplication>
 #include <QIcon>
@@ -18,15 +18,15 @@ int main(int argc, char *argv[]) {
         qputenv("QT_QPA_PLATFORM", "offscreen");
 
     QGuiApplication app(argc, argv);
-    app.setApplicationName(QStringLiteral("folio"));
+    app.setApplicationName(QStringLiteral("papertray"));
     app.setApplicationVersion(QStringLiteral("0.5.2"));
 
     if (headless)
         return runHeadlessCli(app);
 
-    // Matches the window to folio.desktop so the compositor and launcher apply its icon.
-    app.setDesktopFileName(QStringLiteral("folio"));
-    app.setWindowIcon(QIcon::fromTheme(QStringLiteral("folio")));
+    // Matches the window to papertray.desktop so the compositor and launcher apply its icon.
+    app.setDesktopFileName(QStringLiteral("papertray"));
+    app.setWindowIcon(QIcon::fromTheme(QStringLiteral("papertray")));
 
     QQuickStyle::setStyle(QStringLiteral("Material"));
 

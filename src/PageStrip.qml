@@ -39,7 +39,7 @@ Rectangle {
                     elide: Text.ElideRight
                 }
 
-                FolioButton {
+                AppButton {
                     text: qsTr("✦ Split")
                     variant: "secondary"
                     compact: true
@@ -49,7 +49,7 @@ Rectangle {
                     onClicked: backend.autoSplitWithAi()
                 }
 
-                FolioButton {
+                AppButton {
                     text: qsTr("Clear")
                     variant: "ghost"
                     compact: true
@@ -182,7 +182,7 @@ Rectangle {
                                 Layout.fillWidth: true
                                 spacing: 2
 
-                                FolioButton {
+                                AppButton {
                                     text: "↑"
                                     variant: "ghost"
                                     compact: true
@@ -192,7 +192,7 @@ Rectangle {
                                     enabled: !backend.busy && index > 0
                                     onClicked: backend.movePage(index, index - 1)
                                 }
-                                FolioButton {
+                                AppButton {
                                     text: "↓"
                                     variant: "ghost"
                                     compact: true
@@ -202,7 +202,7 @@ Rectangle {
                                     enabled: !backend.busy && index + 1 < backend.pageCount
                                     onClicked: backend.movePage(index, index + 1)
                                 }
-                                FolioButton {
+                                AppButton {
                                     text: "↻"
                                     variant: "ghost"
                                     compact: true
@@ -212,7 +212,7 @@ Rectangle {
                                     enabled: !backend.busy
                                     onClicked: backend.rotatePage(index, 90)
                                 }
-                                FolioButton {
+                                AppButton {
                                     text: "✂"
                                     variant: "ghost"
                                     compact: true
@@ -226,7 +226,7 @@ Rectangle {
                                     onClicked: backend.toggleSplitAtPage(index)
                                 }
                                 Item { Layout.fillWidth: true }
-                                FolioButton {
+                                AppButton {
                                     text: "✕"
                                     variant: "danger"
                                     compact: true
@@ -274,7 +274,7 @@ Rectangle {
 
                 Item { Layout.fillHeight: true }
 
-                FolioButton {
+                AppButton {
                     Layout.fillWidth: true
                     text: qsTr("✦ Split")
                     variant: "secondary"
@@ -285,7 +285,7 @@ Rectangle {
                     onClicked: backend.autoSplitWithAi()
                 }
 
-                FolioButton {
+                AppButton {
                     Layout.fillWidth: true
                     text: qsTr("Clear")
                     variant: "ghost"
@@ -400,7 +400,7 @@ Rectangle {
                             Layout.fillWidth: true
                             spacing: 1
 
-                            FolioButton {
+                            AppButton {
                                 text: "←"
                                 variant: "ghost"
                                 compact: true
@@ -410,7 +410,7 @@ Rectangle {
                                 enabled: !backend.busy && index > 0
                                 onClicked: backend.movePage(index, index - 1)
                             }
-                            FolioButton {
+                            AppButton {
                                 text: "→"
                                 variant: "ghost"
                                 compact: true
@@ -420,7 +420,7 @@ Rectangle {
                                 enabled: !backend.busy && index + 1 < backend.pageCount
                                 onClicked: backend.movePage(index, index + 1)
                             }
-                            FolioButton {
+                            AppButton {
                                 text: "↻"
                                 variant: "ghost"
                                 compact: true
@@ -431,7 +431,7 @@ Rectangle {
                                 onClicked: backend.rotatePage(index, 90)
                             }
                             Item { Layout.fillWidth: true }
-                            FolioButton {
+                            AppButton {
                                 text: "✕"
                                 variant: "danger"
                                 compact: true

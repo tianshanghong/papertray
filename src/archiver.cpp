@@ -518,7 +518,7 @@ bool Archiver::assemblePdf(const QList<PageItem> &pages, const QString &outputPa
     QFile::remove(tempPath);
 
     QPdfWriter writer(tempPath);
-    writer.setCreator(QStringLiteral("Folio"));
+    writer.setCreator(QStringLiteral("Papertray"));
     writer.setResolution(300);
 
     QPainter painter;
@@ -919,7 +919,7 @@ bool Archiver::copyFileAtomically(const QString &srcPath, const QString &dstPath
         return false;
     }
 
-    const QString tempTarget = targetInfo.dir().filePath(QStringLiteral(".folio.tmp.%1.part")
+    const QString tempTarget = targetInfo.dir().filePath(QStringLiteral(".papertray.tmp.%1.part")
                                                              .arg(QDateTime::currentMSecsSinceEpoch()));
     QFile::remove(tempTarget);
     if (!QFile::copy(srcPath, tempTarget)) {

@@ -290,7 +290,7 @@ public:
     static QString preOcrCacheKey(const PageItem &page, const OcrOptions &opts);
     static QString preOcrCacheKey(const PageItem &page, const QString &ocrLang, bool ocrClean);
     QString configFilePath() const { return m_configFilePath; }
-    static QString defaultArchivePath() { return FolioSettings::defaultArchivePath(); }
+    static QString defaultArchivePath() { return AppSettings::defaultArchivePath(); }
 
 signals:
     void scannersChanged();
@@ -408,7 +408,7 @@ private:
     PickerPurpose m_pickerPurpose = PickerPurpose::ImportFiles;
     Scanner m_scanner;
 
-    FolioSettings m_settings;
+    AppSettings m_settings;
     Workspace m_workspace;
 
     QList<ScannerDevice> m_scanners;

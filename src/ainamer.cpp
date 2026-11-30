@@ -319,7 +319,7 @@ QString g_agyFastModel;
 QString agyFastModelCachePath() {
     QString cacheDir = QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
     if (cacheDir.trimmed().isEmpty())
-        cacheDir = QDir::homePath() + QStringLiteral("/.cache/folio");
+        cacheDir = QDir::homePath() + QStringLiteral("/.cache/papertray");
     return QDir(cacheDir).filePath(QStringLiteral("agy-fast-model.txt"));
 }
 

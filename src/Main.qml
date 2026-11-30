@@ -10,7 +10,7 @@ ApplicationWindow {
     minimumWidth: 640
     minimumHeight: 520
     visible: true
-    title: qsTr("Folio")
+    title: qsTr("Papertray")
     color: "#0e0e10"
 
     Material.theme: Material.Dark
@@ -237,7 +237,7 @@ ApplicationWindow {
                     anchors.rightMargin: 12
                     spacing: 6
 
-                    FolioCombo {
+                    AppCombo {
                         id: scannerCombo
                         Layout.fillWidth: true
                         Layout.maximumWidth: 270
@@ -265,7 +265,7 @@ ApplicationWindow {
                         }
                     }
 
-                    FolioButton {
+                    AppButton {
                         text: "↻"
                         variant: "ghost"
                         compact: true
@@ -279,7 +279,7 @@ ApplicationWindow {
                         Layout.minimumWidth: 4
                     }
 
-                    FolioButton {
+                    AppButton {
                         text: backend.scanning
                               ? qsTr("Cancel")
                               : (backend.awaitingBackSides ? qsTr("Scan Backs") : qsTr("Scan"))
@@ -294,21 +294,21 @@ ApplicationWindow {
                         }
                     }
 
-                    FolioButton {
+                    AppButton {
                         text: qsTr("Import")
                         variant: "secondary"
                         enabled: !backend.busy
                         onClicked: backend.openImportDialog()
                     }
 
-                    FolioButton {
+                    AppButton {
                         text: win.width < 680 ? "⚙\uFE0E" : qsTr("Settings")
                         variant: "ghost"
                         tooltipText: qsTr("Settings")
                         onClicked: settingsDialog.openWithCurrent()
                     }
 
-                    FolioButton {
+                    AppButton {
                         text: "?"
                         variant: "ghost"
                         compact: true
@@ -355,7 +355,7 @@ ApplicationWindow {
                             anchors.centerIn: parent
                             spacing: 2
 
-                            FolioButton {
+                            AppButton {
                                 text: qsTr("Flatbed")
                                 variant: "segment"
                                 compact: true
@@ -363,7 +363,7 @@ ApplicationWindow {
                                 enabled: !backend.busy && backend.hasFlatbed
                                 onClicked: backend.scanSource = "Flatbed"
                             }
-                            FolioButton {
+                            AppButton {
                                 text: qsTr("ADF")
                                 variant: "segment"
                                 compact: true
@@ -388,7 +388,7 @@ ApplicationWindow {
                             anchors.centerIn: parent
                             spacing: 2
 
-                            FolioButton {
+                            AppButton {
                                 text: qsTr("1-Sided")
                                 variant: "segment"
                                 compact: true
@@ -396,7 +396,7 @@ ApplicationWindow {
                                 enabled: !backend.busy
                                 onClicked: backend.manualDuplexMode = false
                             }
-                            FolioButton {
+                            AppButton {
                                 text: qsTr("2-Sided")
                                 variant: "segment"
                                 compact: true
@@ -421,7 +421,7 @@ ApplicationWindow {
                             anchors.centerIn: parent
                             spacing: 2
 
-                            FolioButton {
+                            AppButton {
                                 text: qsTr("Color")
                                 variant: "segment"
                                 compact: true
@@ -429,7 +429,7 @@ ApplicationWindow {
                                 enabled: !backend.busy && backend.supportsColor
                                 onClicked: backend.scanMode = "Color"
                             }
-                            FolioButton {
+                            AppButton {
                                 text: qsTr("Gray")
                                 variant: "segment"
                                 compact: true
@@ -440,7 +440,7 @@ ApplicationWindow {
                         }
                     }
 
-                    FolioCombo {
+                    AppCombo {
                         id: dpiCombo
                         compact: true
                         width: 96
@@ -466,7 +466,7 @@ ApplicationWindow {
                         }
                     }
 
-                    FolioCombo {
+                    AppCombo {
                         id: pageSizeCombo
                         compact: true
                         width: 94
@@ -492,7 +492,7 @@ ApplicationWindow {
                         }
                     }
 
-                    FolioButton {
+                    AppButton {
                         text: qsTr("Scan Backs")
                         variant: "secondary"
                         compact: true
@@ -501,7 +501,7 @@ ApplicationWindow {
                         onClicked: backend.scanBackSidesAndInterleave()
                     }
 
-                    FolioButton {
+                    AppButton {
                         text: qsTr("Combine Sides")
                         variant: "ghost"
                         compact: true
@@ -640,12 +640,12 @@ ApplicationWindow {
 
                     Item { Layout.fillWidth: true }
 
-                    FolioButton {
+                    AppButton {
                         text: qsTr("Cancel")
                         variant: "secondary"
                         onClicked: confirmDialog.reject()
                     }
-                    FolioButton {
+                    AppButton {
                         text: confirmDialog.mode === "quit" ? qsTr("Quit") : qsTr("Clear")
                         variant: "danger"
                         onClicked: confirmDialog.accept()

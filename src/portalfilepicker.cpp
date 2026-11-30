@@ -133,7 +133,7 @@ void PortalFilePicker::sendPortalRequest(RequestKind kind, const QString &method
     }
 
     m_requestKind = kind;
-    const QString token = QStringLiteral("folio_%1_%2")
+    const QString token = QStringLiteral("papertray_%1_%2")
                               .arg(QCoreApplication::applicationPid())
                               .arg(++m_counter);
     QString sender = bus.baseService();

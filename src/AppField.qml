@@ -75,7 +75,7 @@ ColumnLayout {
             }
         }
 
-        FolioButton {
+        AppButton {
             visible: field.trailingText.length > 0
             text: field.trailingText
             variant: "secondary"

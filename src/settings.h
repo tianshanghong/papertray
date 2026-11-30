@@ -7,8 +7,8 @@
 #include <QStringList>
 #include <QVariantMap>
 
-// Persistent Folio configuration, normalization, and OCR option builder.
-struct FolioSettings {
+// Persistent Papertray configuration, normalization, and OCR option builder.
+struct AppSettings {
     QString archiveDestination;
     QString defaultSubfolder;
     QString namingTemplate = QStringLiteral("{date}_{subject}_{sender}");

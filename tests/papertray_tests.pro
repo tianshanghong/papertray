@@ -1,6 +1,6 @@
 QT += core gui qml quick quickcontrols2 testlib dbus network
 CONFIG += c++17 testcase
-TARGET = folio_tests
+TARGET = papertray_tests
 TEMPLATE = app
 
 INCLUDEPATH += ../src
@@ -19,7 +19,7 @@ HEADERS += \
     ../src/workspace.h
 
 SOURCES += \
-    folio_tests.cpp \
+    papertray_tests.cpp \
     ../src/ainamer.cpp \
     ../src/archiver.cpp \
     ../src/backend.cpp \

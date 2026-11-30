@@ -34,7 +34,7 @@ Rectangle {
                     elide: Text.ElideRight
                 }
 
-                FolioButton {
+                AppButton {
                     text: qsTr("✦ AI")
                     variant: "secondary"
                     compact: true
@@ -157,7 +157,7 @@ Rectangle {
                                 elide: Text.ElideRight
                             }
 
-                            FolioButton {
+                            AppButton {
                                 text: "‹"
                                 variant: "ghost"
                                 compact: true
@@ -168,7 +168,7 @@ Rectangle {
                                 onClicked: backend.selectDocument(backend.activeDocumentIndex - 1)
                             }
 
-                            FolioButton {
+                            AppButton {
                                 text: "›"
                                 variant: "ghost"
                                 compact: true
@@ -179,7 +179,7 @@ Rectangle {
                                 onClicked: backend.selectDocument(backend.activeDocumentIndex + 1)
                             }
 
-                            FolioButton {
+                            AppButton {
                                 text: qsTr("Merge All")
                                 variant: "ghost"
                                 compact: true
@@ -194,7 +194,7 @@ Rectangle {
 
                             Repeater {
                                 model: backend.documentsModel
-                                delegate: FolioButton {
+                                delegate: AppButton {
                                     text: "#" + modelData.docNumber + " · " + modelData.pageRangeLabel
                                     variant: "secondary"
                                     compact: true
@@ -207,7 +207,7 @@ Rectangle {
                     }
                 }
 
-                FolioField {
+                AppField {
                     Layout.fillWidth: true
                     label: qsTr("Date")
                     placeholderText: "YYYY-MM-DD"
@@ -217,7 +217,7 @@ Rectangle {
                     onTrailingClicked: backend.resetDateToToday()
                 }
 
-                FolioField {
+                AppField {
                     Layout.fillWidth: true
                     label: qsTr("Title")
                     placeholderText: qsTr("Lease Agreement, Bank Statement...")
@@ -225,7 +225,7 @@ Rectangle {
                     onTextEdited: function(v) { backend.subject = v }
                 }
 
-                FolioField {
+                AppField {
                     Layout.fillWidth: true
                     label: qsTr("From / Party")
                     placeholderText: qsTr("Organization, sender, or counterparty")
@@ -241,7 +241,7 @@ Rectangle {
 
                     Repeater {
                         model: backend.recentSenders.slice(0, 6)
-                        delegate: FolioButton {
+                        delegate: AppButton {
                             text: modelData
                             variant: "secondary"
                             compact: true
@@ -308,7 +308,7 @@ Rectangle {
                                 Layout.fillWidth: true
                             }
 
-                            FolioButton {
+                            AppButton {
                                 text: qsTr("Change")
                                 variant: "ghost"
                                 compact: true
@@ -328,7 +328,7 @@ Rectangle {
                             Layout.fillWidth: true
                             spacing: 6
 
-                            FolioCombo {
+                            AppCombo {
                                 id: subfolderCombo
                                 Layout.fillWidth: true
                                 compact: true
@@ -362,7 +362,7 @@ Rectangle {
                                 }
                             }
 
-                            FolioButton {
+                            AppButton {
                                 text: "↻"
                                 variant: "ghost"
                                 compact: true
@@ -371,7 +371,7 @@ Rectangle {
                                 onClicked: backend.refreshSubfolders()
                             }
 
-                            FolioButton {
+                            AppButton {
                                 text: "+"
                                 variant: "ghost"
                                 compact: true
@@ -386,7 +386,7 @@ Rectangle {
                             spacing: 6
                             visible: panel.showNewFolderRow
 
-                            FolioField {
+                            AppField {
                                 id: newFolderField
                                 Layout.fillWidth: true
                                 compact: true
@@ -394,7 +394,7 @@ Rectangle {
                                 onAccepted: createFolderBtn.clicked()
                             }
 
-                            FolioButton {
+                            AppButton {
                                 id: createFolderBtn
                                 text: qsTr("Create")
                                 variant: "secondary"
@@ -448,7 +448,7 @@ Rectangle {
                         }
                     }
 
-                    FolioSwitch {
+                    AppSwitch {
                         checked: backend.ocrEnabled
                         enabled: !backend.busy
                         onToggled: backend.ocrEnabled = checked
@@ -498,7 +498,7 @@ Rectangle {
                             wrapMode: Text.WordWrap
                         }
 
-                        FolioButton {
+                        AppButton {
                             text: qsTr("Open in Files to Sign In")
                             variant: "secondary"
                             compact: true
@@ -536,7 +536,7 @@ Rectangle {
                             spacing: 6
                             visible: backend.lastArchivedLocation.length > 0 || backend.lastExportedPdfPath.length > 0
 
-                            FolioButton {
+                            AppButton {
                                 text: qsTr("Open Archive Folder")
                                 variant: "secondary"
                                 compact: true
@@ -544,7 +544,7 @@ Rectangle {
                                 onClicked: backend.openLastArchived()
                             }
 
-                            FolioButton {
+                            AppButton {
                                 text: qsTr("Copy PDF")
                                 variant: "secondary"
                                 compact: true
@@ -583,7 +583,7 @@ Rectangle {
                     Layout.fillWidth: true
                     spacing: 6
 
-                    FolioButton {
+                    AppButton {
                         Layout.fillWidth: true
                         text: qsTr("Copy PDF")
                         variant: "secondary"
@@ -593,7 +593,7 @@ Rectangle {
                         onClicked: backend.copyDocumentPdfToClipboard()
                     }
 
-                    FolioButton {
+                    AppButton {
                         Layout.fillWidth: true
                         text: qsTr("Save As...")
                         variant: "secondary"
@@ -608,7 +608,7 @@ Rectangle {
                     Layout.fillWidth: true
                     implicitHeight: 38
 
-                    FolioButton {
+                    AppButton {
                         anchors.fill: parent
                         visible: backend.documentCount <= 1
                         text: qsTr("Archive PDF")
@@ -623,7 +623,7 @@ Rectangle {
                         spacing: 8
                         visible: backend.documentCount > 1
 
-                        FolioButton {
+                        AppButton {
                             text: qsTr("This Only")
                             variant: "secondary"
                             enabled: !backend.busy && backend.pageCount > 0
@@ -631,7 +631,7 @@ Rectangle {
                             onClicked: backend.archiveDocument()
                         }
 
-                        FolioButton {
+                        AppButton {
                             Layout.fillWidth: true
                             text: {
                                 var _l = translator.language

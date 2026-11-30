@@ -13,18 +13,18 @@
 #include <algorithm>
 #include <cmath>
 
-QString FolioSettings::defaultConfigDirectory() {
-    return QStandardPaths::writableLocation(QStandardPaths::ConfigLocation) + QStringLiteral("/folio");
+QString AppSettings::defaultConfigDirectory() {
+    return QStandardPaths::writableLocation(QStandardPaths::ConfigLocation) + QStringLiteral("/papertray");
 }
 
-QString FolioSettings::defaultArchivePath() {
+QString AppSettings::defaultArchivePath() {
     QString docs = QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
     if (docs.isEmpty())
         docs = QDir::homePath() + QStringLiteral("/Documents");
     return QDir(docs).filePath(QStringLiteral("Archive"));
 }
 
-QString FolioSettings::normalizeCleanMode(const QString &mode) {
+QString AppSettings::normalizeCleanMode(const QString &mode) {
     const QString m = mode.trimmed().toLower();
     if (m == QStringLiteral("off") || m == QStringLiteral("none") || m == QStringLiteral("false"))
         return QStringLiteral("off");
@@ -33,7 +33,7 @@ QString FolioSettings::normalizeCleanMode(const QString &mode) {
     return QStringLiteral("ocr");
 }
 
-void FolioSettings::resetToDefaults() {
+void AppSettings::resetToDefaults() {
     archiveDestination = defaultArchivePath();
     defaultSubfolder.clear();
     namingTemplate = QStringLiteral("{date}_{subject}_{sender}");
@@ -66,7 +66,7 @@ void FolioSettings::resetToDefaults() {
     recentSenders.clear();
 }
 
-bool FolioSettings::loadFromFile(const QString &filePath) {
+bool AppSettings::loadFromFile(const QString &filePath) {
     resetToDefaults();
 
     QFile file(filePath);
@@ -150,7 +150,7 @@ bool FolioSettings::loadFromFile(const QString &filePath) {
     return true;
 }
 
-bool FolioSettings::saveToFile(const QString &filePath) const {
+bool AppSettings::saveToFile(const QString &filePath) const {
     const QFileInfo info(filePath);
     QDir().mkpath(info.absolutePath());
 
@@ -207,7 +207,7 @@ bool FolioSettings::saveToFile(const QString &filePath) const {
     return true;
 }
 
-void FolioSettings::applyVariantMap(const QVariantMap &map) {
+void AppSettings::applyVariantMap(const QVariantMap &map) {
     const QString trimmedDest = map.value(QStringLiteral("archiveDestination")).toString().trimmed();
     archiveDestination = trimmedDest.isEmpty() ? defaultArchivePath() : trimmedDest;
     defaultSubfolder = map.value(QStringLiteral("defaultSubfolder")).toString().trimmed();
@@ -257,7 +257,7 @@ void FolioSettings::applyVariantMap(const QVariantMap &map) {
         aiAutoFillOnScan = map.value(QStringLiteral("aiAutoFillOnScan")).toBool();
 }
 
-void FolioSettings::recordRecentSender(const QString &senderName) {
+void AppSettings::recordRecentSender(const QString &senderName) {
     const QString clean = senderName.trimmed();
     if (clean.isEmpty())
         return;
@@ -267,7 +267,7 @@ void FolioSettings::recordRecentSender(const QString &senderName) {
         recentSenders.removeLast();
 }
 
-OcrOptions FolioSettings::baseOcrOptions(int jobs) const {
+OcrOptions AppSettings::baseOcrOptions(int jobs) const {
     OcrOptions opts;
     opts.language = ocrLanguage.trimmed().isEmpty() ? Archiver::detectDefaultOcrLang() : ocrLanguage.trimmed();
     opts.autoRotate = ocrAutoRotate;
@@ -278,13 +278,13 @@ OcrOptions FolioSettings::baseOcrOptions(int jobs) const {
     return opts;
 }
 
-OcrOptions FolioSettings::ocrOptionsForPage(const PageItem &page, int jobs) const {
+OcrOptions AppSettings::ocrOptionsForPage(const PageItem &page, int jobs) const {
     OcrOptions opts = baseOcrOptions(jobs);
     opts.deskew = ocrDeskew && (std::abs(PageEnhancer::clampFineAngle(page.fineAngle)) < 0.05);
     return opts;
 }
 
-OcrOptions FolioSettings::ocrOptionsForPages(const QList<PageItem> &pages, int jobs) const {
+OcrOptions AppSettings::ocrOptionsForPages(const QList<PageItem> &pages, int jobs) const {
     OcrOptions opts = baseOcrOptions(jobs);
     const bool anyFineAngle = std::any_of(pages.cbegin(), pages.cend(), [](const PageItem &p) {
         return std::abs(PageEnhancer::clampFineAngle(p.fineAngle)) >= 0.05;
