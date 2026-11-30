@@ -6,10 +6,10 @@ Scan, OCR, name, and archive letters and contracts on [Omarchy](https://omarchy.
 
 ## Features
 
-- **Direct SANE scanning**: Discovers USB and network (`sane-airscan` / eSCL / WSD) scanners with Flatbed, ADF batch scanning, Color/Gray mode, and DPI selection.
-- **Manual duplex helper**: Scan front sides from an ADF, flip the stack, and click **Scan Backs** (`Shift+Space`) or **Combine Sides** (`I`) to interleave pages in order.
+- **Direct SANE scanning**: Discovers USB and network (`sane-airscan` / eSCL / WSD) scanners with Flatbed, ADF batch scanning, Color/Gray mode, DPI, and Page Size (`Auto`, `Letter`, `A4`, `A5`, `Legal`) selection.
+- **Guided 2-step manual duplex**: Switch to **2-Sided** for single-sided ADF feeders — scan front pages, flip the stack, and follow the on-screen prompt to scan backs and interleave pages automatically (with reversed or forward stack order).
 - **Page preparation**: Drag-and-drop or import existing PDFs and images, preview pages, rotate, reorder, delete, and undo/redo (`Ctrl+Z` / `Ctrl+Shift+Z`).
-- **Structured naming**: Live filename preview using configurable templates (default `{date}_{subject}_{sender}` → `YYYY-MM-DD_Subject_Sender.pdf`) with recent sender quick-chips.
+- **AI auto-naming & structured templates**: Click **✦ AI** (`Ctrl+G`) to extract document text locally and auto-fill **Date**, **Title**, and **From / Party** using Ollama, OpenAI-compatible APIs, or installed `claude` / `codex` CLIs, rendered via live filename templates (`{date}_{subject}_{sender}` / `{date}_{title}_{party}`).
 - **Searchable PDF/A OCR**: Automatically deskews, rotates, cleans, and embeds multi-language OCR text layers using `ocrmypdf`.
 - **Local & SMB archiving**: Archive directly to any local directory or `smb://server/share/folder` (auto-mounting via `gio` and desktop keyring credentials), with subfolder browsing/creation, non-clobbering collision handling, and size verification.
 - **Omarchy native**: Live theme accent, Hyprland corner rounding, live language switching across Omarchy locales, and native `xdg-desktop-portal` file dialogs.
@@ -18,9 +18,10 @@ Scan, OCR, name, and archive letters and contracts on [Omarchy](https://omarchy.
 
 | Shortcut | Action |
 |---|---|
-| `Space` | Scan pages |
+| `Space` | Scan pages (or scan backs in Step 2 of 2-Sided mode) |
 | `Shift + Space` | Scan back sides and interleave |
 | `Ctrl + O` | Import PDF or images |
+| `Ctrl + G` | Auto-fill Date, Title, and From / Party with AI |
 | `Ctrl + Return` | Archive PDF |
 | `[` / `]` | Rotate selected page left / right |
 | `Up` / `Down` | Select previous / next page |
@@ -38,8 +39,9 @@ Settings are stored in `~/.config/folio/settings.json` (defaulting to `~/Documen
 Open **Settings** (`Ctrl+,`) to configure:
 - **Archive Destination**: A local folder path or an SMB URI (`smb://server/share/folder`).
 - **Default Subfolder**: Optional subfolder automatically selected on startup.
-- **Filename Template**: Defaults to `{date}_{subject}_{sender}` (supports `{date}`, `{subject}`, `{sender}`).
+- **Filename Template**: Defaults to `{date}_{subject}_{sender}` (supports `{date}`, `{title}` / `{subject}`, `{party}` / `{sender}`).
 - **OCR Options**: Toggle OCR on/off, configure Tesseract languages (e.g., `chi_sim+eng`), and background cleaning.
+- **AI Auto-Naming**: Choose `Auto (Ollama / CLI)`, `Claude CLI`, `Codex CLI`, or any `OpenAI / Ollama API` endpoint and model.
 
 ## Headless CLI
 
@@ -48,7 +50,7 @@ Folio also provides scriptable CLI commands without opening a window:
 ```sh
 folio scanners --json
 folio status --json
-folio scan --source ADF --subject "Lease Agreement" --sender "Northwind Properties" --json
+folio scan --source ADF --size Letter --subject "Lease Agreement" --sender "Northwind Properties" --json
 folio archive ./scan.pdf --date 2026-11-29 --subject "Invoice" --sender "City Water" --json
 folio skill install
 ```

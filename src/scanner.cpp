@@ -198,7 +198,54 @@ ScannerOptions Scanner::parseDeviceOptions(const QString &output) {
         }
     }
 
+    // Parse -x 0..215.9mm and -y 0..296.926mm geometry limits
+    const QRegularExpression xRe(QStringLiteral(R"re(-x\s+[\d.]+\.\.([\d.]+)mm)re"));
+    const QRegularExpression yRe(QStringLiteral(R"re(-y\s+[\d.]+\.\.([\d.]+)mm)re"));
+    const auto xm = xRe.match(output);
+    const auto ym = yRe.match(output);
+    if (xm.hasMatch() && ym.hasMatch()) {
+        bool okX = false, okY = false;
+        const double maxX = xm.captured(1).toDouble(&okX);
+        const double maxY = ym.captured(1).toDouble(&okY);
+        if (okX && okY && maxX > 10.0 && maxY > 10.0) {
+            opts.supportsGeometry = true;
+            opts.maxWidthMm = maxX;
+            opts.maxHeightMm = maxY;
+        }
+    }
+
     return opts;
+}
+
+bool Scanner::geometryForPageSize(const QString &pageSize, const ScannerOptions &opts,
+                                  double *widthMmOut, double *heightMmOut) {
+    const QString normalized = pageSize.trimmed().toLower();
+    double w = 0.0, h = 0.0;
+    if (normalized == QStringLiteral("letter")) {
+        w = 215.9;
+        h = 279.4;
+    } else if (normalized == QStringLiteral("a4")) {
+        w = 210.0;
+        h = 297.0;
+    } else if (normalized == QStringLiteral("a5")) {
+        w = 148.0;
+        h = 210.0;
+    } else if (normalized == QStringLiteral("legal")) {
+        w = 215.9;
+        h = 355.6;
+    } else {
+        return false; // "Auto" leaves scanner geometry at hardware/auto defaults.
+    }
+
+    if (opts.supportsGeometry) {
+        w = qMin(w, opts.maxWidthMm);
+        h = qMin(h, opts.maxHeightMm);
+    }
+    if (widthMmOut)
+        *widthMmOut = w;
+    if (heightMmOut)
+        *heightMmOut = h;
+    return true;
 }
 
 void Scanner::discoverDevices(bool includeCameras) {
@@ -271,7 +318,8 @@ void Scanner::probeDeviceOptions(const QString &deviceId) {
 }
 
 void Scanner::scanPages(const QString &deviceId, const QString &sourceOption, bool isAdf,
-                        const QString &modeOption, int dpi, const QString &outputDir) {
+                        const QString &modeOption, int dpi, const QString &pageSize,
+                        const ScannerOptions &opts, const QString &outputDir) {
     if (isBusy()) {
         emit scanFailed(tr("A scan is already in progress."));
         return;
@@ -374,6 +422,14 @@ void Scanner::scanPages(const QString &deviceId, const QString &sourceOption, bo
         QStringLiteral("--resolution"), QString::number(dpi),
         QStringLiteral("--format=png"),
     };
+
+    double widthMm = 0.0, heightMm = 0.0;
+    if (opts.supportsGeometry && geometryForPageSize(pageSize, opts, &widthMm, &heightMm)) {
+        args << QStringLiteral("-l") << QStringLiteral("0")
+             << QStringLiteral("-t") << QStringLiteral("0")
+             << QStringLiteral("-x") << QString::number(widthMm, 'f', 2)
+             << QStringLiteral("-y") << QString::number(heightMm, 'f', 2);
+    }
 
     if (isAdf) {
         args << QStringLiteral("--batch=%1/%2%04d.png").arg(outputDir, m_scanBatchPrefix)

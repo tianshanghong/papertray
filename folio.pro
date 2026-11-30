@@ -1,10 +1,11 @@
-QT += core gui qml quick quickcontrols2 dbus
+QT += core gui qml quick quickcontrols2 dbus network
 
 CONFIG += c++17 release
 TARGET = folio
 TEMPLATE = app
 
 HEADERS += \
+    src/ainamer.h \
     src/archiver.h \
     src/backend.h \
     src/cli.h \
@@ -16,6 +17,7 @@ HEADERS += \
 
 SOURCES += \
     src/main.cpp \
+    src/ainamer.cpp \
     src/archiver.cpp \
     src/backend.cpp \
     src/cli.cpp \

@@ -166,6 +166,7 @@ QProcessEnvironment Archiver::enrichedEnvironment() {
     const QString home = QDir::homePath();
     const QStringList extra{
         home + QStringLiteral("/.local/share/mise/shims"),
+        home + QStringLiteral("/.local/share/mise/command-wrappers/bin"),
         home + QStringLiteral("/.local/bin"),
         QStringLiteral("/usr/local/bin"),
         QStringLiteral("/usr/bin"),
@@ -213,7 +214,9 @@ QString Archiver::formatFilename(const QString &templateStr, const QString &date
     QString out = tpl;
     out.replace(QStringLiteral("{date}"), sDate);
     out.replace(QStringLiteral("{subject}"), sSubject);
+    out.replace(QStringLiteral("{title}"), sSubject);
     out.replace(QStringLiteral("{sender}"), sSender);
+    out.replace(QStringLiteral("{party}"), sSender);
 
     // Collapse separators left behind when optional placeholders are empty.
     out.replace(QRegularExpression(QStringLiteral(R"re(_{2,})re")), QStringLiteral("_"));

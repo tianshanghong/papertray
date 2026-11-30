@@ -24,6 +24,7 @@ folio scan \
   --source ADF \
   --mode Color \
   --resolution 300 \
+  --size Auto \
   --date 2026-11-29 \
   --subject "Lease Agreement" \
   --sender "Northwind Properties" \

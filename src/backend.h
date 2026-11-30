@@ -7,6 +7,7 @@
 #include <QHash>
 #include <QMutex>
 #include <QObject>
+#include <QPointer>
 #include <QQuickImageProvider>
 #include <QTemporaryDir>
 #include <QThread>
@@ -41,6 +42,11 @@ class Backend : public QObject {
     Q_PROPERTY(QString scanSource READ scanSource WRITE setScanSource NOTIFY scanParamsChanged)
     Q_PROPERTY(QString scanMode READ scanMode WRITE setScanMode NOTIFY scanParamsChanged)
     Q_PROPERTY(int scanDpi READ scanDpi WRITE setScanDpi NOTIFY scanParamsChanged)
+    Q_PROPERTY(QString pageSize READ pageSize WRITE setPageSize NOTIFY scanParamsChanged)
+    Q_PROPERTY(bool manualDuplexMode READ manualDuplexMode WRITE setManualDuplexMode NOTIFY scanParamsChanged)
+    Q_PROPERTY(bool awaitingBackSides READ awaitingBackSides NOTIFY duplexStateChanged)
+    Q_PROPERTY(int duplexFrontCount READ duplexFrontCount NOTIFY duplexStateChanged)
+    Q_PROPERTY(bool reverseBackOrder READ reverseBackOrder WRITE setReverseBackOrder NOTIFY duplexStateChanged)
 
     Q_PROPERTY(QVariantList pagesModel READ pagesModel NOTIFY pagesChanged)
     Q_PROPERTY(int pageCount READ pageCount NOTIFY pagesChanged)
@@ -65,6 +71,10 @@ class Backend : public QObject {
     Q_PROPERTY(bool ocrEnabled READ ocrEnabled WRITE setOcrEnabled NOTIFY settingsChanged)
     Q_PROPERTY(QString ocrLanguage READ ocrLanguage NOTIFY settingsChanged)
     Q_PROPERTY(bool ocrClean READ ocrClean NOTIFY settingsChanged)
+    Q_PROPERTY(QString aiProvider READ aiProvider NOTIFY settingsChanged)
+    Q_PROPERTY(QString aiEndpoint READ aiEndpoint NOTIFY settingsChanged)
+    Q_PROPERTY(QString aiModel READ aiModel NOTIFY settingsChanged)
+    Q_PROPERTY(QString aiApiKey READ aiApiKey NOTIFY settingsChanged)
     Q_PROPERTY(QStringList availableOcrLangs READ availableOcrLangs CONSTANT)
     Q_PROPERTY(QStringList recentSenders READ recentSenders NOTIFY settingsChanged)
 
@@ -105,6 +115,14 @@ public:
     void setScanMode(const QString &mode);
     int scanDpi() const { return m_scanDpi; }
     void setScanDpi(int dpi);
+    QString pageSize() const { return m_pageSize; }
+    void setPageSize(const QString &size);
+    bool manualDuplexMode() const { return m_manualDuplexMode; }
+    void setManualDuplexMode(bool enabled);
+    bool awaitingBackSides() const { return m_awaitingBackSides; }
+    int duplexFrontCount() const { return m_duplexFrontCount; }
+    bool reverseBackOrder() const { return m_reverseBackOrder; }
+    void setReverseBackOrder(bool reversed);
 
     QVariantList pagesModel() const;
     int pageCount() const { return m_pages.size(); }
@@ -133,6 +151,10 @@ public:
     void setOcrEnabled(bool enabled);
     QString ocrLanguage() const { return m_ocrLanguage; }
     bool ocrClean() const { return m_ocrClean; }
+    QString aiProvider() const { return m_aiProvider; }
+    QString aiEndpoint() const { return m_aiEndpoint; }
+    QString aiModel() const { return m_aiModel; }
+    QString aiApiKey() const { return m_aiApiKey; }
     QStringList availableOcrLangs() const;
     QStringList recentSenders() const { return m_recentSenders; }
 
@@ -153,6 +175,7 @@ public:
     Q_INVOKABLE void selectScannerAt(int index);
     Q_INVOKABLE void scan();
     Q_INVOKABLE void scanBackSidesAndInterleave();
+    Q_INVOKABLE void skipBackSides();
     Q_INVOKABLE void cancelOperation();
 
     Q_INVOKABLE void openImportDialog();
@@ -168,11 +191,14 @@ public:
     Q_INVOKABLE void redo();
     Q_INVOKABLE void clearDocument();
     Q_INVOKABLE void resetDateToToday();
+    Q_INVOKABLE void autoFillWithAi();
 
     Q_INVOKABLE void pickArchiveFolder();
     Q_INVOKABLE void saveSettings(const QString &archiveDestination, const QString &defaultSubfolder,
                                   const QString &namingTemplate, bool ocrEnabled,
-                                  const QString &ocrLanguage, bool ocrClean);
+                                  const QString &ocrLanguage, bool ocrClean,
+                                  const QString &aiProvider = {}, const QString &aiEndpoint = {},
+                                  const QString &aiModel = {}, const QString &aiApiKey = {});
     Q_INVOKABLE void refreshSubfolders();
     Q_INVOKABLE void createSubfolder(const QString &name);
     Q_INVOKABLE void testConnection(const QString &overrideDest = {});
@@ -185,6 +211,9 @@ public:
     void addPageImagesForTesting(const QStringList &imagePaths, int dpi = 300);
     void setSubfoldersForTesting(const QStringList &folders);
     void setScannersForTesting(const QList<ScannerDevice> &devices, const ScannerOptions &opts);
+    void setAwaitingBackSidesForTesting(int frontCount);
+    void interleaveBacksForTesting(int frontCount, bool reverseBacks);
+    void runChainedWorkersForTesting();
     QString configFilePath() const { return m_configFilePath; }
     static QString defaultArchivePath();
 
@@ -194,6 +223,7 @@ signals:
     void discoveringScannersChanged();
     void scannerOptionsChanged();
     void scanParamsChanged();
+    void duplexStateChanged();
     void pagesChanged();
     void selectedPageChanged();
     void historyChanged();
@@ -214,9 +244,8 @@ private:
     void persistSettings();
     void pushUndoSnapshot();
     void syncImageProvider();
-    void applyPages(const QList<PageItem> &newPages, int nextSelection, bool modified);
     void addImportedImagePaths(const QStringList &imagePaths, int dpi, const QString &sourcePdfPath);
-    void interleaveBacks(int frontCount);
+    void interleaveBacks(int frontCount, bool reverseBacks);
     void startWorker(const QString &message, std::function<void()> work);
     void setBusyState(bool busy, const QString &message = {});
     void setError(const QString &message, bool authNeeded = false);
@@ -226,7 +255,7 @@ private:
     QString m_configDir;
     QString m_configFilePath;
     QTemporaryDir m_workDir;
-    PageImageProvider *m_imageProvider = nullptr; // owned by QQmlEngine once registered, or deleted if detached
+    PageImageProvider *m_imageProvider = nullptr;
     bool m_providerOwnedByEngine = false;
     FilePicker *m_picker = nullptr;
     PickerPurpose m_pickerPurpose = PickerPurpose::ImportFiles;
@@ -241,6 +270,12 @@ private:
     QString m_scanSource = QStringLiteral("ADF");
     QString m_scanMode = QStringLiteral("Color");
     int m_scanDpi = 300;
+    QString m_pageSize = QStringLiteral("Auto");
+    bool m_manualDuplexMode = false;
+    bool m_awaitingBackSides = false;
+    int m_duplexFrontCount = 0;
+    bool m_reverseBackOrder = true;
+    bool m_scanningDuplexFronts = false;
     int m_pendingBackFrontCount = -1;
 
     QList<PageItem> m_pages;
@@ -262,6 +297,10 @@ private:
     bool m_ocrEnabled = true;
     QString m_ocrLanguage;
     bool m_ocrClean = true;
+    QString m_aiProvider = QStringLiteral("auto");
+    QString m_aiEndpoint;
+    QString m_aiModel;
+    QString m_aiApiKey;
     QStringList m_recentSenders;
 
     QString m_selectedSubfolder;
@@ -274,5 +313,5 @@ private:
     QString m_statusMessage;
     QString m_lastArchivedLocation;
 
-    QThread *m_workerThread = nullptr;
+    QPointer<QThread> m_workerThread;
 };

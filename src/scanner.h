@@ -24,6 +24,9 @@ struct ScannerOptions {
     QString grayOption = QStringLiteral("Gray");
     QList<int> resolutions = {150, 300, 600};
     int defaultResolution = 300;
+    bool supportsGeometry = false;
+    double maxWidthMm = 215.9;
+    double maxHeightMm = 297.0;
 };
 
 // Drives SANE's scanimage CLI asynchronously for device discovery and scanning.
@@ -39,11 +42,14 @@ public:
     void discoverDevices(bool includeCameras = false);
     void probeDeviceOptions(const QString &deviceId);
     void scanPages(const QString &deviceId, const QString &sourceOption, bool isAdf,
-                   const QString &modeOption, int dpi, const QString &outputDir);
+                   const QString &modeOption, int dpi, const QString &pageSize,
+                   const ScannerOptions &opts, const QString &outputDir);
     void cancel();
 
     static QList<ScannerDevice> parseDeviceList(const QString &output, bool includeCameras = false);
     static ScannerOptions parseDeviceOptions(const QString &output);
+    static bool geometryForPageSize(const QString &pageSize, const ScannerOptions &opts,
+                                    double *widthMmOut, double *heightMmOut);
 
 signals:
     void devicesDiscovered(const QList<ScannerDevice> &devices);

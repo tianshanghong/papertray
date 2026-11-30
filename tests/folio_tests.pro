@@ -1,4 +1,4 @@
-QT += core gui qml quick quickcontrols2 testlib dbus
+QT += core gui qml quick quickcontrols2 testlib dbus network
 CONFIG += c++17 testcase
 TARGET = folio_tests
 TEMPLATE = app
@@ -6,6 +6,7 @@ TEMPLATE = app
 INCLUDEPATH += ../src
 
 HEADERS += \
+    ../src/ainamer.h \
     ../src/archiver.h \
     ../src/backend.h \
     ../src/filepicker.h \
@@ -16,6 +17,7 @@ HEADERS += \
 
 SOURCES += \
     folio_tests.cpp \
+    ../src/ainamer.cpp \
     ../src/archiver.cpp \
     ../src/backend.cpp \
     ../src/portalfilepicker.cpp \

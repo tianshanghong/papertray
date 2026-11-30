@@ -13,5 +13,9 @@
   "Scanned %n back pages and interleaved with fronts.": {
     "one": "Scanned %n back page and interleaved with fronts.",
     "other": "Scanned %n back pages and interleaved with fronts."
+  },
+  "Scanned %n front pages. Flip the stack and load it into the feeder for back sides.": {
+    "one": "Scanned %n front page. Flip the page and load it into the feeder for the back side.",
+    "other": "Scanned %n front pages. Flip the stack and load it into the feeder for back sides."
   }
 }

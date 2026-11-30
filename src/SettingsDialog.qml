@@ -7,10 +7,13 @@ Dialog {
     id: dialog
     anchors.centerIn: parent
     modal: true
-    width: Math.min(parent ? parent.width - 32 : 540, 540)
-    height: Math.min(parent ? parent.height - 32 : 560, formLayout.implicitHeight + 130)
+    width: Math.min(parent ? parent.width - 32 : 560, 560)
+    height: Math.min(parent ? parent.height - 32 : 660, formLayout.implicitHeight + 130)
     title: qsTr("Settings")
     Material.roundedScale: theme.radius
+
+    readonly property var aiProviderKeys: ["auto", "claude", "codex", "openai"]
+    property string selectedAiProvider: "auto"
 
     function openWithCurrent() {
         destField.text = backend.archiveDestination
@@ -19,6 +22,12 @@ Dialog {
         ocrSwitch.checked = backend.ocrEnabled
         ocrLangField.text = backend.ocrLanguage
         ocrCleanSwitch.checked = backend.ocrClean
+        selectedAiProvider = backend.aiProvider.length > 0 ? backend.aiProvider : "auto"
+        var pIdx = aiProviderKeys.indexOf(selectedAiProvider)
+        aiProviderCombo.currentIndex = pIdx >= 0 ? pIdx : 0
+        aiModelField.text = backend.aiModel
+        aiEndpointField.text = backend.aiEndpoint
+        aiApiKeyField.text = backend.aiApiKey
         open()
     }
 
@@ -88,7 +97,7 @@ Dialog {
                 id: templateField
                 Layout.fillWidth: true
                 label: qsTr("Filename Template")
-                placeholderText: "{date}_{subject}_{sender}"
+                placeholderText: "{date}_{title}_{party}"
             }
 
             Flow {
@@ -104,6 +113,13 @@ Dialog {
                 }
 
                 FolioButton {
+                    text: "{date}_{title}_{party}"
+                    variant: "secondary"
+                    compact: true
+                    onClicked: templateField.text = "{date}_{title}_{party}"
+                }
+
+                FolioButton {
                     text: "{date}_{subject}_{sender}"
                     variant: "secondary"
                     compact: true
@@ -111,10 +127,10 @@ Dialog {
                 }
 
                 FolioButton {
-                    text: "{date} - {sender} - {subject}"
+                    text: "{date} - {party} - {title}"
                     variant: "secondary"
                     compact: true
-                    onClicked: templateField.text = "{date} - {sender} - {subject}"
+                    onClicked: templateField.text = "{date} - {party} - {title}"
                 }
             }
 
@@ -140,6 +156,78 @@ Dialog {
                 inputEnabled: ocrSwitch.checked
                 label: qsTr("OCR Languages (e.g. chi_sim+eng)")
                 placeholderText: "chi_sim+eng"
+            }
+
+            // AI Auto-Naming section
+            Rectangle {
+                Layout.fillWidth: true
+                height: 1
+                color: "#262834"
+            }
+
+            Label {
+                text: qsTr("AI Auto-Naming")
+                font.pixelSize: 12
+                font.weight: Font.DemiBold
+                color: "#d8dae4"
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+
+                ColumnLayout {
+                    Layout.preferredWidth: 190
+                    spacing: 4
+
+                    Label {
+                        text: qsTr("AI Provider")
+                        font.pixelSize: 11
+                        font.weight: Font.Medium
+                        color: "#8c8e9b"
+                    }
+
+                    FolioCombo {
+                        id: aiProviderCombo
+                        Layout.fillWidth: true
+                        model: {
+                            var _l = translator.language
+                            return [
+                                qsTr("Auto (Ollama / CLI)"),
+                                "Claude CLI",
+                                "Codex CLI",
+                                qsTr("OpenAI / Ollama API")
+                            ]
+                        }
+                        onActivated: function(idx) {
+                            if (idx >= 0 && idx < dialog.aiProviderKeys.length)
+                                dialog.selectedAiProvider = dialog.aiProviderKeys[idx]
+                        }
+                    }
+                }
+
+                FolioField {
+                    id: aiModelField
+                    Layout.fillWidth: true
+                    label: qsTr("AI Model (optional)")
+                    placeholderText: qsTr("Default model")
+                }
+            }
+
+            FolioField {
+                id: aiEndpointField
+                Layout.fillWidth: true
+                visible: dialog.selectedAiProvider === "openai" || aiEndpointField.text.trim().length > 0
+                label: qsTr("API Base URL")
+                placeholderText: "http://127.0.0.1:11434/v1"
+            }
+
+            FolioField {
+                id: aiApiKeyField
+                Layout.fillWidth: true
+                visible: dialog.selectedAiProvider === "openai"
+                label: qsTr("API Key (optional for Ollama)")
+                placeholderText: "sk-..."
             }
 
             Label {
@@ -183,7 +271,11 @@ Dialog {
             templateField.text,
             ocrSwitch.checked,
             ocrLangField.text,
-            ocrCleanSwitch.checked
+            ocrCleanSwitch.checked,
+            dialog.selectedAiProvider,
+            aiEndpointField.text,
+            aiModelField.text,
+            aiApiKeyField.text
         )
     }
 }

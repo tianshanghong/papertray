@@ -78,6 +78,66 @@ Rectangle {
             }
         }
 
+        // Guided Step 2 Manual Duplex banner
+        Rectangle {
+            Layout.fillWidth: true
+            Layout.margins: 10
+            Layout.bottomMargin: 0
+            visible: backend.awaitingBackSides
+            implicitHeight: duplexCol.implicitHeight + 18
+            radius: Math.min(6, theme.radius)
+            color: "#181a24"
+            border.width: 1
+            border.color: theme.accent
+
+            ColumnLayout {
+                id: duplexCol
+                anchors.fill: parent
+                anchors.margins: 9
+                spacing: 8
+
+                Label {
+                    Layout.fillWidth: true
+                    text: qsTr("Step 2 of 2: Flip stack and reload into ADF")
+                    font.pixelSize: 12
+                    font.weight: Font.DemiBold
+                    color: "#f2f3f8"
+                    wrapMode: Text.WordWrap
+                }
+
+                Flow {
+                    Layout.fillWidth: true
+                    spacing: 6
+
+                    FolioButton {
+                        text: backend.reverseBackOrder
+                              ? qsTr("Back order: Reversed")
+                              : qsTr("Back order: Forward")
+                        variant: "secondary"
+                        compact: true
+                        enabled: !backend.busy
+                        onClicked: backend.reverseBackOrder = !backend.reverseBackOrder
+                    }
+
+                    FolioButton {
+                        text: qsTr("Scan Back Sides")
+                        variant: "primary"
+                        compact: true
+                        enabled: !backend.busy && backend.scanners.length > 0
+                        onClicked: backend.scanBackSidesAndInterleave()
+                    }
+
+                    FolioButton {
+                        text: qsTr("Keep 1-Sided")
+                        variant: "ghost"
+                        compact: true
+                        enabled: !backend.busy
+                        onClicked: backend.skipBackSides()
+                    }
+                }
+            }
+        }
+
         // Document page canvas
         Item {
             Layout.fillWidth: true

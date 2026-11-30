@@ -43,6 +43,7 @@ void printUsage() {
         "    --source <Flatbed|ADF>            Paper source\n"
         "    --mode <Color|Gray>               Color mode\n"
         "    --resolution <dpi>                Scan resolution in DPI\n"
+        "    --size <Auto|Letter|A4|A5|Legal>  Page size crop\n"
         "    --date <YYYY-MM-DD>               Document date (default today)\n"
         "    --subject <text>                  Document subject\n"
         "    --sender <text>                   Document sender\n"
@@ -64,6 +65,7 @@ struct CliOptions {
     QString source;
     QString mode;
     int resolution = 0;
+    QString pageSize;
     QString date;
     QString subject;
     QString sender;
@@ -143,6 +145,9 @@ bool parseCliArgs(const QStringList &args, CliOptions *out, QString *errorOut) {
                 *errorOut = QStringLiteral("Invalid resolution: %1").arg(val);
                 return false;
             }
+        } else if (arg == QStringLiteral("--size")) {
+            out->pageSize = requireValue(arg);
+            if (!errorOut->isEmpty()) return false;
         } else if (arg == QStringLiteral("--date")) {
             out->date = requireValue(arg);
             if (!errorOut->isEmpty()) return false;
@@ -381,6 +386,7 @@ int cmdScan(const CliOptions &opts) {
                                 ? scanOpts.grayOption
                                 : scanOpts.colorOption;
     const int dpi = opts.resolution > 0 ? opts.resolution : backend.scanDpi();
+    const QString pageSize = opts.pageSize.isEmpty() ? backend.pageSize() : opts.pageSize;
 
     QTemporaryDir tempDir;
     QStringList scannedFiles;
@@ -395,7 +401,7 @@ int cmdScan(const CliOptions &opts) {
             scanError = e;
             loop.quit();
         });
-        scanner.scanPages(deviceId, sourceOpt, useAdf, modeOpt, dpi, tempDir.path());
+        scanner.scanPages(deviceId, sourceOpt, useAdf, modeOpt, dpi, pageSize, scanOpts, tempDir.path());
         loop.exec();
     }
 

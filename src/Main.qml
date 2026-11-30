@@ -69,6 +69,12 @@ ApplicationWindow {
         onActivated: backend.openImportDialog()
     }
     Shortcut {
+        sequence: "Ctrl+G"
+        context: Qt.ApplicationShortcut
+        enabled: !settingsDialog.opened && !confirmDialog.opened && !win.helpVisible
+        onActivated: backend.autoFillWithAi()
+    }
+    Shortcut {
         sequence: "Ctrl+,"
         context: Qt.ApplicationShortcut
         onActivated: settingsDialog.openWithCurrent()
@@ -233,7 +239,9 @@ ApplicationWindow {
                     }
 
                     FolioButton {
-                        text: backend.scanning ? qsTr("Cancel") : qsTr("Scan")
+                        text: backend.scanning
+                              ? qsTr("Cancel")
+                              : (backend.awaitingBackSides ? qsTr("Scan Backs") : qsTr("Scan"))
                         variant: backend.scanning ? "danger" : "primary"
                         shortcutHint: (!win.compactLayout && !backend.scanning) ? "Space" : ""
                         enabled: backend.scanning || (!backend.busy && backend.scanners.length > 0)
@@ -269,10 +277,10 @@ ApplicationWindow {
                 }
             }
 
-            // Secondary scanner options strip
+            // Secondary scanner options strip (auto-wraps on narrow tiles)
             Rectangle {
                 Layout.fillWidth: true
-                height: 38
+                Layout.preferredHeight: secBarFlow.implicitHeight + 10
                 color: "#111115"
                 visible: backend.scanners.length > 0
 
@@ -284,16 +292,19 @@ ApplicationWindow {
                     color: "#20212a"
                 }
 
-                RowLayout {
-                    anchors.fill: parent
+                Flow {
+                    id: secBarFlow
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
                     anchors.leftMargin: 12
                     anchors.rightMargin: 12
-                    spacing: 8
+                    spacing: 6
 
                     // Source segmented pill
                     Rectangle {
                         height: 28
-                        implicitWidth: sourceRow.implicitWidth + 4
+                        width: sourceRow.implicitWidth + 4
                         radius: Math.min(4, theme.radius)
                         color: "#181920"
                         border.color: "#272934"
@@ -322,10 +333,44 @@ ApplicationWindow {
                         }
                     }
 
+                    // 1-Sided / 2-Sided manual duplex toggle for simplex ADF
+                    Rectangle {
+                        height: 28
+                        width: duplexRow.implicitWidth + 4
+                        radius: Math.min(4, theme.radius)
+                        color: "#181920"
+                        border.color: "#272934"
+                        visible: backend.scanSource === "ADF" && backend.hasAdf
+
+                        Row {
+                            id: duplexRow
+                            anchors.centerIn: parent
+                            spacing: 2
+
+                            FolioButton {
+                                text: qsTr("1-Sided")
+                                variant: "segment"
+                                compact: true
+                                active: !backend.manualDuplexMode
+                                enabled: !backend.busy
+                                onClicked: backend.manualDuplexMode = false
+                            }
+                            FolioButton {
+                                text: qsTr("2-Sided")
+                                variant: "segment"
+                                compact: true
+                                active: backend.manualDuplexMode
+                                enabled: !backend.busy
+                                tooltipText: qsTr("Guided 2-step front and back scanning for single-sided feeders")
+                                onClicked: backend.manualDuplexMode = true
+                            }
+                        }
+                    }
+
                     // Color mode segmented pill
                     Rectangle {
                         height: 28
-                        implicitWidth: modeRow.implicitWidth + 4
+                        width: modeRow.implicitWidth + 4
                         radius: Math.min(4, theme.radius)
                         color: "#181920"
                         border.color: "#272934"
@@ -357,7 +402,7 @@ ApplicationWindow {
                     FolioCombo {
                         id: dpiCombo
                         compact: true
-                        Layout.preferredWidth: 96
+                        width: 96
                         enabled: !backend.busy
                         model: {
                             var list = backend.availableResolutions
@@ -380,13 +425,37 @@ ApplicationWindow {
                         }
                     }
 
-                    Item { Layout.fillWidth: true }
+                    FolioCombo {
+                        id: pageSizeCombo
+                        compact: true
+                        width: 94
+                        enabled: !backend.busy
+                        readonly property var sizeKeys: ["Auto", "Letter", "A4", "A5", "Legal"]
+                        model: {
+                            var _l = translator.language
+                            return [qsTr("Auto"), "Letter", "A4", "A5", "Legal"]
+                        }
+                        function syncIndex() {
+                            var idx = sizeKeys.indexOf(backend.pageSize)
+                            currentIndex = idx >= 0 ? idx : 0
+                        }
+                        onModelChanged: syncIndex()
+                        Component.onCompleted: syncIndex()
+                        Connections {
+                            target: backend
+                            function onScanParamsChanged() { pageSizeCombo.syncIndex() }
+                        }
+                        onActivated: function(idx) {
+                            if (idx >= 0 && idx < sizeKeys.length)
+                                backend.pageSize = sizeKeys[idx]
+                        }
+                    }
 
                     FolioButton {
                         text: qsTr("Scan Backs")
                         variant: "secondary"
                         compact: true
-                        visible: backend.pageCount > 0 && backend.hasAdf
+                        visible: backend.pageCount > 0 && backend.hasAdf && !backend.awaitingBackSides
                         enabled: !backend.busy && backend.scanners.length > 0
                         onClicked: backend.scanBackSidesAndInterleave()
                     }
@@ -396,7 +465,7 @@ ApplicationWindow {
                         variant: "ghost"
                         compact: true
                         active: true
-                        visible: backend.canCombineSides
+                        visible: backend.canCombineSides && !backend.awaitingBackSides
                         enabled: !backend.busy
                         onClicked: backend.combineSides()
                     }

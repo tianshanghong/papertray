@@ -1,4 +1,5 @@
 #include "backend.h"
+#include "ainamer.h"
 #include "portalfilepicker.h"
 
 #include <QDate>
@@ -162,7 +163,9 @@ Backend::Backend(const QString &configDirectory, FilePicker *picker, QObject *pa
 
     connect(&m_scanner, &Scanner::scanCompleted, this, [this](const QStringList &paths) {
         const int backTarget = m_pendingBackFrontCount;
+        const bool duplexFronts = m_scanningDuplexFronts;
         m_pendingBackFrontCount = -1;
+        m_scanningDuplexFronts = false;
         setBusyState(false);
 
         if (backTarget > 0) {
@@ -175,28 +178,41 @@ Backend::Backend(const QString &configDirectory, FilePicker *picker, QObject *pa
                 item.dpi = m_scanDpi;
                 m_pages.append(item);
             }
-            interleaveBacks(backTarget);
+            interleaveBacks(backTarget, m_reverseBackOrder);
+            m_awaitingBackSides = false;
+            m_duplexFrontCount = 0;
             m_archivedCleanly = false;
             m_unmodifiedSourcePdf.clear();
             syncImageProvider();
             emit pagesChanged();
+            emit duplexStateChanged();
             emit documentStateChanged();
             selectPage(qBound(0, m_selectedPageIndex, m_pages.size() - 1));
             setStatus(tr("Scanned %n back pages and interleaved with fronts.", "", paths.size()));
         } else {
             addImportedImagePaths(paths, m_scanDpi, {});
-            setStatus(tr("Scanned %n pages.", "", paths.size()));
+            if (duplexFronts) {
+                m_awaitingBackSides = true;
+                m_duplexFrontCount = m_pages.size();
+                emit duplexStateChanged();
+                setStatus(tr("Scanned %n front pages. Flip the stack and load it into the feeder for back sides.",
+                             "", paths.size()));
+            } else {
+                setStatus(tr("Scanned %n pages.", "", paths.size()));
+            }
         }
     });
 
     connect(&m_scanner, &Scanner::scanFailed, this, [this](const QString &error) {
         m_pendingBackFrontCount = -1;
+        m_scanningDuplexFronts = false;
         setBusyState(false);
         setError(error);
     });
 
     connect(&m_scanner, &Scanner::scanCancelled, this, [this] {
         m_pendingBackFrontCount = -1;
+        m_scanningDuplexFronts = false;
         setBusyState(false);
         setStatus(tr("Scan cancelled."));
     });
@@ -207,7 +223,10 @@ Backend::Backend(const QString &configDirectory, FilePicker *picker, QObject *pa
 Backend::~Backend() {
     m_scanner.cancel();
     if (m_workerThread) {
-        m_workerThread->wait();
+        QPointer<QThread> previous = m_workerThread;
+        m_workerThread = nullptr;
+        if (previous)
+            previous->wait();
     }
     if (!m_providerOwnedByEngine)
         delete m_imageProvider;
@@ -229,7 +248,14 @@ void Backend::loadSettings() {
     m_scanSource = QStringLiteral("ADF");
     m_scanMode = QStringLiteral("Color");
     m_scanDpi = 300;
+    m_pageSize = QStringLiteral("Auto");
+    m_manualDuplexMode = false;
+    m_reverseBackOrder = true;
     m_selectedScannerId.clear();
+    m_aiProvider = QStringLiteral("auto");
+    m_aiEndpoint.clear();
+    m_aiModel.clear();
+    m_aiApiKey.clear();
     m_recentSenders.clear();
 
     QFile file(m_configFilePath);
@@ -253,7 +279,19 @@ void Backend::loadSettings() {
             m_scanMode = obj.value(QStringLiteral("defaultMode")).toString(QStringLiteral("Color"));
         if (obj.contains(QStringLiteral("defaultDpi")))
             m_scanDpi = obj.value(QStringLiteral("defaultDpi")).toInt(300);
+        if (obj.contains(QStringLiteral("defaultPageSize")) && !obj.value(QStringLiteral("defaultPageSize")).toString().trimmed().isEmpty())
+            m_pageSize = obj.value(QStringLiteral("defaultPageSize")).toString(QStringLiteral("Auto"));
+        if (obj.contains(QStringLiteral("manualDuplex")))
+            m_manualDuplexMode = obj.value(QStringLiteral("manualDuplex")).toBool(false);
+        if (obj.contains(QStringLiteral("reverseBackOrder")))
+            m_reverseBackOrder = obj.value(QStringLiteral("reverseBackOrder")).toBool(true);
         m_selectedScannerId = obj.value(QStringLiteral("selectedScannerId")).toString();
+
+        if (obj.contains(QStringLiteral("aiProvider")) && !obj.value(QStringLiteral("aiProvider")).toString().trimmed().isEmpty())
+            m_aiProvider = obj.value(QStringLiteral("aiProvider")).toString(QStringLiteral("auto"));
+        m_aiEndpoint = obj.value(QStringLiteral("aiEndpoint")).toString().trimmed();
+        m_aiModel = obj.value(QStringLiteral("aiModel")).toString().trimmed();
+        m_aiApiKey = obj.value(QStringLiteral("aiApiKey")).toString().trimmed();
 
         const QJsonArray arr = obj.value(QStringLiteral("recentSenders")).toArray();
         for (const QJsonValue &v : arr) {
@@ -266,6 +304,7 @@ void Backend::loadSettings() {
     emit settingsChanged();
     emit subfolderChanged();
     emit scanParamsChanged();
+    emit duplexStateChanged();
     emit namingChanged();
 }
 
@@ -281,7 +320,14 @@ void Backend::persistSettings() {
     obj.insert(QStringLiteral("defaultSource"), m_scanSource);
     obj.insert(QStringLiteral("defaultMode"), m_scanMode);
     obj.insert(QStringLiteral("defaultDpi"), m_scanDpi);
+    obj.insert(QStringLiteral("defaultPageSize"), m_pageSize);
+    obj.insert(QStringLiteral("manualDuplex"), m_manualDuplexMode);
+    obj.insert(QStringLiteral("reverseBackOrder"), m_reverseBackOrder);
     obj.insert(QStringLiteral("selectedScannerId"), m_selectedScannerId);
+    obj.insert(QStringLiteral("aiProvider"), m_aiProvider);
+    obj.insert(QStringLiteral("aiEndpoint"), m_aiEndpoint);
+    obj.insert(QStringLiteral("aiModel"), m_aiModel);
+    obj.insert(QStringLiteral("aiApiKey"), m_aiApiKey);
 
     QJsonArray senders;
     for (const QString &s : m_recentSenders)
@@ -366,6 +412,31 @@ void Backend::setScanDpi(int dpi) {
     emit scanParamsChanged();
 }
 
+void Backend::setPageSize(const QString &size) {
+    const QString cleaned = size.trimmed().isEmpty() ? QStringLiteral("Auto") : size.trimmed();
+    if (m_pageSize == cleaned)
+        return;
+    m_pageSize = cleaned;
+    persistSettings();
+    emit scanParamsChanged();
+}
+
+void Backend::setManualDuplexMode(bool enabled) {
+    if (m_manualDuplexMode == enabled)
+        return;
+    m_manualDuplexMode = enabled;
+    persistSettings();
+    emit scanParamsChanged();
+}
+
+void Backend::setReverseBackOrder(bool reversed) {
+    if (m_reverseBackOrder == reversed)
+        return;
+    m_reverseBackOrder = reversed;
+    persistSettings();
+    emit duplexStateChanged();
+}
+
 void Backend::refreshScanners() {
     m_discoveringScanners = true;
     emit discoveringScannersChanged();
@@ -375,6 +446,10 @@ void Backend::refreshScanners() {
 void Backend::scan() {
     if (m_busy || m_scanner.isBusy())
         return;
+    if (m_awaitingBackSides) {
+        scanBackSidesAndInterleave();
+        return;
+    }
     if (m_selectedScannerId.isEmpty()) {
         setError(tr("No scanner selected. Click Refresh Scanners or import a PDF."));
         return;
@@ -388,8 +463,10 @@ void Backend::scan() {
                                    : m_currentOptions.colorOption;
 
     m_pendingBackFrontCount = -1;
+    m_scanningDuplexFronts = m_manualDuplexMode && useAdf;
     setBusyState(true, useAdf ? tr("Starting feeder scan...") : tr("Scanning flatbed page..."));
-    m_scanner.scanPages(m_selectedScannerId, sourceOption, useAdf, modeOption, m_scanDpi, m_workDir.path());
+    m_scanner.scanPages(m_selectedScannerId, sourceOption, useAdf, modeOption, m_scanDpi,
+                        m_pageSize, m_currentOptions, m_workDir.path());
 }
 
 void Backend::scanBackSidesAndInterleave() {
@@ -412,8 +489,18 @@ void Backend::scanBackSidesAndInterleave() {
                                    : m_currentOptions.colorOption;
 
     m_pendingBackFrontCount = m_pages.size();
+    m_scanningDuplexFronts = false;
     setBusyState(true, tr("Scanning back sides..."));
-    m_scanner.scanPages(m_selectedScannerId, sourceOption, useAdf, modeOption, m_scanDpi, m_workDir.path());
+    m_scanner.scanPages(m_selectedScannerId, sourceOption, useAdf, modeOption, m_scanDpi,
+                        m_pageSize, m_currentOptions, m_workDir.path());
+}
+
+void Backend::skipBackSides() {
+    if (!m_awaitingBackSides)
+        return;
+    m_awaitingBackSides = false;
+    m_duplexFrontCount = 0;
+    emit duplexStateChanged();
 }
 
 void Backend::cancelOperation() {
@@ -509,6 +596,32 @@ void Backend::setScannersForTesting(const QList<ScannerDevice> &devices, const S
     emit scannersChanged();
     emit scannerSelectionChanged();
     emit scannerOptionsChanged();
+}
+
+void Backend::setAwaitingBackSidesForTesting(int frontCount) {
+    m_awaitingBackSides = frontCount > 0;
+    m_duplexFrontCount = qMax(0, frontCount);
+    emit duplexStateChanged();
+}
+
+void Backend::interleaveBacksForTesting(int frontCount, bool reverseBacks) {
+    pushUndoSnapshot();
+    interleaveBacks(frontCount, reverseBacks);
+    syncImageProvider();
+    emit pagesChanged();
+}
+
+void Backend::runChainedWorkersForTesting() {
+    startWorker(QStringLiteral("Worker 1"), [this]() {
+        QMetaObject::invokeMethod(this, [this]() {
+            startWorker(QStringLiteral("Worker 2"), [this]() {
+                QMetaObject::invokeMethod(this, [this]() {
+                    setBusyState(false);
+                    setStatus(QStringLiteral("Chained OK"));
+                }, Qt::QueuedConnection);
+            });
+        }, Qt::QueuedConnection);
+    });
 }
 
 void Backend::addImportedImagePaths(const QStringList &imagePaths, int dpi, const QString &sourcePdfPath) {
@@ -621,18 +734,24 @@ void Backend::deletePage(int index) {
     m_pages.removeAt(index);
     m_archivedCleanly = false;
     m_unmodifiedSourcePdf.clear();
+    if (m_pages.isEmpty() && m_awaitingBackSides) {
+        m_awaitingBackSides = false;
+        m_duplexFrontCount = 0;
+        emit duplexStateChanged();
+    }
     syncImageProvider();
     emit pagesChanged();
     selectPage(m_pages.isEmpty() ? -1 : qMin(index, m_pages.size() - 1));
     emit documentStateChanged();
 }
 
-void Backend::interleaveBacks(int frontCount) {
+void Backend::interleaveBacks(int frontCount, bool reverseBacks) {
     if (frontCount <= 0 || frontCount >= m_pages.size())
         return;
     const QList<PageItem> fronts = m_pages.mid(0, frontCount);
     QList<PageItem> backs = m_pages.mid(frontCount);
-    std::reverse(backs.begin(), backs.end());
+    if (reverseBacks)
+        std::reverse(backs.begin(), backs.end());
 
     QList<PageItem> combined;
     combined.reserve(m_pages.size());
@@ -650,10 +769,13 @@ void Backend::combineSides() {
     if (!canCombineSides())
         return;
     pushUndoSnapshot();
-    interleaveBacks(m_pages.size() / 2);
+    interleaveBacks(m_pages.size() / 2, m_reverseBackOrder);
+    m_awaitingBackSides = false;
+    m_duplexFrontCount = 0;
     m_archivedCleanly = false;
     m_unmodifiedSourcePdf.clear();
     emit pagesChanged();
+    emit duplexStateChanged();
     selectPage(0);
     emit documentStateChanged();
     setStatus(tr("Interleaved front and back sides."));
@@ -675,6 +797,11 @@ void Backend::undo() {
     ++m_revision;
     m_archivedCleanly = false;
     m_unmodifiedSourcePdf.clear();
+    if (m_pages.isEmpty() && m_awaitingBackSides) {
+        m_awaitingBackSides = false;
+        m_duplexFrontCount = 0;
+        emit duplexStateChanged();
+    }
     syncImageProvider();
     emit pagesChanged();
     selectPage(m_pages.isEmpty() ? -1 : qBound(0, m_selectedPageIndex, m_pages.size() - 1));
@@ -704,6 +831,11 @@ void Backend::clearDocument() {
     m_pages.clear();
     m_archivedCleanly = false;
     m_unmodifiedSourcePdf.clear();
+    if (m_awaitingBackSides) {
+        m_awaitingBackSides = false;
+        m_duplexFrontCount = 0;
+        emit duplexStateChanged();
+    }
     syncImageProvider();
     emit pagesChanged();
     selectPage(-1);
@@ -777,7 +909,9 @@ void Backend::pickArchiveFolder() {
 
 void Backend::saveSettings(const QString &archiveDestination, const QString &defaultSubfolder,
                            const QString &namingTemplate, bool ocrEnabled,
-                           const QString &ocrLanguage, bool ocrClean) {
+                           const QString &ocrLanguage, bool ocrClean,
+                           const QString &aiProvider, const QString &aiEndpoint,
+                           const QString &aiModel, const QString &aiApiKey) {
     const QString trimmedDest = archiveDestination.trimmed();
     m_archiveDestination = trimmedDest.isEmpty() ? defaultArchivePath() : trimmedDest;
     m_defaultSubfolder = defaultSubfolder.trimmed();
@@ -788,6 +922,13 @@ void Backend::saveSettings(const QString &archiveDestination, const QString &def
     m_ocrEnabled = ocrEnabled;
     m_ocrLanguage = ocrLanguage.trimmed().isEmpty() ? Archiver::detectDefaultOcrLang() : ocrLanguage.trimmed();
     m_ocrClean = ocrClean;
+
+    if (!aiProvider.trimmed().isEmpty()) {
+        m_aiProvider = aiProvider.trimmed();
+        m_aiEndpoint = aiEndpoint.trimmed();
+        m_aiModel = aiModel.trimmed();
+        m_aiApiKey = aiApiKey.trimmed();
+    }
 
     persistSettings();
     emit settingsChanged();
@@ -860,20 +1001,28 @@ void Backend::testConnection(const QString &overrideDest) {
         return;
 
     const QString dest = overrideDest.trimmed().isEmpty() ? m_archiveDestination : overrideDest.trimmed();
-    startWorker(tr("Testing archive destination..."), [this, dest]() {
+    const bool refreshCurrentFolders = (dest == m_archiveDestination);
+    startWorker(tr("Testing archive destination..."), [this, dest, refreshCurrentFolders]() {
         QString error;
         bool authNeeded = false;
         const bool ok = Archiver::ensureDestinationReady(dest, &error, &authNeeded);
+        QStringList folders;
+        if (ok && refreshCurrentFolders)
+            folders = Archiver::listSubfolders(dest, nullptr, nullptr);
 
-        QMetaObject::invokeMethod(this, [this, ok, error, authNeeded, dest]() {
+        QMetaObject::invokeMethod(this, [this, ok, error, authNeeded, dest, refreshCurrentFolders, folders]() {
             setBusyState(false);
             if (!ok) {
                 setError(error, authNeeded);
                 return;
             }
+            if (refreshCurrentFolders) {
+                m_subfolders = folders;
+                if (!m_defaultSubfolder.isEmpty() && !m_subfolders.contains(m_defaultSubfolder))
+                    m_subfolders.prepend(m_defaultSubfolder);
+                emit subfoldersChanged();
+            }
             setStatus(tr("Connected to %1").arg(Archiver::displayDestination(dest)));
-            if (dest == m_archiveDestination)
-                refreshSubfolders();
         }, Qt::QueuedConnection);
     });
 }
@@ -885,6 +1034,56 @@ void Backend::openSmbSignIn() {
                                : m_archiveDestination;
     if (!Archiver::openLocation(target, &error))
         setError(error);
+}
+
+void Backend::autoFillWithAi() {
+    if (m_busy)
+        return;
+    if (m_pages.isEmpty()) {
+        setError(tr("Scan or import at least one page before running AI auto-fill."));
+        return;
+    }
+
+    clearMessages();
+
+    const QList<PageItem> pagesCopy = m_pages;
+    const QString pdfCopy = m_unmodifiedSourcePdf;
+    const QString langCopy = m_ocrLanguage;
+    const AiConfig cfg{m_aiProvider, m_aiEndpoint, m_aiModel, m_aiApiKey};
+
+    startWorker(tr("Reading text for AI naming..."), [this, pagesCopy, pdfCopy, langCopy, cfg]() {
+        QString error;
+        const QString docText = AiNamer::extractDocumentText(pagesCopy, pdfCopy, langCopy, &error);
+        if (docText.isEmpty()) {
+            QMetaObject::invokeMethod(this, [this, error]() {
+                setBusyState(false);
+                setError(error);
+            }, Qt::QueuedConnection);
+            return;
+        }
+
+        QMetaObject::invokeMethod(this, [this]() {
+            setBusyState(true, tr("Generating title and party with AI..."));
+        }, Qt::QueuedConnection);
+
+        AiSuggestion suggestion;
+        const bool ok = AiNamer::suggestMetadata(docText, cfg, &suggestion, &error);
+
+        QMetaObject::invokeMethod(this, [this, ok, suggestion, error]() {
+            setBusyState(false);
+            if (!ok) {
+                setError(error);
+                return;
+            }
+            if (!suggestion.date.isEmpty())
+                setDateText(suggestion.date);
+            if (!suggestion.title.isEmpty())
+                setSubject(suggestion.title);
+            if (!suggestion.party.isEmpty())
+                setSender(suggestion.party);
+            setStatus(tr("AI filled details via %1").arg(suggestion.usedProvider));
+        }, Qt::QueuedConnection);
+    });
 }
 
 void Backend::recordRecentSender(const QString &senderName) {
@@ -981,6 +1180,11 @@ void Backend::archiveDocument() {
                 return;
             }
             m_archivedCleanly = true;
+            if (m_awaitingBackSides) {
+                m_awaitingBackSides = false;
+                m_duplexFrontCount = 0;
+                emit duplexStateChanged();
+            }
             recordRecentSender(senderUsed);
             emit documentStateChanged();
             setStatus(tr("Archived to %1").arg(archivedLocation), archivedLocation);
@@ -1007,16 +1211,20 @@ void Backend::openLastArchived() {
 
 void Backend::startWorker(const QString &message, std::function<void()> work) {
     if (m_workerThread) {
-        m_workerThread->wait();
+        QPointer<QThread> previous = m_workerThread;
         m_workerThread = nullptr;
+        if (previous)
+            previous->wait();
     }
     setBusyState(true, message);
-    m_workerThread = QThread::create(std::move(work));
-    connect(m_workerThread, &QThread::finished, this, [this]() {
-        m_workerThread->deleteLater();
-        m_workerThread = nullptr;
+    QThread *thread = QThread::create(std::move(work));
+    m_workerThread = thread;
+    connect(thread, &QThread::finished, thread, &QObject::deleteLater);
+    connect(thread, &QThread::finished, this, [this, thread]() {
+        if (m_workerThread == thread)
+            m_workerThread = nullptr;
     });
-    m_workerThread->start();
+    thread->start();
 }
 
 void Backend::setBusyState(bool busy, const QString &message) {

@@ -63,6 +63,7 @@ Rectangle {
                             { key: "Space", desc: qsTr("Scan pages") },
                             { key: "Shift + Space", desc: qsTr("Scan back sides and interleave") },
                             { key: "Ctrl + O", desc: qsTr("Import PDF or images") },
+                            { key: "Ctrl + G", desc: qsTr("Auto-fill metadata with AI") },
                             { key: "Ctrl + Return", desc: qsTr("Archive PDF") },
                             { key: "[ / ]", desc: qsTr("Rotate selected page left / right") },
                             { key: "Up / Down", desc: qsTr("Select previous / next page") },

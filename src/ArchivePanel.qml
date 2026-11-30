@@ -23,7 +23,7 @@ Rectangle {
                 anchors.fill: parent
                 anchors.leftMargin: 14
                 anchors.rightMargin: 14
-                spacing: 8
+                spacing: 6
 
                 Label {
                     text: qsTr("Archive Details")
@@ -32,6 +32,15 @@ Rectangle {
                     color: "#f2f2f6"
                     Layout.fillWidth: true
                     elide: Text.ElideRight
+                }
+
+                FolioButton {
+                    text: qsTr("✦ AI")
+                    variant: "secondary"
+                    compact: true
+                    tooltipText: qsTr("Auto-fill Date, Title, and Party with AI (Ctrl+G)")
+                    enabled: !backend.busy && backend.pageCount > 0
+                    onClicked: backend.autoFillWithAi()
                 }
 
                 Rectangle {
@@ -93,21 +102,21 @@ Rectangle {
 
                 FolioField {
                     Layout.fillWidth: true
-                    label: qsTr("Subject")
-                    placeholderText: qsTr("Subject")
+                    label: qsTr("Title")
+                    placeholderText: qsTr("Lease Agreement, Bank Statement...")
                     text: backend.subject
                     onTextEdited: function(v) { backend.subject = v }
                 }
 
                 FolioField {
                     Layout.fillWidth: true
-                    label: qsTr("Sender")
-                    placeholderText: qsTr("Sender")
+                    label: qsTr("From / Party")
+                    placeholderText: qsTr("Organization, sender, or counterparty")
                     text: backend.sender
                     onTextEdited: function(v) { backend.sender = v }
                 }
 
-                // Recent sender quick-fill chips
+                // Recent party quick-fill chips
                 Flow {
                     Layout.fillWidth: true
                     spacing: 6

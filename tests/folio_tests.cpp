@@ -6,6 +6,7 @@
 #include <QTemporaryDir>
 #include <QtTest>
 
+#include "ainamer.h"
 #include "archiver.h"
 #include "backend.h"
 #include "filepicker.h"
@@ -244,6 +245,115 @@ private slots:
         QCOMPARE(Translator::pluralCategory("ru", 25), QString("many"));
         QCOMPARE(Translator::pluralCategory("ar", 2), QString("two"));
         QCOMPARE(Translator::pluralCategory("ja", 1), QString("other"));
+    }
+
+    void chainedWorkerCallsDoNotCrash()
+    {
+        QTemporaryDir cfgDir;
+        FakeFilePicker picker;
+        Backend backend(cfgDir.path(), &picker);
+
+        QSignalSpy statusSpy(&backend, &Backend::statusChanged);
+        backend.runChainedWorkersForTesting();
+        QTRY_COMPARE_WITH_TIMEOUT(backend.statusMessage(), QString("Chained OK"), 5000);
+        QVERIFY(!backend.busy());
+        QVERIFY(statusSpy.count() >= 1);
+
+        // Also run testConnection twice back-to-back to mirror Settings Test button flow.
+        QTemporaryDir destDir;
+        backend.saveSettings(destDir.path(), "", "{date}_{subject}_{sender}", true, "eng", true);
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy(), 5000);
+        backend.testConnection(destDir.path());
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy(), 5000);
+        QVERIFY(backend.errorMessage().isEmpty());
+    }
+
+    void pageSizeGeometryClamping()
+    {
+        const QString rawOpts = QStringLiteral(
+            "  Geometry:\n"
+            "    -l 0..215.9mm [0]\n"
+            "    -t 0..296.926mm [0]\n"
+            "    -x 0..215.9mm [215.9]\n"
+            "    -y 0..296.926mm [296.926]\n");
+        const auto opts = Scanner::parseDeviceOptions(rawOpts);
+        QVERIFY(opts.supportsGeometry);
+        QCOMPARE(opts.maxWidthMm, 215.9);
+        QCOMPARE(opts.maxHeightMm, 296.926);
+
+        double w = 0.0, h = 0.0;
+        QVERIFY(!Scanner::geometryForPageSize("Auto", opts, &w, &h));
+
+        QVERIFY(Scanner::geometryForPageSize("Letter", opts, &w, &h));
+        QCOMPARE(w, 215.9);
+        QCOMPARE(h, 279.4);
+
+        // A4 height 297.0mm must clamp safely to scanner's maxHeightMm (296.926mm).
+        QVERIFY(Scanner::geometryForPageSize("A4", opts, &w, &h));
+        QCOMPARE(w, 210.0);
+        QCOMPARE(h, 296.926);
+
+        QVERIFY(Scanner::geometryForPageSize("A5", opts, &w, &h));
+        QCOMPARE(w, 148.0);
+        QCOMPARE(h, 210.0);
+    }
+
+    void manualDuplexReversedAndForward()
+    {
+        QTemporaryDir cfgDir;
+        QTemporaryDir imgDir;
+        FakeFilePicker picker;
+        Backend backend(cfgDir.path(), &picker);
+
+        QStringList imgs;
+        for (int i = 1; i <= 4; ++i)
+            imgs.append(createSampleImage(imgDir.filePath(QString("d%1.png").arg(i)), QString("P%1").arg(i)));
+
+        // Reversed back stack [F1, F2, B2, B1] -> [F1, B1, F2, B2]
+        backend.addPageImagesForTesting(imgs, 300);
+        backend.interleaveBacksForTesting(2, true);
+        auto m = backend.pagesModel();
+        QCOMPARE(m.at(0).toMap().value("id").toInt(), 1);
+        QCOMPARE(m.at(1).toMap().value("id").toInt(), 4);
+        QCOMPARE(m.at(2).toMap().value("id").toInt(), 2);
+        QCOMPARE(m.at(3).toMap().value("id").toInt(), 3);
+
+        // Forward back stack [F1, F2, B1, B2] -> [F1, B1, F2, B2]
+        backend.clearDocument();
+        backend.addPageImagesForTesting(imgs, 300);
+        backend.interleaveBacksForTesting(2, false);
+        m = backend.pagesModel();
+        QCOMPARE(m.at(0).toMap().value("id").toInt(), 5);
+        QCOMPARE(m.at(1).toMap().value("id").toInt(), 7);
+        QCOMPARE(m.at(2).toMap().value("id").toInt(), 6);
+        QCOMPARE(m.at(3).toMap().value("id").toInt(), 8);
+    }
+
+    void aiJsonParsing()
+    {
+        AiSuggestion s;
+        const QString wrapped = QStringLiteral(
+            "Here is the extracted JSON:\n```json\n"
+            "{\"date\": \"2026-11-29\", \"title\": \"房屋租赁合同/补充协议\", \"party\": \"链家地产\"}\n"
+            "```");
+        QVERIFY(AiNamer::parseAiJson(wrapped, &s));
+        QCOMPARE(s.date, QString("2026-11-29"));
+        QCOMPARE(s.title, QString("房屋租赁合同补充协议"));
+        QCOMPARE(s.party, QString("链家地产"));
+
+        AiSuggestion legacyKeys;
+        QVERIFY(AiNamer::parseAiJson(R"({"date":"invalid","subject":"Utility Bill","sender":"City Water"})", &legacyKeys));
+        QVERIFY(legacyKeys.date.isEmpty());
+        QCOMPARE(legacyKeys.title, QString("Utility Bill"));
+        QCOMPARE(legacyKeys.party, QString("City Water"));
+    }
+
+    void titleAndPartyNamingAliases()
+    {
+        QCOMPARE(Archiver::formatFilename("{date}_{title}_{party}", "2026-11-29", "NDA", "Acme Corp"),
+                 QString("2026-11-29_NDA_Acme Corp.pdf"));
+        QCOMPARE(Archiver::formatFilename("{date} - {party} - {title}", "2026-11-29", "Receipt", "Hardware Co"),
+                 QString("2026-11-29 - Hardware Co - Receipt.pdf"));
     }
 
 private:
