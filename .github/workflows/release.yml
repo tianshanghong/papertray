@@ -75,6 +75,7 @@ jobs:
             -v "$PWD/dist:/out" \
             archlinux:base-devel \
             bash -euo pipefail -c '
+              sed -i "s/^CheckSpace/#CheckSpace/" /etc/pacman.conf
               pacman -Syu --noconfirm --needed \
                 qt6-base qt6-declarative qt6-svg qt6-wayland xdg-desktop-portal \
                 sane poppler glib2 qpdf tesseract tesseract-data-eng ttf-dejavu
@@ -112,13 +113,14 @@ jobs:
           distro: archarm_latest
           githubToken: ${{ github.token }}
           install: |
+            sed -i 's/^CheckSpace/#CheckSpace/' /etc/pacman.conf
             pacman-key --init
             pacman-key --populate archlinuxarm
             pacman -Syu --noconfirm --needed \
               base-devel qt6-base qt6-declarative qt6-svg qt6-wayland xdg-desktop-portal \
               sane poppler glib2 qpdf tesseract tesseract-data-eng ttf-dejavu zstd
           run: |
-            set -euo pipefail
+            set -eu
             TAG_NAME="${{ inputs.tag || github.ref_name }}"
             VERSION="${TAG_NAME#v}"
             mkdir -p "$PWD/dist"
@@ -126,7 +128,7 @@ jobs:
             rm -rf /tmp/papertray && mkdir -p /tmp/papertray
             cp -a "$PWD/." /tmp/papertray/
             sed -i "s/^pkgver=.*/pkgver=${VERSION}/" /tmp/papertray/pkgbuild/PKGBUILD
-            useradd -m builder
+            id builder >/dev/null 2>&1 || useradd -m builder
             chown -R builder:builder /tmp/papertray
             su - builder -c "cd /tmp/papertray && ./bin/build && ./bin/test && cd pkgbuild && PKGEXT=.pkg.tar.zst makepkg -f --noconfirm"
             cp /tmp/papertray/pkgbuild/papertray-*.pkg.tar.zst "$PWD/dist/"
