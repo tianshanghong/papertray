@@ -831,6 +831,25 @@ private slots:
         QVERIFY(QFileInfo::exists(cachedPdf2));
     }
 
+    void partyNameShortening()
+    {
+        QCOMPARE(AiNamer::shortenPartyName(QStringLiteral("Charles Schwab & Co., Inc.")), QStringLiteral("Charles Schwab"));
+        QCOMPARE(AiNamer::shortenPartyName(QStringLiteral("Charles Schwab & Co., Inc")), QStringLiteral("Charles Schwab"));
+        QCOMPARE(AiNamer::shortenPartyName(QStringLiteral("Northwind Properties, LLC")), QStringLiteral("Northwind Properties"));
+        QCOMPARE(AiNamer::shortenPartyName(QStringLiteral("JPMorgan Chase Bank, N.A.")), QStringLiteral("JPMorgan Chase Bank"));
+        QCOMPARE(AiNamer::shortenPartyName(QStringLiteral("Acme Holdings Corp.")), QStringLiteral("Acme Holdings"));
+        QCOMPARE(AiNamer::shortenPartyName(QStringLiteral("招商银行股份有限公司")), QStringLiteral("招商银行"));
+        QCOMPARE(AiNamer::shortenPartyName(QStringLiteral("星巴克（中国）有限公司")), QStringLiteral("星巴克"));
+        QCOMPARE(AiNamer::shortenPartyName(QStringLiteral("Procter & Gamble")), QStringLiteral("Procter & Gamble"));
+        QCOMPARE(AiNamer::shortenPartyName(QStringLiteral("AT&T")), QStringLiteral("AT&T"));
+
+        AiSuggestion s;
+        QVERIFY(AiNamer::parseAiJson(
+            QStringLiteral("{\"date\":\"2026-11-29\",\"title\":\"Account Statement\",\"party\":\"Charles Schwab & Co., Inc\"}"),
+            &s));
+        QCOMPARE(s.party, QStringLiteral("Charles Schwab"));
+    }
+
 private:
     static void write(const QString &path, const QByteArray &contents)
     {

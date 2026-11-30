@@ -54,6 +54,8 @@ public:
 
     static QString pickFastAgyModel(const QString &modelsOutput);
 
+    static QString shortenPartyName(const QString &raw);
+
     static bool parseAiJson(const QString &raw, AiSuggestion *out);
 
     static bool parseAgyEnvelope(const QString &raw, AiSuggestion *out, QString *errorOut = nullptr);

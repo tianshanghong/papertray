@@ -77,13 +77,16 @@ QString buildPrompt(const QString &docText) {
                "Return ONLY a single JSON object with these exact keys:\n"
                "{\n"
                "  \"date\": \"YYYY-MM-DD or empty string if unclear\",\n"
-               "  \"title\": \"concise 2-6 word document title in the document's primary language\",\n"
-               "  \"party\": \"organization, sender, or counterparty name in the document's primary language\"\n"
+               "  \"title\": \"concise 2-5 word document title in the document's primary language\",\n"
+               "  \"party\": \"short brand or organization name (1-3 words, no legal suffixes) in the document's primary language\"\n"
                "}\n"
                "Rules:\n"
                "- No markdown code fences, no explanation, no file extension, no underscores.\n"
                "- Prefer the document/issue/effective date over unrelated historical dates.\n"
-               "- Keep title and party concise and suitable for a filename.\n\n"
+               "- Keep title concise without repeating the party name or date.\n"
+               "- For party, use the short common/brand name without legal suffixes, branch names, or addresses "
+               "(e.g. \"Charles Schwab & Co., Inc.\" -> \"Charles Schwab\", \"JPMorgan Chase Bank, N.A.\" -> \"Chase\", "
+               "\"招商银行股份有限公司北京分行\" -> \"招商银行\").\n\n"
                "Document text:\n---\n%1\n---")
         .arg(docText.left(3000));
 }
@@ -108,14 +111,16 @@ QString buildSplitPrompt(const QStringList &pageTexts) {
                "    {\n"
                "      \"start_page\": 1,\n"
                "      \"date\": \"YYYY-MM-DD or empty string if unclear\",\n"
-               "      \"title\": \"concise 2-6 word document title in that document's primary language\",\n"
-               "      \"party\": \"organization, sender, or counterparty name in that document's primary language\"\n"
+               "      \"title\": \"concise 2-5 word document title in that document's primary language\",\n"
+               "      \"party\": \"short brand or organization name (1-3 words, no legal suffixes) in that document's primary language\"\n"
                "    }\n"
                "  ]\n"
                "}\n"
                "Rules:\n"
                "- Always start with start_page 1, strictly increasing.\n"
                "- Keep continuation pages in the same document when unsure.\n"
+               "- For party, use the short common/brand name without legal suffixes, branch names, or addresses "
+               "(e.g. \"Charles Schwab & Co., Inc.\" -> \"Charles Schwab\", \"JPMorgan Chase Bank, N.A.\" -> \"Chase\").\n"
                "- No markdown code fences, no explanation, no file extension, no underscores.\n\n"
                "%2")
         .arg(limit)
@@ -550,7 +555,7 @@ bool extractSuggestionFromObject(const QJsonObject &obj, AiSuggestion *out) {
     QString party = obj.value(QStringLiteral("party")).toString();
     if (party.trimmed().isEmpty())
         party = obj.value(QStringLiteral("sender")).toString();
-    party = Archiver::sanitizeSegment(party);
+    party = AiNamer::shortenPartyName(party);
 
     if (date.isEmpty() && title.isEmpty() && party.isEmpty())
         return false;
@@ -590,7 +595,7 @@ bool extractSplitsFromArray(const QJsonArray &arr, int totalPages, QList<AiDocSp
         QString party = item.value(QStringLiteral("party")).toString();
         if (party.trimmed().isEmpty())
             party = item.value(QStringLiteral("sender")).toString();
-        split.party = Archiver::sanitizeSegment(party);
+        split.party = AiNamer::shortenPartyName(party);
         items.append(split);
     }
 
@@ -942,6 +947,33 @@ QString AiNamer::pickFastAgyModel(const QString &modelsOutput) {
             return bucket.first();
     }
     return {};
+}
+
+QString AiNamer::shortenPartyName(const QString &raw) {
+    QString text = raw.trimmed();
+    text.replace(QRegularExpression(QStringLiteral(R"re(\s+)re")), QStringLiteral(" "));
+    if (text.isEmpty())
+        return {};
+
+    static const QRegularExpression latinSuffixRe(
+        QStringLiteral(R"re((?:[,\s]+(?:&\s*Co\.?|and\s+Co\.?|Pte\.?\s*Ltd\.?|Pty\.?\s*Ltd\.?|Co\.?|Inc\.?|Incorporated|L\.?L\.?C\.?|L\.?L\.?P\.?|L\.?P\.?|Ltd\.?|Limited|Corp\.?|Corporation|N\.?A\.?|F\.?S\.?B\.?|P\.?L\.?C\.?|GmbH|AG|S\.?A\.?|B\.?V\.?|Company))[,.\s]*$)re"),
+        QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression zhSuffixRe(
+        QStringLiteral(R"re((?:股份有限公司|有限责任公司|有限公司|股份公司|[（(]中国[)）])[\s，。、]*$)re"));
+    static const QRegularExpression trailingPunctRe(QStringLiteral(R"re([\s,;.\-，。、]+$)re"));
+
+    for (int i = 0; i < 4; ++i) {
+        QString next = text;
+        next.remove(latinSuffixRe);
+        next.remove(zhSuffixRe);
+        next.remove(trailingPunctRe);
+        next = next.trimmed();
+        if (next == text || next.size() < 2)
+            break;
+        text = next;
+    }
+
+    return Archiver::sanitizeSegment(text);
 }
 
 bool AiNamer::parseAiJson(const QString &raw, AiSuggestion *out) {
