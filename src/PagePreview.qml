@@ -1,12 +1,12 @@
 import QtQuick
 import QtQuick.Controls
-import QtQuick.Controls.Material
 import QtQuick.Layouts
 
 Rectangle {
     id: stage
-    color: "#0e0e10"
+    color: "#0b0b0e"
 
+    property bool compact: false
     property bool dropHighlighted: false
 
     // Center preview when pages exist
@@ -18,7 +18,7 @@ Rectangle {
         // Preview toolbar
         Rectangle {
             Layout.fillWidth: true
-            height: 44
+            height: 40
             color: "#121216"
 
             Rectangle {
@@ -31,9 +31,9 @@ Rectangle {
 
             RowLayout {
                 anchors.fill: parent
-                anchors.leftMargin: 16
-                anchors.rightMargin: 16
-                spacing: 8
+                anchors.leftMargin: 12
+                anchors.rightMargin: 12
+                spacing: 6
 
                 Label {
                     text: {
@@ -43,31 +43,36 @@ Rectangle {
                             .arg(backend.pageCount.toLocaleString(Qt.locale(), 'f', 0))
                     }
                     color: "#c8c9d4"
-                    font.pixelSize: 13
+                    font.pixelSize: 12
                     font.weight: Font.Medium
+                    elide: Text.ElideRight
+                    Layout.fillWidth: true
                 }
 
-                Item { Layout.fillWidth: true }
-
-                Button {
-                    text: qsTr("Rotate Left")
-                    flat: true
+                FolioButton {
+                    text: stage.compact ? "↺" : qsTr("Rotate Left")
+                    variant: "ghost"
+                    compact: true
+                    tooltipText: qsTr("Rotate Left")
                     enabled: !backend.busy && backend.selectedPageIndex >= 0
                     onClicked: backend.rotatePage(backend.selectedPageIndex, -90)
                 }
 
-                Button {
-                    text: qsTr("Rotate Right")
-                    flat: true
+                FolioButton {
+                    text: stage.compact ? "↻" : qsTr("Rotate Right")
+                    variant: "ghost"
+                    compact: true
+                    tooltipText: qsTr("Rotate Right")
                     enabled: !backend.busy && backend.selectedPageIndex >= 0
                     onClicked: backend.rotatePage(backend.selectedPageIndex, 90)
                 }
 
-                Button {
-                    text: qsTr("Delete")
-                    flat: true
+                FolioButton {
+                    text: stage.compact ? "✕" : qsTr("Delete")
+                    variant: "danger"
+                    compact: true
+                    tooltipText: qsTr("Delete")
                     enabled: !backend.busy && backend.selectedPageIndex >= 0
-                    Material.foreground: "#f7768e"
                     onClicked: backend.deletePage(backend.selectedPageIndex)
                 }
             }
@@ -82,7 +87,7 @@ Rectangle {
             Image {
                 id: pageImage
                 anchors.fill: parent
-                anchors.margins: 24
+                anchors.margins: stage.compact ? 14 : 22
                 fillMode: Image.PreserveAspectFit
                 asynchronous: true
                 cache: false
@@ -105,31 +110,31 @@ Rectangle {
 
         Rectangle {
             anchors.centerIn: parent
-            width: Math.min(parent.width - 64, 470)
-            height: emptyCol.implicitHeight + 64
-            radius: theme.radius
-            color: stage.dropHighlighted ? "#1b1c24" : "#141418"
+            width: Math.min(parent.width - 32, 420)
+            height: emptyCol.implicitHeight + 52
+            radius: Math.min(8, theme.radius)
+            color: stage.dropHighlighted ? "#1a1b24" : "#131419"
             border.width: stage.dropHighlighted ? 2 : 1
-            border.color: stage.dropHighlighted ? theme.accent : "#272732"
+            border.color: stage.dropHighlighted ? theme.accent : "#252632"
 
             ColumnLayout {
                 id: emptyCol
                 anchors.centerIn: parent
-                width: parent.width - 56
-                spacing: 16
+                width: parent.width - 44
+                spacing: 14
 
                 Rectangle {
                     Layout.alignment: Qt.AlignHCenter
-                    width: 56
-                    height: 56
-                    radius: theme.radius
-                    color: "#1e1e26"
-                    border.color: "#2e2e3a"
+                    width: 48
+                    height: 48
+                    radius: Math.min(6, theme.radius)
+                    color: "#1b1c24"
+                    border.color: "#2b2d3b"
 
                     Label {
                         anchors.centerIn: parent
                         text: "▤"
-                        font.pixelSize: 24
+                        font.pixelSize: 22
                         color: theme.accent
                     }
                 }
@@ -137,8 +142,8 @@ Rectangle {
                 Label {
                     Layout.fillWidth: true
                     text: qsTr("Ready to scan or archive")
-                    font.pixelSize: 20
-                    font.weight: Font.Medium
+                    font.pixelSize: 18
+                    font.weight: Font.DemiBold
                     color: "#f2f2f6"
                     horizontalAlignment: Text.AlignHCenter
                     wrapMode: Text.WordWrap
@@ -148,7 +153,7 @@ Rectangle {
                     Layout.fillWidth: true
                     text: qsTr("Load pages in your scanner and press Space, or drop a PDF or image onto this window.")
                     font.pixelSize: 13
-                    color: "#9b9ca6"
+                    color: "#989aa6"
                     horizontalAlignment: Text.AlignHCenter
                     wrapMode: Text.WordWrap
                 }
@@ -157,30 +162,16 @@ Rectangle {
                     Layout.alignment: Qt.AlignHCenter
                     spacing: 10
 
-                    Button {
-                        id: emptyScanBtn
+                    FolioButton {
                         text: qsTr("Scan")
+                        variant: "primary"
                         enabled: !backend.busy && backend.scanners.length > 0
-                        leftPadding: 16
-                        rightPadding: 16
-                        contentItem: Label {
-                            text: emptyScanBtn.text
-                            color: emptyScanBtn.enabled ? theme.accentForeground : "#787985"
-                            font.weight: Font.DemiBold
-                            horizontalAlignment: Text.AlignHCenter
-                            verticalAlignment: Text.AlignVCenter
-                        }
-                        background: Rectangle {
-                            implicitHeight: 36
-                            radius: Math.min(6, theme.radius)
-                            color: emptyScanBtn.enabled ? theme.accent : "#24242d"
-                            opacity: emptyScanBtn.down ? 0.85 : (emptyScanBtn.hovered ? 0.92 : 1.0)
-                        }
                         onClicked: backend.scan()
                     }
 
-                    Button {
+                    FolioButton {
                         text: qsTr("Import")
+                        variant: "secondary"
                         enabled: !backend.busy
                         onClicked: backend.openImportDialog()
                     }
@@ -194,7 +185,7 @@ Rectangle {
         anchors.fill: parent
         anchors.margins: 12
         visible: backend.pageCount > 0 && stage.dropHighlighted
-        radius: theme.radius
+        radius: Math.min(8, theme.radius)
         color: "#aa13141a"
         border.width: 2
         border.color: theme.accent
@@ -202,8 +193,8 @@ Rectangle {
         Label {
             anchors.centerIn: parent
             text: qsTr("Drop PDF or images to append")
-            font.pixelSize: 18
-            font.weight: Font.Medium
+            font.pixelSize: 17
+            font.weight: Font.DemiBold
             color: theme.accent
         }
     }

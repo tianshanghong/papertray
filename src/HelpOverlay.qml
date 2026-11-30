@@ -1,6 +1,5 @@
 import QtQuick
 import QtQuick.Controls
-import QtQuick.Controls.Material
 import QtQuick.Layouts
 
 Rectangle {
@@ -18,11 +17,11 @@ Rectangle {
 
     Rectangle {
         anchors.centerIn: parent
-        width: Math.min(parent.width - 48, 500)
+        width: Math.min(parent.width - 32, 500)
         height: contentCol.implicitHeight + 44
-        radius: theme.radius
-        color: "#17171c"
-        border.color: "#2f2f3c"
+        radius: Math.min(8, theme.radius)
+        color: "#16171d"
+        border.color: "#2d2f3c"
 
         MouseArea {
             anchors.fill: parent
@@ -39,15 +38,16 @@ Rectangle {
 
                 Label {
                     text: qsTr("Keyboard Shortcuts")
-                    font.pixelSize: 18
+                    font.pixelSize: 17
                     font.weight: Font.DemiBold
                     color: "#f2f2f6"
                     Layout.fillWidth: true
                 }
 
-                Button {
+                FolioButton {
                     text: qsTr("Close")
-                    flat: true
+                    variant: "ghost"
+                    compact: true
                     onClicked: overlay.closeRequested()
                 }
             }
@@ -83,8 +83,8 @@ Rectangle {
                             Layout.preferredWidth: 165
                             height: 26
                             radius: Math.min(4, theme.radius)
-                            color: "#22222b"
-                            border.color: "#323240"
+                            color: "#21222c"
+                            border.color: "#323444"
 
                             Label {
                                 anchors.centerIn: parent

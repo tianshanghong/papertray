@@ -7,7 +7,8 @@ Dialog {
     id: dialog
     anchors.centerIn: parent
     modal: true
-    width: Math.min(parent ? parent.width - 48 : 560, 560)
+    width: Math.min(parent ? parent.width - 32 : 540, 540)
+    height: Math.min(parent ? parent.height - 32 : 560, formLayout.implicitHeight + 130)
     title: qsTr("Settings")
     Material.roundedScale: theme.radius
 
@@ -29,133 +30,148 @@ Dialog {
         }
     }
 
-    contentItem: ColumnLayout {
-        spacing: 14
+    contentItem: Flickable {
+        clip: true
+        contentWidth: width
+        contentHeight: formLayout.implicitHeight
+        flickableDirection: Flickable.VerticalFlick
+        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
-        // Archive destination (local folder or smb://server/share/path)
-        RowLayout {
-            Layout.fillWidth: true
-            spacing: 8
-
-            TextField {
-                id: destField
-                Layout.fillWidth: true
-                placeholderText: qsTr("Archive Destination (local path or smb://server/share/folder)")
-            }
-
-            Button {
-                text: qsTr("Browse")
-                onClicked: backend.pickArchiveFolder()
-            }
-
-            Button {
-                text: qsTr("Test")
-                enabled: !backend.busy && destField.text.trim().length > 0
-                onClicked: backend.testConnection(destField.text)
-            }
-        }
-
-        Label {
-            Layout.fillWidth: true
-            text: qsTr("SMB shares reuse your desktop keyring credentials automatically when mounted via gio.")
-            font.pixelSize: 11
-            color: "#8b8c98"
-            wrapMode: Text.WordWrap
-        }
-
-        TextField {
-            id: defaultSubfolderField
-            Layout.fillWidth: true
-            placeholderText: qsTr("Default Subfolder (optional)")
-        }
-
-        TextField {
-            id: templateField
-            Layout.fillWidth: true
-            placeholderText: qsTr("Filename Template")
-        }
-
-        RowLayout {
-            Layout.fillWidth: true
-            spacing: 6
-
-            Label {
-                text: qsTr("Presets:")
-                font.pixelSize: 11
-                color: "#8b8c98"
-            }
-
-            Button {
-                text: "{date}_{subject}_{sender}"
-                flat: true
-                font.pixelSize: 11
-                onClicked: templateField.text = "{date}_{subject}_{sender}"
-            }
-
-            Button {
-                text: "{date} - {sender} - {subject}"
-                flat: true
-                font.pixelSize: 11
-                onClicked: templateField.text = "{date} - {sender} - {subject}"
-            }
-        }
-
-        RowLayout {
-            Layout.fillWidth: true
+        ColumnLayout {
+            id: formLayout
+            width: parent.width
             spacing: 12
 
-            Switch {
-                id: ocrSwitch
-                text: qsTr("Enable OCR (PDF/A)")
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+
+                FolioField {
+                    id: destField
+                    Layout.fillWidth: true
+                    label: qsTr("Destination")
+                    placeholderText: qsTr("Archive Destination (local path or smb://server/share/folder)")
+                }
+
+                FolioButton {
+                    Layout.alignment: Qt.AlignBottom
+                    text: qsTr("Browse")
+                    variant: "secondary"
+                    onClicked: backend.pickArchiveFolder()
+                }
+
+                FolioButton {
+                    Layout.alignment: Qt.AlignBottom
+                    text: qsTr("Test")
+                    variant: "secondary"
+                    enabled: !backend.busy && destField.text.trim().length > 0
+                    onClicked: backend.testConnection(destField.text)
+                }
             }
 
-            Switch {
-                id: ocrCleanSwitch
-                text: qsTr("Clean scan background")
-                enabled: ocrSwitch.checked
+            Label {
+                Layout.fillWidth: true
+                text: qsTr("SMB shares reuse your desktop keyring credentials automatically when mounted via gio.")
+                font.pixelSize: 11
+                color: "#8b8c98"
+                wrapMode: Text.WordWrap
             }
-        }
 
-        TextField {
-            id: ocrLangField
-            Layout.fillWidth: true
-            enabled: ocrSwitch.checked
-            placeholderText: qsTr("OCR Languages (e.g. chi_sim+eng)")
-        }
+            FolioField {
+                id: defaultSubfolderField
+                Layout.fillWidth: true
+                label: qsTr("Default Subfolder (optional)")
+                placeholderText: "e.g. Contracts"
+            }
 
-        Label {
-            Layout.fillWidth: true
-            visible: backend.errorMessage.length > 0 || backend.statusMessage.length > 0
-            text: backend.errorMessage.length > 0 ? backend.errorMessage : backend.statusMessage
-            color: backend.errorMessage.length > 0 ? "#f7768e" : "#9ece6a"
-            font.pixelSize: 12
-            wrapMode: Text.WordWrap
+            FolioField {
+                id: templateField
+                Layout.fillWidth: true
+                label: qsTr("Filename Template")
+                placeholderText: "{date}_{subject}_{sender}"
+            }
+
+            Flow {
+                Layout.fillWidth: true
+                spacing: 6
+
+                Label {
+                    text: qsTr("Presets:")
+                    font.pixelSize: 11
+                    color: "#8b8c98"
+                    height: 28
+                    verticalAlignment: Text.AlignVCenter
+                }
+
+                FolioButton {
+                    text: "{date}_{subject}_{sender}"
+                    variant: "secondary"
+                    compact: true
+                    onClicked: templateField.text = "{date}_{subject}_{sender}"
+                }
+
+                FolioButton {
+                    text: "{date} - {sender} - {subject}"
+                    variant: "secondary"
+                    compact: true
+                    onClicked: templateField.text = "{date} - {sender} - {subject}"
+                }
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 16
+
+                FolioSwitch {
+                    id: ocrSwitch
+                    text: qsTr("Enable OCR (PDF/A)")
+                }
+
+                FolioSwitch {
+                    id: ocrCleanSwitch
+                    text: qsTr("Clean scan background")
+                    enabled: ocrSwitch.checked
+                }
+            }
+
+            FolioField {
+                id: ocrLangField
+                Layout.fillWidth: true
+                inputEnabled: ocrSwitch.checked
+                label: qsTr("OCR Languages (e.g. chi_sim+eng)")
+                placeholderText: "chi_sim+eng"
+            }
+
+            Label {
+                Layout.fillWidth: true
+                visible: backend.errorMessage.length > 0 || backend.statusMessage.length > 0
+                text: backend.errorMessage.length > 0 ? backend.errorMessage : backend.statusMessage
+                color: backend.errorMessage.length > 0 ? "#f7768e" : "#9ece6a"
+                font.pixelSize: 12
+                wrapMode: Text.WordWrap
+            }
         }
     }
 
-    footer: DialogButtonBox {
-        Button {
-            text: qsTr("Cancel")
-            DialogButtonBox.buttonRole: DialogButtonBox.RejectRole
-        }
-        Button {
-            id: saveSettingsBtn
-            text: qsTr("Save")
-            DialogButtonBox.buttonRole: DialogButtonBox.AcceptRole
-            leftPadding: 16
-            rightPadding: 16
-            contentItem: Label {
-                text: saveSettingsBtn.text
-                color: theme.accentForeground
-                font.weight: Font.DemiBold
-                horizontalAlignment: Text.AlignHCenter
-                verticalAlignment: Text.AlignVCenter
+    footer: Item {
+        implicitHeight: 54
+        RowLayout {
+            anchors.fill: parent
+            anchors.leftMargin: 16
+            anchors.rightMargin: 16
+            spacing: 8
+
+            Item { Layout.fillWidth: true }
+
+            FolioButton {
+                text: qsTr("Cancel")
+                variant: "secondary"
+                onClicked: dialog.reject()
             }
-            background: Rectangle {
-                implicitHeight: 36
-                radius: Math.min(6, theme.radius)
-                color: theme.accent
-                opacity: saveSettingsBtn.down ? 0.85 : (saveSettingsBtn.hovered ? 0.92 : 1.0)
+            FolioButton {
+                text: qsTr("Save")
+                variant: "primary"
+                onClicked: dialog.accept()
             }
         }
     }

@@ -5,10 +5,10 @@ import QtQuick.Layouts
 
 ApplicationWindow {
     id: win
-    width: 1240
-    height: 780
-    minimumWidth: 960
-    minimumHeight: 580
+    width: 1180
+    height: 760
+    minimumWidth: 640
+    minimumHeight: 520
     visible: true
     title: qsTr("Folio")
     color: "#0e0e10"
@@ -19,6 +19,7 @@ ApplicationWindow {
 
     property bool helpVisible: false
     property bool forceClose: false
+    readonly property bool compactLayout: width < 1040
     readonly property bool textInputActive: activeFocusItem !== null &&
                                             (activeFocusItem instanceof TextInput || activeFocusItem instanceof TextEdit)
 
@@ -127,6 +128,18 @@ ApplicationWindow {
         onActivated: backend.selectPage(backend.selectedPageIndex + 1)
     }
     Shortcut {
+        sequence: "Left"
+        context: Qt.ApplicationShortcut
+        enabled: win.compactLayout && !win.textInputActive && !settingsDialog.opened && !confirmDialog.opened
+        onActivated: backend.selectPage(backend.selectedPageIndex - 1)
+    }
+    Shortcut {
+        sequence: "Right"
+        context: Qt.ApplicationShortcut
+        enabled: win.compactLayout && !win.textInputActive && !settingsDialog.opened && !confirmDialog.opened
+        onActivated: backend.selectPage(backend.selectedPageIndex + 1)
+    }
+    Shortcut {
         sequence: "Escape"
         context: Qt.ApplicationShortcut
         onActivated: {
@@ -157,10 +170,10 @@ ApplicationWindow {
             anchors.fill: parent
             spacing: 0
 
-            // Top action bar
+            // Primary header bar
             Rectangle {
                 Layout.fillWidth: true
-                height: 60
+                height: 48
                 color: "#151519"
 
                 Rectangle {
@@ -168,7 +181,7 @@ ApplicationWindow {
                     anchors.left: parent.left
                     anchors.right: parent.right
                     height: 1
-                    color: "#262630"
+                    color: "#23242e"
                 }
 
                 RowLayout {
@@ -177,10 +190,11 @@ ApplicationWindow {
                     anchors.rightMargin: 12
                     spacing: 6
 
-                    ComboBox {
+                    FolioCombo {
                         id: scannerCombo
-                        Layout.preferredWidth: 210
-                        Layout.minimumWidth: 150
+                        Layout.fillWidth: true
+                        Layout.maximumWidth: 270
+                        Layout.minimumWidth: 120
                         enabled: !backend.busy && !backend.discoveringScanners && backend.scanners.length > 0
                         model: {
                             var _lang = translator.language
@@ -204,77 +218,146 @@ ApplicationWindow {
                         }
                     }
 
-                    Button {
-                        text: qsTr("Refresh")
-                        flat: true
-                        leftPadding: 8
-                        rightPadding: 8
+                    FolioButton {
+                        text: "↻"
+                        variant: "ghost"
+                        compact: true
+                        tooltipText: qsTr("Refresh")
                         enabled: !backend.busy && !backend.discoveringScanners
                         onClicked: backend.refreshScanners()
                     }
 
-                    // Source selector: Flatbed / ADF
-                    Row {
-                        spacing: 2
-                        visible: backend.scanners.length > 0
+                    Item {
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 4
+                    }
 
-                        Button {
-                            text: qsTr("Flatbed")
-                            checkable: true
-                            checked: backend.scanSource === "Flatbed"
-                            enabled: !backend.busy && backend.hasFlatbed
-                            flat: true
-                            leftPadding: 8
-                            rightPadding: 8
-                            Material.foreground: checked ? theme.accent : "#a8a9b4"
-                            onClicked: backend.scanSource = "Flatbed"
-                        }
-                        Button {
-                            text: qsTr("ADF")
-                            checkable: true
-                            checked: backend.scanSource === "ADF"
-                            enabled: !backend.busy && backend.hasAdf
-                            flat: true
-                            leftPadding: 8
-                            rightPadding: 8
-                            Material.foreground: checked ? theme.accent : "#a8a9b4"
-                            onClicked: backend.scanSource = "ADF"
+                    FolioButton {
+                        text: backend.scanning ? qsTr("Cancel") : qsTr("Scan")
+                        variant: backend.scanning ? "danger" : "primary"
+                        shortcutHint: (!win.compactLayout && !backend.scanning) ? "Space" : ""
+                        enabled: backend.scanning || (!backend.busy && backend.scanners.length > 0)
+                        onClicked: {
+                            if (backend.scanning)
+                                backend.cancelOperation()
+                            else
+                                backend.scan()
                         }
                     }
 
-                    // Mode selector: Color / Gray
-                    Row {
-                        spacing: 2
-                        visible: backend.scanners.length > 0
+                    FolioButton {
+                        text: qsTr("Import")
+                        variant: "secondary"
+                        enabled: !backend.busy
+                        onClicked: backend.openImportDialog()
+                    }
 
-                        Button {
-                            text: qsTr("Color")
-                            checkable: true
-                            checked: backend.scanMode === "Color"
-                            enabled: !backend.busy && backend.supportsColor
-                            flat: true
-                            leftPadding: 8
-                            rightPadding: 8
-                            Material.foreground: checked ? theme.accent : "#a8a9b4"
-                            onClicked: backend.scanMode = "Color"
-                        }
-                        Button {
-                            text: qsTr("Gray")
-                            checkable: true
-                            checked: backend.scanMode === "Gray"
-                            enabled: !backend.busy && backend.supportsGray
-                            flat: true
-                            leftPadding: 8
-                            rightPadding: 8
-                            Material.foreground: checked ? theme.accent : "#a8a9b4"
-                            onClicked: backend.scanMode = "Gray"
+                    FolioButton {
+                        text: win.width < 680 ? "⚙\uFE0E" : qsTr("Settings")
+                        variant: "ghost"
+                        tooltipText: qsTr("Settings")
+                        onClicked: settingsDialog.openWithCurrent()
+                    }
+
+                    FolioButton {
+                        text: "?"
+                        variant: "ghost"
+                        compact: true
+                        tooltipText: qsTr("Keyboard Shortcuts")
+                        onClicked: win.helpVisible = !win.helpVisible
+                    }
+                }
+            }
+
+            // Secondary scanner options strip
+            Rectangle {
+                Layout.fillWidth: true
+                height: 38
+                color: "#111115"
+                visible: backend.scanners.length > 0
+
+                Rectangle {
+                    anchors.bottom: parent.bottom
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    height: 1
+                    color: "#20212a"
+                }
+
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.leftMargin: 12
+                    anchors.rightMargin: 12
+                    spacing: 8
+
+                    // Source segmented pill
+                    Rectangle {
+                        height: 28
+                        implicitWidth: sourceRow.implicitWidth + 4
+                        radius: Math.min(4, theme.radius)
+                        color: "#181920"
+                        border.color: "#272934"
+
+                        Row {
+                            id: sourceRow
+                            anchors.centerIn: parent
+                            spacing: 2
+
+                            FolioButton {
+                                text: qsTr("Flatbed")
+                                variant: "segment"
+                                compact: true
+                                active: backend.scanSource === "Flatbed"
+                                enabled: !backend.busy && backend.hasFlatbed
+                                onClicked: backend.scanSource = "Flatbed"
+                            }
+                            FolioButton {
+                                text: qsTr("ADF")
+                                variant: "segment"
+                                compact: true
+                                active: backend.scanSource === "ADF"
+                                enabled: !backend.busy && backend.hasAdf
+                                onClicked: backend.scanSource = "ADF"
+                            }
                         }
                     }
 
-                    ComboBox {
+                    // Color mode segmented pill
+                    Rectangle {
+                        height: 28
+                        implicitWidth: modeRow.implicitWidth + 4
+                        radius: Math.min(4, theme.radius)
+                        color: "#181920"
+                        border.color: "#272934"
+
+                        Row {
+                            id: modeRow
+                            anchors.centerIn: parent
+                            spacing: 2
+
+                            FolioButton {
+                                text: qsTr("Color")
+                                variant: "segment"
+                                compact: true
+                                active: backend.scanMode === "Color"
+                                enabled: !backend.busy && backend.supportsColor
+                                onClicked: backend.scanMode = "Color"
+                            }
+                            FolioButton {
+                                text: qsTr("Gray")
+                                variant: "segment"
+                                compact: true
+                                active: backend.scanMode === "Gray"
+                                enabled: !backend.busy && backend.supportsGray
+                                onClicked: backend.scanMode = "Gray"
+                            }
+                        }
+                    }
+
+                    FolioCombo {
                         id: dpiCombo
-                        visible: backend.scanners.length > 0
-                        Layout.preferredWidth: 118
+                        compact: true
+                        Layout.preferredWidth: 96
                         enabled: !backend.busy
                         model: {
                             var list = backend.availableResolutions
@@ -299,93 +382,81 @@ ApplicationWindow {
 
                     Item { Layout.fillWidth: true }
 
-                    Button {
-                        id: scanBtn
-                        text: backend.scanning ? qsTr("Cancel") : qsTr("Scan")
-                        enabled: backend.scanning || (!backend.busy && backend.scanners.length > 0)
-                        leftPadding: 14
-                        rightPadding: 14
-                        contentItem: Label {
-                            text: scanBtn.text
-                            color: scanBtn.enabled
-                                   ? (backend.scanning ? "white" : theme.accentForeground)
-                                   : "#787985"
-                            font.weight: Font.DemiBold
-                            horizontalAlignment: Text.AlignHCenter
-                            verticalAlignment: Text.AlignVCenter
-                        }
-                        background: Rectangle {
-                            implicitHeight: 36
-                            radius: Math.min(6, theme.radius)
-                            color: !scanBtn.enabled
-                                   ? "#24242d"
-                                   : (backend.scanning ? "#d94f5c" : theme.accent)
-                            opacity: scanBtn.down ? 0.85 : (scanBtn.hovered ? 0.92 : 1.0)
-                        }
-                        onClicked: {
-                            if (backend.scanning)
-                                backend.cancelOperation()
-                            else
-                                backend.scan()
-                        }
-                    }
-
-                    Button {
+                    FolioButton {
                         text: qsTr("Scan Backs")
+                        variant: "secondary"
+                        compact: true
                         visible: backend.pageCount > 0 && backend.hasAdf
                         enabled: !backend.busy && backend.scanners.length > 0
-                        leftPadding: 10
-                        rightPadding: 10
                         onClicked: backend.scanBackSidesAndInterleave()
                     }
 
-                    Button {
-                        text: qsTr("Import")
+                    FolioButton {
+                        text: qsTr("Combine Sides")
+                        variant: "ghost"
+                        compact: true
+                        active: true
+                        visible: backend.canCombineSides
                         enabled: !backend.busy
-                        leftPadding: 10
-                        rightPadding: 10
-                        onClicked: backend.openImportDialog()
-                    }
-
-                    Button {
-                        text: qsTr("Settings")
-                        flat: true
-                        leftPadding: 8
-                        rightPadding: 8
-                        onClicked: settingsDialog.openWithCurrent()
-                    }
-
-                    Button {
-                        text: "?"
-                        flat: true
-                        Layout.preferredWidth: 34
-                        onClicked: win.helpVisible = !win.helpVisible
+                        onClicked: backend.combineSides()
                     }
                 }
             }
 
-            // Main 3-column workspace
+            // Adaptive workspace
             RowLayout {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 spacing: 0
 
-                PageStrip {
-                    Layout.preferredWidth: 215
-                    Layout.fillHeight: true
-                    onRequestClear: confirmDialog.openForClear()
-                }
-
-                Rectangle {
-                    Layout.preferredWidth: 1
-                    Layout.fillHeight: true
-                    color: "#22222b"
-                }
-
-                PagePreview {
+                // Left + Center region
+                ColumnLayout {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
-                    dropHighlighted: windowDrop.containsDrag
+                    spacing: 0
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        spacing: 0
+
+                        PageStrip {
+                            visible: !win.compactLayout && backend.pageCount > 0
+                            horizontal: false
+                            Layout.preferredWidth: 184
+                            Layout.fillHeight: true
+                            onRequestClear: confirmDialog.openForClear()
+                        }
+
+                        Rectangle {
+                            visible: !win.compactLayout && backend.pageCount > 0
+                            Layout.preferredWidth: 1
+                            Layout.fillHeight: true
+                            color: "#22222b"
+                        }
+
+                        PagePreview {
+                            Layout.fillWidth: true
+                            Layout.fillHeight: true
+                            compact: win.compactLayout
+                            dropHighlighted: windowDrop.containsDrag
+                        }
+                    }
+
+                    Rectangle {
+                        visible: win.compactLayout && backend.pageCount > 0
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 1
+                        color: "#22222b"
+                    }
+
+                    PageStrip {
+                        visible: win.compactLayout && backend.pageCount > 0
+                        horizontal: true
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 128
+                        onRequestClear: confirmDialog.openForClear()
+                    }
                 }
 
                 Rectangle {
@@ -395,7 +466,7 @@ ApplicationWindow {
                 }
 
                 ArchivePanel {
-                    Layout.preferredWidth: 340
+                    Layout.preferredWidth: win.compactLayout ? 296 : 332
                     Layout.fillHeight: true
                     onOpenSettingsRequested: settingsDialog.openWithCurrent()
                 }
@@ -415,7 +486,7 @@ ApplicationWindow {
             id: confirmDialog
             anchors.centerIn: parent
             modal: true
-            width: 400
+            width: Math.min(parent.width - 32, 400)
             Material.roundedScale: theme.radius
             property string mode: "clear"
 
@@ -439,15 +510,26 @@ ApplicationWindow {
                 color: "#d8d8e0"
             }
 
-            footer: DialogButtonBox {
-                Button {
-                    text: qsTr("Cancel")
-                    DialogButtonBox.buttonRole: DialogButtonBox.RejectRole
-                }
-                Button {
-                    text: confirmDialog.mode === "quit" ? qsTr("Quit") : qsTr("Clear")
-                    Material.foreground: "#f7768e"
-                    DialogButtonBox.buttonRole: DialogButtonBox.AcceptRole
+            footer: Item {
+                implicitHeight: 52
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.leftMargin: 16
+                    anchors.rightMargin: 16
+                    spacing: 8
+
+                    Item { Layout.fillWidth: true }
+
+                    FolioButton {
+                        text: qsTr("Cancel")
+                        variant: "secondary"
+                        onClicked: confirmDialog.reject()
+                    }
+                    FolioButton {
+                        text: confirmDialog.mode === "quit" ? qsTr("Quit") : qsTr("Clear")
+                        variant: "danger"
+                        onClicked: confirmDialog.accept()
+                    }
                 }
             }
 

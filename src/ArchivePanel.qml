@@ -1,6 +1,5 @@
 import QtQuick
 import QtQuick.Controls
-import QtQuick.Controls.Material
 import QtQuick.Layouts
 
 Rectangle {
@@ -13,371 +12,421 @@ Rectangle {
 
     ColumnLayout {
         anchors.fill: parent
-        anchors.margins: 16
-        spacing: 12
+        spacing: 0
 
-        Label {
-            text: qsTr("Archive Details")
-            font.pixelSize: 15
-            font.weight: Font.DemiBold
-            color: "#f2f2f6"
-        }
-
-        // Date field + Today quick reset
-        RowLayout {
+        // Panel header
+        Item {
             Layout.fillWidth: true
-            spacing: 8
+            height: 40
 
-            TextField {
-                id: dateField
-                Layout.fillWidth: true
-                placeholderText: qsTr("Date")
-                text: backend.dateText
-                onTextEdited: backend.dateText = text
-            }
-
-            Button {
-                text: qsTr("Today")
-                flat: true
-                onClicked: backend.resetDateToToday()
-            }
-        }
-
-        TextField {
-            id: subjectField
-            Layout.fillWidth: true
-            placeholderText: qsTr("Subject")
-            text: backend.subject
-            onTextEdited: backend.subject = text
-        }
-
-        TextField {
-            id: senderField
-            Layout.fillWidth: true
-            placeholderText: qsTr("Sender")
-            text: backend.sender
-            onTextEdited: backend.sender = text
-        }
-
-        // Recent sender quick-fill chips
-        Flow {
-            Layout.fillWidth: true
-            spacing: 6
-            visible: backend.recentSenders.length > 0
-
-            Repeater {
-                model: backend.recentSenders.slice(0, 6)
-                delegate: Button {
-                    id: chipBtn
-                    text: modelData
-                    flat: true
-                    font.pixelSize: 11
-                    implicitHeight: 28
-                    topPadding: 4
-                    bottomPadding: 4
-                    leftPadding: 10
-                    rightPadding: 10
-                    background: Rectangle {
-                        radius: Math.min(4, theme.radius)
-                        color: "#1e1e26"
-                        border.color: backend.sender === modelData ? theme.accent : "#2d2d38"
-                    }
-                    onClicked: backend.sender = modelData
-                }
-            }
-        }
-
-        // Live output filename preview
-        Rectangle {
-            Layout.fillWidth: true
-            implicitHeight: previewCol.implicitHeight + 18
-            radius: Math.min(6, theme.radius)
-            color: "#101014"
-            border.color: "#262630"
-
-            ColumnLayout {
-                id: previewCol
+            RowLayout {
                 anchors.fill: parent
-                anchors.margins: 9
-                spacing: 4
-
-                Label {
-                    text: qsTr("Output Filename")
-                    font.pixelSize: 11
-                    color: "#7f808c"
-                }
-
-                Label {
-                    Layout.fillWidth: true
-                    text: backend.previewFilename
-                    font.pixelSize: 13
-                    font.weight: Font.Medium
-                    color: "#f0f0f5"
-                    wrapMode: Text.WrapAnywhere
-                }
-            }
-        }
-
-        // Destination card
-        Rectangle {
-            Layout.fillWidth: true
-            implicitHeight: destCol.implicitHeight + 18
-            radius: Math.min(6, theme.radius)
-            color: "#101014"
-            border.color: "#262630"
-
-            ColumnLayout {
-                id: destCol
-                anchors.fill: parent
-                anchors.margins: 9
+                anchors.leftMargin: 14
+                anchors.rightMargin: 14
                 spacing: 8
 
-                RowLayout {
+                Label {
+                    text: qsTr("Archive Details")
+                    font.pixelSize: 14
+                    font.weight: Font.DemiBold
+                    color: "#f2f2f6"
                     Layout.fillWidth: true
-                    spacing: 6
+                    elide: Text.ElideRight
+                }
+
+                Rectangle {
+                    height: 20
+                    width: modeBadge.implicitWidth + 12
+                    radius: Math.min(4, theme.radius)
+                    color: "#1d1f28"
+                    border.color: "#2c2e3b"
 
                     Label {
-                        text: qsTr("Destination")
-                        font.pixelSize: 11
-                        color: "#7f808c"
-                        Layout.fillWidth: true
-                    }
-
-                    Button {
-                        text: qsTr("Change")
-                        flat: true
-                        font.pixelSize: 11
-                        implicitHeight: 24
-                        topPadding: 0
-                        bottomPadding: 0
-                        onClicked: panel.openSettingsRequested()
+                        id: modeBadge
+                        anchors.centerIn: parent
+                        text: backend.isSmbArchive ? "SMB" : "LOCAL"
+                        font.pixelSize: 10
+                        font.family: "monospace"
+                        font.weight: Font.DemiBold
+                        color: backend.isSmbArchive ? theme.accent : "#989aa6"
                     }
                 }
+            }
 
-                Label {
+            Rectangle {
+                anchors.bottom: parent.bottom
+                anchors.left: parent.left
+                anchors.right: parent.right
+                height: 1
+                color: "#22222b"
+            }
+        }
+
+        // Scrollable form body
+        Flickable {
+            id: formFlick
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            clip: true
+            contentWidth: width
+            contentHeight: formCol.implicitHeight + 24
+            flickableDirection: Flickable.VerticalFlick
+
+            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+
+            ColumnLayout {
+                id: formCol
+                width: formFlick.width - 28
+                x: 14
+                y: 12
+                spacing: 11
+
+                FolioField {
                     Layout.fillWidth: true
-                    text: backend.archiveDestinationDisplay
-                    font.pixelSize: 12
-                    color: "#c8c9d4"
-                    elide: Text.ElideMiddle
+                    label: qsTr("Date")
+                    placeholderText: "YYYY-MM-DD"
+                    text: backend.dateText
+                    trailingText: qsTr("Today")
+                    onTextEdited: function(v) { backend.dateText = v }
+                    onTrailingClicked: backend.resetDateToToday()
                 }
 
-                RowLayout {
+                FolioField {
+                    Layout.fillWidth: true
+                    label: qsTr("Subject")
+                    placeholderText: qsTr("Subject")
+                    text: backend.subject
+                    onTextEdited: function(v) { backend.subject = v }
+                }
+
+                FolioField {
+                    Layout.fillWidth: true
+                    label: qsTr("Sender")
+                    placeholderText: qsTr("Sender")
+                    text: backend.sender
+                    onTextEdited: function(v) { backend.sender = v }
+                }
+
+                // Recent sender quick-fill chips
+                Flow {
                     Layout.fillWidth: true
                     spacing: 6
+                    visible: backend.recentSenders.length > 0
 
-                    ComboBox {
-                        id: subfolderCombo
-                        Layout.fillWidth: true
-                        enabled: !backend.busy
-                        property var entryValues: {
-                            var vals = [""]
-                            for (var i = 0; i < backend.subfolders.length; ++i)
-                                vals.push(backend.subfolders[i])
-                            return vals
+                    Repeater {
+                        model: backend.recentSenders.slice(0, 6)
+                        delegate: FolioButton {
+                            text: modelData
+                            variant: "secondary"
+                            compact: true
+                            active: backend.sender === modelData
+                            onClicked: backend.sender = modelData
                         }
-                        model: {
-                            var _l = translator.language
-                            var labels = [qsTr("Archive Root")]
-                            for (var i = 0; i < backend.subfolders.length; ++i)
-                                labels.push(backend.subfolders[i])
-                            return labels
-                        }
-                        function syncSubfolderIndex() {
-                            var idx = entryValues.indexOf(backend.selectedSubfolder)
-                            currentIndex = idx >= 0 ? idx : 0
-                        }
-                        onModelChanged: syncSubfolderIndex()
-                        Component.onCompleted: syncSubfolderIndex()
-                        Connections {
-                            target: backend
-                            function onSubfolderChanged() { subfolderCombo.syncSubfolderIndex() }
-                        }
-                        onActivated: function(idx) {
-                            if (idx >= 0 && idx < entryValues.length)
-                                backend.selectedSubfolder = entryValues[idx]
-                        }
-                    }
-
-                    ToolButton {
-                        text: "↻"
-                        enabled: !backend.busy
-                        onClicked: backend.refreshSubfolders()
-                    }
-
-                    ToolButton {
-                        text: "+"
-                        enabled: !backend.busy
-                        onClicked: panel.showNewFolderRow = !panel.showNewFolderRow
                     }
                 }
 
+                // Live output filename preview
+                Rectangle {
+                    Layout.fillWidth: true
+                    implicitHeight: previewCol.implicitHeight + 16
+                    radius: Math.min(4, theme.radius)
+                    color: "#101116"
+                    border.color: "#252632"
+
+                    ColumnLayout {
+                        id: previewCol
+                        anchors.fill: parent
+                        anchors.margins: 8
+                        spacing: 3
+
+                        Label {
+                            text: qsTr("Output Filename")
+                            font.pixelSize: 11
+                            color: "#7f818d"
+                        }
+
+                        Label {
+                            Layout.fillWidth: true
+                            text: backend.previewFilename
+                            font.pixelSize: 12
+                            font.family: "monospace"
+                            font.weight: Font.Medium
+                            color: "#f0f1f6"
+                            wrapMode: Text.WrapAnywhere
+                        }
+                    }
+                }
+
+                // Destination card
+                Rectangle {
+                    Layout.fillWidth: true
+                    implicitHeight: destCol.implicitHeight + 16
+                    radius: Math.min(4, theme.radius)
+                    color: "#101116"
+                    border.color: "#252632"
+
+                    ColumnLayout {
+                        id: destCol
+                        anchors.fill: parent
+                        anchors.margins: 8
+                        spacing: 7
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 6
+
+                            Label {
+                                text: qsTr("Destination")
+                                font.pixelSize: 11
+                                color: "#7f818d"
+                                Layout.fillWidth: true
+                            }
+
+                            FolioButton {
+                                text: qsTr("Change")
+                                variant: "ghost"
+                                compact: true
+                                onClicked: panel.openSettingsRequested()
+                            }
+                        }
+
+                        Label {
+                            Layout.fillWidth: true
+                            text: backend.archiveDestinationDisplay
+                            font.pixelSize: 12
+                            color: "#c8c9d4"
+                            elide: Text.ElideMiddle
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 6
+
+                            FolioCombo {
+                                id: subfolderCombo
+                                Layout.fillWidth: true
+                                compact: true
+                                enabled: !backend.busy
+                                property var entryValues: {
+                                    var vals = [""]
+                                    for (var i = 0; i < backend.subfolders.length; ++i)
+                                        vals.push(backend.subfolders[i])
+                                    return vals
+                                }
+                                model: {
+                                    var _l = translator.language
+                                    var labels = [qsTr("Archive Root")]
+                                    for (var i = 0; i < backend.subfolders.length; ++i)
+                                        labels.push(backend.subfolders[i])
+                                    return labels
+                                }
+                                function syncSubfolderIndex() {
+                                    var idx = entryValues.indexOf(backend.selectedSubfolder)
+                                    currentIndex = idx >= 0 ? idx : 0
+                                }
+                                onModelChanged: syncSubfolderIndex()
+                                Component.onCompleted: syncSubfolderIndex()
+                                Connections {
+                                    target: backend
+                                    function onSubfolderChanged() { subfolderCombo.syncSubfolderIndex() }
+                                }
+                                onActivated: function(idx) {
+                                    if (idx >= 0 && idx < entryValues.length)
+                                        backend.selectedSubfolder = entryValues[idx]
+                                }
+                            }
+
+                            FolioButton {
+                                text: "↻"
+                                variant: "ghost"
+                                compact: true
+                                tooltipText: qsTr("Refresh")
+                                enabled: !backend.busy
+                                onClicked: backend.refreshSubfolders()
+                            }
+
+                            FolioButton {
+                                text: "+"
+                                variant: "ghost"
+                                compact: true
+                                tooltipText: qsTr("New subfolder")
+                                enabled: !backend.busy
+                                onClicked: panel.showNewFolderRow = !panel.showNewFolderRow
+                            }
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 6
+                            visible: panel.showNewFolderRow
+
+                            FolioField {
+                                id: newFolderField
+                                Layout.fillWidth: true
+                                compact: true
+                                placeholderText: qsTr("New subfolder")
+                                onAccepted: createFolderBtn.clicked()
+                            }
+
+                            FolioButton {
+                                id: createFolderBtn
+                                text: qsTr("Create")
+                                variant: "secondary"
+                                compact: true
+                                enabled: !backend.busy && newFolderField.text.trim().length > 0
+                                onClicked: {
+                                    backend.createSubfolder(newFolderField.text)
+                                    newFolderField.text = ""
+                                    panel.showNewFolderRow = false
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // OCR toggle row
                 RowLayout {
                     Layout.fillWidth: true
-                    spacing: 6
-                    visible: panel.showNewFolderRow
+                    spacing: 8
 
-                    TextField {
-                        id: newFolderField
+                    ColumnLayout {
                         Layout.fillWidth: true
-                        placeholderText: qsTr("New subfolder")
-                        onAccepted: createFolderBtn.clicked()
+                        spacing: 1
+
+                        Label {
+                            text: qsTr("Searchable OCR (PDF/A)")
+                            font.pixelSize: 13
+                            color: "#e6e6ec"
+                            elide: Text.ElideRight
+                            Layout.fillWidth: true
+                        }
+
+                        Label {
+                            text: backend.ocrLanguage
+                            font.pixelSize: 11
+                            font.family: "monospace"
+                            color: "#7f818d"
+                        }
                     }
 
-                    Button {
-                        id: createFolderBtn
-                        text: qsTr("Create")
-                        enabled: !backend.busy && newFolderField.text.trim().length > 0
-                        onClicked: {
-                            backend.createSubfolder(newFolderField.text)
-                            newFolderField.text = ""
-                            panel.showNewFolderRow = false
+                    FolioSwitch {
+                        checked: backend.ocrEnabled
+                        enabled: !backend.busy
+                        onToggled: backend.ocrEnabled = checked
+                    }
+                }
+
+                // Progress indicator
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 6
+                    visible: backend.busy
+
+                    ProgressBar {
+                        Layout.fillWidth: true
+                        indeterminate: true
+                    }
+
+                    Label {
+                        Layout.fillWidth: true
+                        text: backend.busyMessage
+                        font.pixelSize: 12
+                        color: "#c8c9d4"
+                        elide: Text.ElideRight
+                    }
+                }
+
+                // Error banner
+                Rectangle {
+                    Layout.fillWidth: true
+                    visible: backend.errorMessage.length > 0
+                    implicitHeight: errCol.implicitHeight + 16
+                    radius: Math.min(4, theme.radius)
+                    color: "#29161b"
+                    border.color: "#783040"
+
+                    ColumnLayout {
+                        id: errCol
+                        anchors.fill: parent
+                        anchors.margins: 8
+                        spacing: 6
+
+                        Label {
+                            Layout.fillWidth: true
+                            text: backend.errorMessage
+                            font.pixelSize: 12
+                            color: "#f7a1b0"
+                            wrapMode: Text.WordWrap
+                        }
+
+                        FolioButton {
+                            text: qsTr("Open in Files to Sign In")
+                            variant: "secondary"
+                            compact: true
+                            visible: backend.smbAuthNeeded
+                            onClicked: backend.openSmbSignIn()
+                        }
+                    }
+                }
+
+                // Success status banner
+                Rectangle {
+                    Layout.fillWidth: true
+                    visible: backend.statusMessage.length > 0 && backend.errorMessage.length === 0
+                    implicitHeight: statusCol.implicitHeight + 16
+                    radius: Math.min(4, theme.radius)
+                    color: "#16241b"
+                    border.color: "#2d5c3f"
+
+                    ColumnLayout {
+                        id: statusCol
+                        anchors.fill: parent
+                        anchors.margins: 8
+                        spacing: 6
+
+                        Label {
+                            Layout.fillWidth: true
+                            text: backend.statusMessage
+                            font.pixelSize: 12
+                            color: "#a7df92"
+                            wrapMode: Text.WrapAnywhere
+                        }
+
+                        FolioButton {
+                            text: qsTr("Open Archive Folder")
+                            variant: "secondary"
+                            compact: true
+                            visible: backend.lastArchivedLocation.length > 0
+                            onClicked: backend.openLastArchived()
                         }
                     }
                 }
             }
         }
 
-        // OCR toggle row
-        RowLayout {
-            Layout.fillWidth: true
-            spacing: 8
-
-            ColumnLayout {
-                Layout.fillWidth: true
-                spacing: 2
-
-                Label {
-                    text: qsTr("Searchable OCR (PDF/A)")
-                    font.pixelSize: 13
-                    color: "#e6e6ec"
-                    elide: Text.ElideRight
-                    Layout.fillWidth: true
-                }
-
-                Label {
-                    text: backend.ocrLanguage
-                    font.pixelSize: 11
-                    color: "#7f808c"
-                }
-            }
-
-            Switch {
-                checked: backend.ocrEnabled
-                enabled: !backend.busy
-                onToggled: backend.ocrEnabled = checked
-            }
-        }
-
-        // Progress indicator
-        ColumnLayout {
-            Layout.fillWidth: true
-            spacing: 6
-            visible: backend.busy
-
-            ProgressBar {
-                Layout.fillWidth: true
-                indeterminate: true
-            }
-
-            Label {
-                Layout.fillWidth: true
-                text: backend.busyMessage
-                font.pixelSize: 12
-                color: "#c8c9d4"
-                elide: Text.ElideRight
-            }
-        }
-
-        // Error banner
+        // Pinned footer CTA
         Rectangle {
             Layout.fillWidth: true
-            visible: backend.errorMessage.length > 0
-            implicitHeight: errCol.implicitHeight + 16
-            radius: Math.min(6, theme.radius)
-            color: "#2a171c"
-            border.color: "#7a3040"
+            height: 66
+            color: "#151519"
 
-            ColumnLayout {
-                id: errCol
+            Rectangle {
+                anchors.top: parent.top
+                anchors.left: parent.left
+                anchors.right: parent.right
+                height: 1
+                color: "#22222b"
+            }
+
+            FolioButton {
                 anchors.fill: parent
-                anchors.margins: 8
-                spacing: 6
-
-                Label {
-                    Layout.fillWidth: true
-                    text: backend.errorMessage
-                    font.pixelSize: 12
-                    color: "#f7a1b0"
-                    wrapMode: Text.WordWrap
-                }
-
-                Button {
-                    text: qsTr("Open in Files to Sign In")
-                    visible: backend.smbAuthNeeded
-                    flat: true
-                    Material.foreground: theme.accent
-                    onClicked: backend.openSmbSignIn()
-                }
+                anchors.margins: 12
+                text: qsTr("Archive PDF")
+                variant: "primary"
+                shortcutHint: "Ctrl+↵"
+                enabled: !backend.busy && backend.pageCount > 0
+                onClicked: backend.archiveDocument()
             }
-        }
-
-        // Success status banner
-        Rectangle {
-            Layout.fillWidth: true
-            visible: backend.statusMessage.length > 0 && backend.errorMessage.length === 0
-            implicitHeight: statusCol.implicitHeight + 16
-            radius: Math.min(6, theme.radius)
-            color: "#17241c"
-            border.color: "#2e5c3f"
-
-            ColumnLayout {
-                id: statusCol
-                anchors.fill: parent
-                anchors.margins: 8
-                spacing: 6
-
-                Label {
-                    Layout.fillWidth: true
-                    text: backend.statusMessage
-                    font.pixelSize: 12
-                    color: "#a7df92"
-                    wrapMode: Text.WrapAnywhere
-                }
-
-                Button {
-                    text: qsTr("Open Archive Folder")
-                    visible: backend.lastArchivedLocation.length > 0
-                    flat: true
-                    Material.foreground: theme.accent
-                    onClicked: backend.openLastArchived()
-                }
-            }
-        }
-
-        Item { Layout.fillHeight: true }
-
-        // Primary archive CTA
-        Button {
-            id: archiveBtn
-            Layout.fillWidth: true
-            height: 46
-            text: qsTr("Archive PDF")
-            enabled: !backend.busy && backend.pageCount > 0
-            contentItem: Label {
-                text: archiveBtn.text
-                color: archiveBtn.enabled ? theme.accentForeground : "#787985"
-                font.pixelSize: 14
-                font.weight: Font.DemiBold
-                horizontalAlignment: Text.AlignHCenter
-                verticalAlignment: Text.AlignVCenter
-            }
-            background: Rectangle {
-                radius: Math.min(6, theme.radius)
-                color: archiveBtn.enabled ? theme.accent : "#24242d"
-                opacity: archiveBtn.down ? 0.85 : (archiveBtn.hovered ? 0.92 : 1.0)
-            }
-            onClicked: backend.archiveDocument()
         }
     }
 }
