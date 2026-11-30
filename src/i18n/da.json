@@ -128,5 +128,9 @@
   "AI split into %n documents via %1": { "one": "AI beholdt %n dokument via %1", "other": "AI opdelte i %n dokumenter via %1" },
   "Archived %1 (%n remaining)": { "one": "Arkiverede %1 (%n tilbage)", "other": "Arkiverede %1 (%n tilbage)" },
   "Archived %n PDFs to %1": { "one": "Arkiverede %n PDF til %1", "other": "Arkiverede %n PDF'er til %1" },
+  "Merging pre-OCR pages...": "Fletter klargjorte OCR-sider...",
+  "OCR ready": "OCR klar",
+  "OCR %1/%2": "OCR %1/%2",
+  "Scan cancelled (%n pages kept).": { "one": "Scanning annulleret (%n side beholdt).", "other": "Scanning annulleret (%n sider beholdt)." },
   "AI filled details via %1": "AI udfyldte felterne via %1"
 }

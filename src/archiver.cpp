@@ -19,9 +19,10 @@
 namespace {
 
 bool runCommand(const QString &program, const QStringList &args, int timeoutMs,
-                QString *stdoutOut, QString *stderrOut, int *exitCodeOut = nullptr) {
+                QString *stdoutOut, QString *stderrOut, int *exitCodeOut = nullptr,
+                const QProcessEnvironment *customEnv = nullptr) {
     QProcess proc;
-    proc.setProcessEnvironment(Archiver::enrichedEnvironment());
+    proc.setProcessEnvironment(customEnv ? *customEnv : Archiver::enrichedEnvironment());
     proc.start(program, args);
     if (!proc.waitForStarted(5000)) {
         if (stderrOut)
@@ -515,6 +516,63 @@ bool Archiver::assemblePdf(const QList<PageItem> &pages, const QString &outputPa
     return true;
 }
 
+bool Archiver::mergePdfs(const QStringList &pdfPaths, const QString &outputPath, QString *errorOut) {
+    if (pdfPaths.isEmpty()) {
+        if (errorOut) *errorOut = QObject::tr("No PDF pages to merge.");
+        return false;
+    }
+
+    QDir().mkpath(QFileInfo(outputPath).absolutePath());
+    if (pdfPaths.size() == 1) {
+        QFile::remove(outputPath);
+        if (!QFile::copy(pdfPaths.first(), outputPath) || QFileInfo(outputPath).size() <= 0) {
+            if (errorOut) *errorOut = QObject::tr("Unable to copy single-page OCR PDF.");
+            return false;
+        }
+        return true;
+    }
+
+    const QString tempOut = outputPath + QStringLiteral(".merge.tmp");
+    QFile::remove(tempOut);
+
+    const QString qpdf = findExecutable(QStringLiteral("qpdf"));
+    QString out, err;
+    int exitCode = -1;
+    bool ok = false;
+
+    if (!qpdf.isEmpty()) {
+        QStringList args{QStringLiteral("--empty"), QStringLiteral("--pages")};
+        args << pdfPaths << QStringLiteral("--") << tempOut;
+        ok = runCommand(qpdf, args, 60000, &out, &err, &exitCode);
+        // qpdf exits 3 on non-fatal warnings while still producing a complete valid output file.
+        if (!ok && exitCode == 3 && QFileInfo::exists(tempOut) && QFileInfo(tempOut).size() > 0)
+            ok = true;
+    } else {
+        const QString pdfunite = findExecutable(QStringLiteral("pdfunite"));
+        if (pdfunite.isEmpty()) {
+            if (errorOut) *errorOut = QObject::tr("Neither qpdf nor pdfunite was found to merge PDF pages.");
+            return false;
+        }
+        QStringList args = pdfPaths;
+        args << tempOut;
+        ok = runCommand(pdfunite, args, 60000, &out, &err, &exitCode);
+    }
+
+    if (!ok || QFileInfo(tempOut).size() <= 0) {
+        QFile::remove(tempOut);
+        if (errorOut) *errorOut = err.isEmpty() ? QObject::tr("Failed to merge PDF pages.") : err;
+        return false;
+    }
+
+    QFile::remove(outputPath);
+    if (!QFile::rename(tempOut, outputPath)) {
+        QFile::remove(tempOut);
+        if (errorOut) *errorOut = QObject::tr("Unable to finalize merged PDF file: %1").arg(outputPath);
+        return false;
+    }
+    return true;
+}
+
 bool Archiver::renderPdfPages(const QString &pdfPath, const QString &outputDir, int dpi,
                               QStringList *imagePathsOut, QString *errorOut) {
     const QString pdftoppm = findExecutable(QStringLiteral("pdftoppm"));
@@ -555,7 +613,7 @@ bool Archiver::renderPdfPages(const QString &pdfPath, const QString &outputDir, 
 }
 
 bool Archiver::runOcr(const QString &inputPdf, const QString &outputPdf, const QString &lang,
-                      bool clean, QString *errorOut) {
+                      bool clean, QString *errorOut, int jobs) {
     const QString ocrmypdf = findExecutable(QStringLiteral("ocrmypdf"));
     if (ocrmypdf.isEmpty()) {
         if (errorOut)
@@ -573,10 +631,16 @@ bool Archiver::runOcr(const QString &inputPdf, const QString &outputPdf, const Q
     };
     if (clean)
         args << QStringLiteral("--clean");
+    if (jobs > 0)
+        args << QStringLiteral("--jobs") << QString::number(jobs);
     args << inputPdf << outputPdf;
 
+    QProcessEnvironment env = enrichedEnvironment();
+    if (jobs == 1)
+        env.insert(QStringLiteral("OMP_THREAD_LIMIT"), QStringLiteral("1"));
+
     QString out, err;
-    if (!runCommand(ocrmypdf, args, 300000, &out, &err)) {
+    if (!runCommand(ocrmypdf, args, 300000, &out, &err, nullptr, jobs == 1 ? &env : nullptr)) {
         if (errorOut)
             *errorOut = err.isEmpty() ? QObject::tr("OCR processing failed.") : err;
         return false;

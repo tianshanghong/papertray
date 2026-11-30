@@ -97,6 +97,8 @@ class Backend : public QObject {
     Q_PROPERTY(QString busyMessage READ busyMessage NOTIFY busyChanged)
     Q_PROPERTY(bool aiBusy READ aiBusy NOTIFY aiBusyChanged)
     Q_PROPERTY(QString aiBusyMessage READ aiBusyMessage NOTIFY aiBusyChanged)
+    Q_PROPERTY(int preOcrReadyCount READ preOcrReadyCount NOTIFY preOcrChanged)
+    Q_PROPERTY(bool preOcrBusy READ preOcrBusy NOTIFY preOcrChanged)
     Q_PROPERTY(QString errorMessage READ errorMessage NOTIFY statusChanged)
     Q_PROPERTY(bool smbAuthNeeded READ smbAuthNeeded NOTIFY statusChanged)
     Q_PROPERTY(QString statusMessage READ statusMessage NOTIFY statusChanged)
@@ -187,6 +189,8 @@ public:
     QString busyMessage() const { return m_busyMessage; }
     bool aiBusy() const { return m_aiBusy; }
     QString aiBusyMessage() const { return m_aiBusyMessage; }
+    int preOcrReadyCount() const;
+    bool preOcrBusy() const;
     QString errorMessage() const { return m_errorMessage; }
     bool smbAuthNeeded() const { return m_smbAuthNeeded; }
     QString statusMessage() const { return m_statusMessage; }
@@ -242,7 +246,10 @@ public:
     void setAwaitingBackSidesForTesting(int frontCount);
     void interleaveBacksForTesting(int frontCount, bool reverseBacks);
     void applySplitsForTesting(const QList<AiDocSplit> &splits);
+    void simulateStreamedScanForTesting(const QStringList &paths);
+    void setPreOcrPdfForTesting(int pageId, const QString &pdfPath);
     void runChainedWorkersForTesting();
+    static QString preOcrCacheKey(const PageItem &page, const QString &ocrLang, bool ocrClean);
     QString configFilePath() const { return m_configFilePath; }
     static QString defaultArchivePath();
 
@@ -264,6 +271,7 @@ signals:
     void subfoldersChanged();
     void busyChanged();
     void aiBusyChanged();
+    void preOcrChanged();
     void statusChanged();
     void pickedFolderInSettings(const QString &path);
     void archiveSucceeded(const QString &location);
@@ -292,6 +300,19 @@ private:
         QHash<int, DocMeta> docMeta;
     };
 
+    struct PreviewOcrTask {
+        PageItem page;
+        QString lang;
+        QString cacheKey;
+    };
+
+    struct PreOcrTask {
+        PageItem page;
+        QString lang;
+        bool clean = true;
+        QString cacheKey;
+    };
+
     void loadSettings();
     void persistSettings();
     void pushUndoSnapshot();
@@ -308,6 +329,13 @@ private:
     QString effectiveSubfolderForDoc(const DocMeta &meta) const;
     void applyDocumentSplits(const QList<AiDocSplit> &splits);
     void removePagesForAnchorIds(const QSet<int> &anchorIds);
+
+    void handleStreamedPage(const QString &path, int dpi, bool enqueueBackground);
+    void enqueueBackgroundWorkForPage(const PageItem &page);
+    void enqueueBackgroundWorkForAllPages();
+    void pumpPreviewOcrQueue();
+    void pumpPreOcrQueue();
+    void maybeTriggerEarlyAiAfterPreviewOcr(int finishedPageId, const QString &extractedText);
 
     void scheduleBackgroundAiPrefetch();
     void runAiNamingForActiveDoc(bool automatic);
@@ -375,11 +403,29 @@ private:
 
     bool m_busy = false;
     QString m_busyMessage;
+    bool m_archiving = false;
     bool m_aiBusy = false;
     QString m_aiBusyMessage;
     std::atomic<int> m_aiGeneration{0};
+    std::atomic<int> m_workspaceGeneration{0};
+    std::atomic<bool> m_shuttingDown{false};
     QList<QPointer<QThread>> m_aiThreads;
     QHash<QString, QString> m_pageOcrCache;
+
+    bool m_pipelineArmed = false;
+    QStringList m_streamedScanPaths;
+    bool m_streamedScanSnapshotPushed = false;
+    int m_earlyAiTriggeredAnchorId = 0;
+
+    QList<PreviewOcrTask> m_previewOcrQueue;
+    QSet<QString> m_previewOcrInFlight;
+    int m_previewOcrRunning = 0;
+
+    QList<PreOcrTask> m_preOcrQueue;
+    QSet<QString> m_preOcrInFlight;
+    int m_preOcrRunning = 0;
+    QHash<QString, QString> m_pagePreOcrPdfCache;
+    QList<QPointer<QThread>> m_bgOcrThreads;
 
     QString m_errorMessage;
     bool m_smbAuthNeeded = false;

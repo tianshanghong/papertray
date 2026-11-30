@@ -58,6 +58,8 @@
   "Split": "Scinder",
   "Merge": "Fusionner",
   "Archive All %n PDFs": { "one": "Archiver %n PDF", "other": "Tout archiver (%n PDF)" },
+  "OCR ready": "OCR prêt",
+  "OCR %1/%2": "OCR %1/%2",
   "Close": "Fermer",
   "Quit": "Quitter"
 }

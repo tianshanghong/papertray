@@ -57,6 +57,7 @@ signals:
     void optionsProbed(const QString &deviceId, const ScannerOptions &options);
     void probeFailed(const QString &deviceId, const QString &error);
     void scanProgress(const QString &message);
+    void pageScanned(const QString &filePath);
     void scanCompleted(const QStringList &imagePaths);
     void scanFailed(const QString &error);
     void scanCancelled();
@@ -69,6 +70,7 @@ private:
     QString m_scanOutputDir;
     QString m_scanBatchPrefix;
     QString m_scanSingleFile;
+    QString m_stdoutBuffer;
     bool m_scanUseAdf = false;
     int m_scannedCount = 0;
 };

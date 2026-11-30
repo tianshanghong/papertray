@@ -42,10 +42,12 @@ public:
 
     static bool assemblePdf(const QList<PageItem> &pages, const QString &outputPath,
                             QString *errorOut);
+    static bool mergePdfs(const QStringList &pdfPaths, const QString &outputPath,
+                          QString *errorOut);
     static bool renderPdfPages(const QString &pdfPath, const QString &outputDir, int dpi,
                                QStringList *imagePathsOut, QString *errorOut);
     static bool runOcr(const QString &inputPdf, const QString &outputPdf, const QString &lang,
-                       bool clean, QString *errorOut);
+                       bool clean, QString *errorOut, int jobs = 0);
 
     static bool archiveFile(const QString &localPdfPath, const QString &destDir,
                             const QString &desiredFilename, QString *archivedLocationOut,

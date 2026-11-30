@@ -428,10 +428,23 @@ Rectangle {
                         }
 
                         Label {
-                            text: backend.ocrLanguage
+                            text: {
+                                var _l = translator.language
+                                if (!backend.ocrEnabled || backend.pageCount === 0)
+                                    return backend.ocrLanguage
+                                if (backend.preOcrReadyCount >= backend.pageCount)
+                                    return backend.ocrLanguage + " · " + qsTr("OCR ready")
+                                if (backend.preOcrBusy || backend.preOcrReadyCount > 0)
+                                    return backend.ocrLanguage + " · " + qsTr("OCR %1/%2").arg(backend.preOcrReadyCount).arg(backend.pageCount)
+                                return backend.ocrLanguage
+                            }
                             font.pixelSize: 11
                             font.family: "monospace"
-                            color: "#7f818d"
+                            color: (backend.ocrEnabled && backend.pageCount > 0 && backend.preOcrReadyCount >= backend.pageCount)
+                                   ? "#9ece6a"
+                                   : "#7f818d"
+                            elide: Text.ElideRight
+                            Layout.fillWidth: true
                         }
                     }
 

@@ -134,5 +134,9 @@
   "Document %1/%2: Preparing PDF...": "第 %1/%2 份：正在组装 PDF...",
   "Document %1/%2: Running OCR...": "第 %1/%2 份：正在执行 OCR...",
   "Document %1/%2: Archiving...": "第 %1/%2 份：正在写入归档...",
+  "Merging pre-OCR pages...": "正在合并已预处理的 OCR 页面...",
+  "OCR ready": "预 OCR 就绪",
+  "OCR %1/%2": "预 OCR %1/%2",
+  "Scan cancelled (%n pages kept).": { "other": "已取消扫描（保留已扫 %n 页）。" },
   "No scanner selected. Click Refresh Scanners or import a PDF.": "未选择扫描仪，请刷新扫描仪或直接导入 PDF。"
 }

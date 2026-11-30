@@ -60,6 +60,8 @@
   "Split": "تقسيم",
   "Merge": "دمج",
   "Archive All %n PDFs": { "zero": "أرشفة %n PDF", "one": "أرشفة ملف PDF", "two": "أرشفة ملفين PDF", "few": "أرشفة %n ملفات PDF", "many": "أرشفة %n ملف PDF", "other": "أرشفة %n ملف PDF" },
+  "OCR ready": "OCR جاهز",
+  "OCR %1/%2": "OCR %1/%2",
   "Close": "إغلاق",
   "Quit": "خروج"
 }

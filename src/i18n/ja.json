@@ -58,6 +58,8 @@
   "Split": "ここで分割",
   "Merge": "前に結合",
   "Archive All %n PDFs": { "other": "すべてアーカイブ (%n 件)" },
+  "OCR ready": "OCR 準備完了",
+  "OCR %1/%2": "OCR %1/%2",
   "Close": "閉じる",
   "Quit": "終了"
 }

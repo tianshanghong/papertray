@@ -719,6 +719,118 @@ private slots:
         QCOMPARE(after.size(), QSize(2400, 3200));
     }
 
+    void mergePdfsSingleAndMultiPage()
+    {
+        QTemporaryDir dir;
+        const QString img1 = createSampleImage(dir.filePath(QStringLiteral("m1.png")), QStringLiteral("First"));
+        const QString img2 = createSampleImage(dir.filePath(QStringLiteral("m2.png")), QStringLiteral("Second"));
+        const QString pdf1 = dir.filePath(QStringLiteral("p1.pdf"));
+        const QString pdf2 = dir.filePath(QStringLiteral("p2.pdf"));
+
+        QString err;
+        QVERIFY2(Archiver::assemblePdf({{1, img1, 0, 300, false}}, pdf1, &err), qPrintable(err));
+        QVERIFY2(Archiver::assemblePdf({{2, img2, 0, 300, false}}, pdf2, &err), qPrintable(err));
+
+        const QString singleMerged = dir.filePath(QStringLiteral("single_out.pdf"));
+        QVERIFY2(Archiver::mergePdfs({pdf1}, singleMerged, &err), qPrintable(err));
+        QVERIFY(QFileInfo(singleMerged).size() > 100);
+
+        const QString multiMerged = dir.filePath(QStringLiteral("multi_out.pdf"));
+        QVERIFY2(Archiver::mergePdfs({pdf1, pdf2}, multiMerged, &err), qPrintable(err));
+        QVERIFY(QFileInfo(multiMerged).size() > 100);
+
+        QStringList rendered;
+        QVERIFY2(Archiver::renderPdfPages(multiMerged, dir.filePath(QStringLiteral("rendered")), 72, &rendered, &err),
+                 qPrintable(err));
+        QCOMPARE(rendered.size(), 2);
+    }
+
+    void preOcrCacheKeyInvalidation()
+    {
+        PageItem p{7, QStringLiteral("/tmp/p.png"), 0, 300, false};
+        const QString base = Backend::preOcrCacheKey(p, QStringLiteral("eng"), true);
+
+        PageItem rotated = p;
+        rotated.rotation = 90;
+        QVERIFY(Backend::preOcrCacheKey(rotated, QStringLiteral("eng"), true) != base);
+        QVERIFY(Backend::preOcrCacheKey(p, QStringLiteral("chi_sim+eng"), true) != base);
+        QVERIFY(Backend::preOcrCacheKey(p, QStringLiteral("eng"), false) != base);
+    }
+
+    void streamedScanLiveAppearanceAndSingleUndo()
+    {
+        QTemporaryDir cfgDir;
+        QTemporaryDir imgDir;
+        FakeFilePicker picker;
+        Backend backend(cfgDir.path(), &picker);
+
+        QStringList imgs;
+        for (int i = 1; i <= 3; ++i)
+            imgs.append(createSampleImage(imgDir.filePath(QString("st%1.png").arg(i)), QString("Stream %1").arg(i)));
+
+        // Calling twice with overlapping path must deduplicate cleanly.
+        backend.simulateStreamedScanForTesting({imgs.at(0), imgs.at(1), imgs.at(1), imgs.at(2)});
+        QCOMPARE(backend.pageCount(), 3);
+        QCOMPARE(backend.preOcrReadyCount(), 0);
+        QCOMPARE(backend.selectedPageIndex(), 0);
+
+        QVERIFY(backend.canUndo());
+        backend.undo();
+        QCOMPARE(backend.pageCount(), 0);
+    }
+
+    void archiveReusesPreOcrSinglePagePdfs()
+    {
+        QTemporaryDir cfgDir;
+        QTemporaryDir destDir;
+        QTemporaryDir imgDir;
+        QTemporaryDir preOcrDir;
+        FakeFilePicker picker;
+        Backend backend(cfgDir.path(), &picker);
+        backend.saveSettings(destDir.path(), "", "{date}_{title}_{party}", true, "eng", true,
+                             QStringLiteral("auto"), {}, {}, {}, false);
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy(), 5000);
+
+        const QString img1 = createSampleImage(imgDir.filePath(QStringLiteral("po1.png")), QStringLiteral("Page 1"));
+        const QString img2 = createSampleImage(imgDir.filePath(QStringLiteral("po2.png")), QStringLiteral("Page 2"));
+        backend.addPageImagesForTesting({img1, img2}, 300);
+
+        const auto model = backend.pagesModel();
+        QCOMPARE(model.size(), 2);
+        const int id1 = model.at(0).toMap().value(QStringLiteral("id")).toInt();
+        const int id2 = model.at(1).toMap().value(QStringLiteral("id")).toInt();
+
+        const QString cachedPdf1 = preOcrDir.filePath(QStringLiteral("c1.pdf"));
+        const QString cachedPdf2 = preOcrDir.filePath(QStringLiteral("c2.pdf"));
+        QString err;
+        QVERIFY2(Archiver::assemblePdf({{id1, img1, 0, 300, false}}, cachedPdf1, &err), qPrintable(err));
+        QVERIFY2(Archiver::assemblePdf({{id2, img2, 0, 300, false}}, cachedPdf2, &err), qPrintable(err));
+
+        backend.setPreOcrPdfForTesting(id1, cachedPdf1);
+        QCOMPARE(backend.preOcrReadyCount(), 1);
+        backend.setPreOcrPdfForTesting(id2, cachedPdf2);
+        QCOMPARE(backend.preOcrReadyCount(), 2);
+
+        backend.setDateText(QStringLiteral("2026-11-29"));
+        backend.setSubject(QStringLiteral("Merged OCR Test"));
+        backend.setSender(QStringLiteral("Folio"));
+        backend.archiveDocument();
+
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy(), 10000);
+        QVERIFY2(backend.errorMessage().isEmpty(), qPrintable(backend.errorMessage()));
+
+        const QString archived = destDir.filePath(QStringLiteral("2026-11-29_Merged OCR Test_Folio.pdf"));
+        QVERIFY(QFileInfo::exists(archived));
+
+        // Archived PDF must have 2 pages, and cached single-page PDFs must stay untouched.
+        QStringList rendered;
+        QVERIFY2(Archiver::renderPdfPages(archived, imgDir.filePath(QStringLiteral("verify")), 72, &rendered, &err),
+                 qPrintable(err));
+        QCOMPARE(rendered.size(), 2);
+        QVERIFY(QFileInfo::exists(cachedPdf1));
+        QVERIFY(QFileInfo::exists(cachedPdf2));
+    }
+
 private:
     static void write(const QString &path, const QByteArray &contents)
     {

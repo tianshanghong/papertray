@@ -114,5 +114,9 @@
   "AI split into %n documents via %1": { "other": "AI 已透過 %1 自動拆分為 %n 份文件" },
   "Archived %1 (%n remaining)": { "other": "已歸檔 %1（尚餘 %n 份）" },
   "Archived %n PDFs to %1": { "other": "已批次歸檔 %n 份 PDF 至：%1" },
+  "Merging pre-OCR pages...": "正在合併已預處理的 OCR 頁面...",
+  "OCR ready": "預 OCR 就緒",
+  "OCR %1/%2": "預 OCR %1/%2",
+  "Scan cancelled (%n pages kept).": { "other": "已取消掃描（保留已掃 %n 頁）。" },
   "Toggle shortcuts": "顯示 / 隱藏快速鍵"
 }

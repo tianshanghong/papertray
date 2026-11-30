@@ -344,18 +344,23 @@ void Scanner::scanPages(const QString &deviceId, const QString &sourceOption, bo
     const QString stamp = QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd_HHmmss_zzz"));
     m_scanBatchPrefix = QStringLiteral("scan_%1_").arg(stamp);
     m_scanSingleFile = outputDir + QStringLiteral("/scan_%1.png").arg(stamp);
+    m_stdoutBuffer.clear();
 
     if (!m_scanProc)
         m_scanProc = new QProcess(this);
     m_scanProc->disconnect();
 
     connect(m_scanProc, &QProcess::readyReadStandardOutput, this, [this] {
-        const QString chunk = QString::fromUtf8(m_scanProc->readAllStandardOutput());
-        for (const QString &line : chunk.split('\n', Qt::SkipEmptyParts)) {
-            const QString trimmed = line.trimmed();
-            if (!trimmed.isEmpty()) {
+        m_stdoutBuffer += QString::fromUtf8(m_scanProc->readAllStandardOutput());
+        int nlIdx = -1;
+        while ((nlIdx = m_stdoutBuffer.indexOf(QLatin1Char('\n'))) >= 0) {
+            const QString line = m_stdoutBuffer.left(nlIdx).trimmed();
+            m_stdoutBuffer.remove(0, nlIdx + 1);
+            if (!line.isEmpty()) {
                 ++m_scannedCount;
                 emit scanProgress(tr("Scanning page %1...").arg(m_scannedCount));
+                if (m_scanUseAdf && QFileInfo::exists(line) && QFileInfo(line).size() > 0)
+                    emit pageScanned(line);
             }
         }
     });
@@ -366,6 +371,15 @@ void Scanner::scanPages(const QString &deviceId, const QString &sourceOption, bo
     });
 
     connect(m_scanProc, &QProcess::finished, this, [this](int exitCode, QProcess::ExitStatus status) {
+        if (!m_stdoutBuffer.trimmed().isEmpty()) {
+            const QString tail = m_stdoutBuffer.trimmed();
+            m_stdoutBuffer.clear();
+            if (m_scanUseAdf && QFileInfo::exists(tail) && QFileInfo(tail).size() > 0)
+                emit pageScanned(tail);
+        } else {
+            m_stdoutBuffer.clear();
+        }
+
         if (m_cancelRequested) {
             emit scanCancelled();
             return;

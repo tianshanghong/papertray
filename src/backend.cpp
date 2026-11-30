@@ -30,6 +30,112 @@ struct ArchiveJobItem {
     QString sender;
 };
 
+constexpr int kMaxPreviewOcrWorkers = 3;
+constexpr int kMaxPreOcrWorkers = 2;
+
+template <typename ProgressFn>
+bool buildJobPdf(const ArchiveJobItem &job, bool doOcr, const QString &lang, bool clean,
+                 const QHash<QString, QString> &preOcrCache, const QString &workPath,
+                 const QString &fileTag, ProgressFn &&reportProgress,
+                 QString *outPdfPath, bool *outIsOwnedTemp, QString *errorOut) {
+    if (!doOcr) {
+        if (!job.directSourcePdf.isEmpty() && QFileInfo::exists(job.directSourcePdf)) {
+            *outPdfPath = job.directSourcePdf;
+            *outIsOwnedTemp = false;
+            return true;
+        }
+        const QString rawPdf = workPath + QStringLiteral("/assembled_%1.pdf").arg(fileTag);
+        if (!Archiver::assemblePdf(job.pages, rawPdf, errorOut))
+            return false;
+        *outPdfPath = rawPdf;
+        *outIsOwnedTemp = true;
+        return true;
+    }
+
+    QStringList pageOcrPdfs;
+    QList<int> missingIndices;
+    pageOcrPdfs.reserve(job.pages.size());
+    for (int i = 0; i < job.pages.size(); ++i) {
+        const QString key = Backend::preOcrCacheKey(job.pages.at(i), lang, clean);
+        const QString cached = preOcrCache.value(key);
+        if (!cached.isEmpty() && QFileInfo::exists(cached) && QFileInfo(cached).size() > 0) {
+            pageOcrPdfs.append(cached);
+        } else {
+            pageOcrPdfs.append(QString());
+            missingIndices.append(i);
+        }
+    }
+
+    if (missingIndices.isEmpty()) {
+        reportProgress(QObject::tr("Merging pre-OCR pages..."));
+        const QString mergedPdf = workPath + QStringLiteral("/merged_%1.pdf").arg(fileTag);
+        if (!Archiver::mergePdfs(pageOcrPdfs, mergedPdf, errorOut))
+            return false;
+        *outPdfPath = mergedPdf;
+        *outIsOwnedTemp = true;
+        return true;
+    }
+
+    if (missingIndices.size() < job.pages.size()) {
+        QStringList ownedSinglePdfs;
+        for (int idx : missingIndices) {
+            reportProgress(QObject::tr("Running OCR..."));
+            const QString pRaw = workPath + QStringLiteral("/part_raw_%1_%2.pdf").arg(fileTag).arg(idx);
+            const QString pOcr = workPath + QStringLiteral("/part_ocr_%1_%2.pdf").arg(fileTag).arg(idx);
+            if (!Archiver::assemblePdf({job.pages.at(idx)}, pRaw, errorOut)) {
+                for (const QString &tmp : ownedSinglePdfs)
+                    QFile::remove(tmp);
+                return false;
+            }
+            const bool ocrOk = Archiver::runOcr(pRaw, pOcr, lang, clean, errorOut, 0);
+            QFile::remove(pRaw);
+            if (!ocrOk) {
+                QFile::remove(pOcr);
+                for (const QString &tmp : ownedSinglePdfs)
+                    QFile::remove(tmp);
+                return false;
+            }
+            ownedSinglePdfs.append(pOcr);
+            pageOcrPdfs[idx] = pOcr;
+        }
+        reportProgress(QObject::tr("Merging pre-OCR pages..."));
+        const QString mergedPdf = workPath + QStringLiteral("/merged_%1.pdf").arg(fileTag);
+        const bool merged = Archiver::mergePdfs(pageOcrPdfs, mergedPdf, errorOut);
+        for (const QString &tmp : ownedSinglePdfs)
+            QFile::remove(tmp);
+        if (!merged)
+            return false;
+        *outPdfPath = mergedPdf;
+        *outIsOwnedTemp = true;
+        return true;
+    }
+
+    // 0% pre-OCR cache hit: standard whole-document assemblePdf + runOcr.
+    QString srcPdf;
+    bool deleteSrc = false;
+    if (!job.directSourcePdf.isEmpty() && QFileInfo::exists(job.directSourcePdf)) {
+        srcPdf = job.directSourcePdf;
+    } else {
+        srcPdf = workPath + QStringLiteral("/assembled_%1.pdf").arg(fileTag);
+        if (!Archiver::assemblePdf(job.pages, srcPdf, errorOut))
+            return false;
+        deleteSrc = true;
+    }
+
+    reportProgress(QObject::tr("Running OCR..."));
+    const QString ocrPdf = workPath + QStringLiteral("/ocr_%1.pdf").arg(fileTag);
+    const bool ocrOk = Archiver::runOcr(srcPdf, ocrPdf, lang, clean, errorOut, 0);
+    if (deleteSrc)
+        QFile::remove(srcPdf);
+    if (!ocrOk) {
+        QFile::remove(ocrPdf);
+        return false;
+    }
+    *outPdfPath = ocrPdf;
+    *outIsOwnedTemp = true;
+    return true;
+}
+
 } // namespace
 
 PageImageProvider::PageImageProvider()
@@ -175,23 +281,46 @@ Backend::Backend(const QString &configDirectory, FilePicker *picker, QObject *pa
         setBusyState(true, msg);
     });
 
+    connect(&m_scanner, &Scanner::pageScanned, this, [this](const QString &filePath) {
+        m_pipelineArmed = true;
+        handleStreamedPage(filePath, m_scanDpi, true);
+    });
+
     connect(&m_scanner, &Scanner::scanCompleted, this, [this](const QStringList &paths) {
         const int backTarget = m_pendingBackFrontCount;
         const bool duplexFronts = m_scanningDuplexFronts;
         m_pendingBackFrontCount = -1;
         m_scanningDuplexFronts = false;
         setBusyState(false);
+        m_pipelineArmed = true;
+
+        QStringList remaining;
+        for (const QString &p : paths) {
+            if (!m_streamedScanPaths.contains(p))
+                remaining.append(p);
+        }
+        const int streamedCount = m_streamedScanPaths.size();
+        const bool hadSnapshot = m_streamedScanSnapshotPushed;
+        m_streamedScanPaths.clear();
+        m_streamedScanSnapshotPushed = false;
 
         if (backTarget > 0) {
-            pushUndoSnapshot();
-            for (const QString &p : paths) {
-                PageItem item;
-                item.id = m_nextPageId++;
-                item.imagePath = p;
-                item.rotation = 0;
-                item.dpi = m_scanDpi;
-                item.startsNewDoc = false;
-                m_pages.append(item);
+            if (!remaining.isEmpty()) {
+                if (!hadSnapshot)
+                    pushUndoSnapshot();
+                QList<PageItem> added;
+                for (const QString &p : remaining) {
+                    PageItem item;
+                    item.id = m_nextPageId++;
+                    item.imagePath = p;
+                    item.rotation = 0;
+                    item.dpi = m_scanDpi;
+                    item.startsNewDoc = false;
+                    m_pages.append(item);
+                    added.append(item);
+                }
+                for (const PageItem &item : added)
+                    enqueueBackgroundWorkForPage(item);
             }
             interleaveBacks(backTarget, m_reverseBackOrder);
             normalizeDocumentBreaks();
@@ -205,19 +334,50 @@ Backend::Backend(const QString &configDirectory, FilePicker *picker, QObject *pa
             emit duplexStateChanged();
             emit documentStateChanged();
             emit namingChanged();
+            emit preOcrChanged();
             selectPage(qBound(0, m_selectedPageIndex, m_pages.size() - 1));
             setStatus(tr("Scanned %n back pages and interleaved with fronts.", "", paths.size()));
             scheduleBackgroundAiPrefetch();
         } else {
-            addImportedImagePaths(paths, m_scanDpi, {});
+            if (!remaining.isEmpty()) {
+                const int prevSize = m_pages.size();
+                if (hadSnapshot) {
+                    // Already pushed a single undo snapshot for this streamed batch; append tail cleanly.
+                    for (const QString &p : remaining) {
+                        PageItem item;
+                        item.id = m_nextPageId++;
+                        item.imagePath = p;
+                        item.rotation = 0;
+                        item.dpi = m_scanDpi;
+                        item.startsNewDoc = false;
+                        m_pages.append(item);
+                    }
+                    normalizeDocumentBreaks();
+                    m_archivedCleanly = false;
+                    m_unmodifiedSourcePdf.clear();
+                    syncImageProvider();
+                    emit pagesChanged();
+                    emit documentsChanged();
+                    emit documentStateChanged();
+                    if (m_selectedPageIndex < 0 && !m_pages.isEmpty()) {
+                        selectPage(0);
+                        emit namingChanged();
+                        emit subfolderChanged();
+                    }
+                } else {
+                    addImportedImagePaths(remaining, m_scanDpi, {});
+                }
+                for (int i = prevSize; i < m_pages.size(); ++i)
+                    enqueueBackgroundWorkForPage(m_pages.at(i));
+            }
             if (duplexFronts) {
                 m_awaitingBackSides = true;
                 m_duplexFrontCount = m_pages.size();
                 emit duplexStateChanged();
                 setStatus(tr("Scanned %n front pages. Flip the stack and load it into the feeder for back sides.",
-                             "", paths.size()));
+                             "", qMax(paths.size(), streamedCount)));
             } else {
-                setStatus(tr("Scanned %n pages.", "", paths.size()));
+                setStatus(tr("Scanned %n pages.", "", qMax(paths.size(), streamedCount)));
                 scheduleBackgroundAiPrefetch();
             }
         }
@@ -226,22 +386,34 @@ Backend::Backend(const QString &configDirectory, FilePicker *picker, QObject *pa
     connect(&m_scanner, &Scanner::scanFailed, this, [this](const QString &error) {
         m_pendingBackFrontCount = -1;
         m_scanningDuplexFronts = false;
+        m_streamedScanPaths.clear();
+        m_streamedScanSnapshotPushed = false;
         setBusyState(false);
         setError(error);
     });
 
     connect(&m_scanner, &Scanner::scanCancelled, this, [this] {
+        const int streamedCount = m_streamedScanPaths.size();
         m_pendingBackFrontCount = -1;
         m_scanningDuplexFronts = false;
+        m_streamedScanPaths.clear();
+        m_streamedScanSnapshotPushed = false;
         setBusyState(false);
-        setStatus(tr("Scan cancelled."));
+        if (streamedCount > 0)
+            setStatus(tr("Scan cancelled (%n pages kept).", "", streamedCount));
+        else
+            setStatus(tr("Scan cancelled."));
     });
 
     loadSettings();
 }
 
 Backend::~Backend() {
+    m_shuttingDown.store(true);
     ++m_aiGeneration;
+    ++m_workspaceGeneration;
+    m_previewOcrQueue.clear();
+    m_preOcrQueue.clear();
     m_scanner.cancel();
     if (m_workerThread) {
         QPointer<QThread> previous = m_workerThread;
@@ -252,6 +424,12 @@ Backend::~Backend() {
     const QList<QPointer<QThread>> aiThreadsCopy = m_aiThreads;
     m_aiThreads.clear();
     for (const QPointer<QThread> &t : aiThreadsCopy) {
+        if (t)
+            t->wait();
+    }
+    const QList<QPointer<QThread>> bgThreadsCopy = m_bgOcrThreads;
+    m_bgOcrThreads.clear();
+    for (const QPointer<QThread> &t : bgThreadsCopy) {
         if (t)
             t->wait();
     }
@@ -495,6 +673,8 @@ void Backend::scan() {
 
     m_pendingBackFrontCount = -1;
     m_scanningDuplexFronts = m_manualDuplexMode && useAdf;
+    m_streamedScanPaths.clear();
+    m_streamedScanSnapshotPushed = false;
     setBusyState(true, useAdf ? tr("Starting feeder scan...") : tr("Scanning flatbed page..."));
     m_scanner.scanPages(m_selectedScannerId, sourceOption, useAdf, modeOption, m_scanDpi,
                         m_pageSize, m_currentOptions, m_workDir.path());
@@ -521,6 +701,8 @@ void Backend::scanBackSidesAndInterleave() {
 
     m_pendingBackFrontCount = m_pages.size();
     m_scanningDuplexFronts = false;
+    m_streamedScanPaths.clear();
+    m_streamedScanSnapshotPushed = false;
     setBusyState(true, tr("Scanning back sides..."));
     m_scanner.scanPages(m_selectedScannerId, sourceOption, useAdf, modeOption, m_scanDpi,
                         m_pageSize, m_currentOptions, m_workDir.path());
@@ -604,7 +786,11 @@ void Backend::importLocalFiles(const QStringList &paths) {
                 return;
             }
             if (!rendered.isEmpty()) {
+                m_pipelineArmed = true;
+                const int prevSize = m_pages.size();
                 addImportedImagePaths(rendered, 300, singlePdfPath);
+                for (int i = prevSize; i < m_pages.size(); ++i)
+                    enqueueBackgroundWorkForPage(m_pages.at(i));
                 setStatus(tr("Imported %n pages.", "", rendered.size()));
                 scheduleBackgroundAiPrefetch();
             }
@@ -649,6 +835,26 @@ void Backend::interleaveBacksForTesting(int frontCount, bool reverseBacks) {
 
 void Backend::applySplitsForTesting(const QList<AiDocSplit> &splits) {
     applyDocumentSplits(splits);
+}
+
+void Backend::simulateStreamedScanForTesting(const QStringList &paths) {
+    m_streamedScanPaths.clear();
+    m_streamedScanSnapshotPushed = false;
+    for (const QString &p : paths)
+        handleStreamedPage(p, m_scanDpi, false);
+    m_streamedScanPaths.clear();
+    m_streamedScanSnapshotPushed = false;
+}
+
+void Backend::setPreOcrPdfForTesting(int pageId, const QString &pdfPath) {
+    for (const PageItem &p : m_pages) {
+        if (p.id == pageId) {
+            const QString key = preOcrCacheKey(p, m_ocrLanguage, m_ocrClean);
+            m_pagePreOcrPdfCache.insert(key, pdfPath);
+            emit preOcrChanged();
+            return;
+        }
+    }
 }
 
 void Backend::runChainedWorkersForTesting() {
@@ -966,9 +1172,13 @@ void Backend::rotatePage(int index, int deltaDegrees) {
     ++m_revision;
     m_archivedCleanly = false;
     m_unmodifiedSourcePdf.clear();
+    syncImageProvider();
     emit pagesChanged();
     emit selectedPageChanged();
     emit documentStateChanged();
+    emit preOcrChanged();
+    if (m_pipelineArmed)
+        enqueueBackgroundWorkForPage(m_pages.at(index));
 }
 
 void Backend::movePage(int fromIndex, int toIndex) {
@@ -995,6 +1205,7 @@ void Backend::movePage(int fromIndex, int toIndex) {
     emit namingChanged();
     emit subfolderChanged();
     emit documentStateChanged();
+    emit preOcrChanged();
 }
 
 void Backend::deletePage(int index) {
@@ -1027,6 +1238,7 @@ void Backend::deletePage(int index) {
     emit namingChanged();
     emit subfolderChanged();
     emit documentStateChanged();
+    emit preOcrChanged();
 }
 
 void Backend::interleaveBacks(int frontCount, bool reverseBacks) {
@@ -1106,6 +1318,9 @@ void Backend::undo() {
     emit subfolderChanged();
     emit historyChanged();
     emit documentStateChanged();
+    emit preOcrChanged();
+    if (m_pipelineArmed && !m_pages.isEmpty())
+        enqueueBackgroundWorkForAllPages();
 }
 
 void Backend::redo() {
@@ -1127,16 +1342,26 @@ void Backend::redo() {
     emit subfolderChanged();
     emit historyChanged();
     emit documentStateChanged();
+    emit preOcrChanged();
+    if (m_pipelineArmed && !m_pages.isEmpty())
+        enqueueBackgroundWorkForAllPages();
 }
 
 void Backend::clearDocument() {
     if (m_pages.isEmpty())
         return;
     ++m_aiGeneration;
+    ++m_workspaceGeneration;
+    m_previewOcrQueue.clear();
+    m_preOcrQueue.clear();
+    m_earlyAiTriggeredAnchorId = 0;
+    m_pipelineArmed = false;
+
     pushUndoSnapshot();
     m_pages.clear();
     m_docMeta.clear();
     m_pageOcrCache.clear();
+    m_pagePreOcrPdfCache.clear();
     m_emptyDocMeta = DocMeta{};
     m_emptyDocMeta.date = QDate::currentDate().toString(QStringLiteral("yyyy-MM-dd"));
     m_archivedCleanly = false;
@@ -1154,6 +1379,7 @@ void Backend::clearDocument() {
     emit namingChanged();
     emit subfolderChanged();
     emit documentStateChanged();
+    emit preOcrChanged();
 }
 
 void Backend::syncImageProvider() {
@@ -1222,6 +1448,11 @@ void Backend::setOcrEnabled(bool enabled) {
     m_ocrEnabled = enabled;
     persistSettings();
     emit settingsChanged();
+    if (!m_ocrEnabled)
+        m_preOcrQueue.clear();
+    else if (m_pipelineArmed && !m_pages.isEmpty())
+        enqueueBackgroundWorkForAllPages();
+    emit preOcrChanged();
 }
 
 QStringList Backend::availableOcrLangs() const {
@@ -1296,6 +1527,11 @@ void Backend::saveSettings(const QString &archiveDestination, const QString &def
     emit subfolderChanged();
     emit namingChanged();
     emit documentsChanged();
+    if (!m_ocrEnabled)
+        m_preOcrQueue.clear();
+    else if (m_pipelineArmed && !m_pages.isEmpty())
+        enqueueBackgroundWorkForAllPages();
+    emit preOcrChanged();
     refreshSubfolders();
 }
 
@@ -1411,14 +1647,248 @@ void Backend::startAiWorker(const QString &message, std::function<void(int gener
     thread->start();
 }
 
+QString Backend::preOcrCacheKey(const PageItem &page, const QString &ocrLang, bool ocrClean) {
+    const QString lang = ocrLang.trimmed().isEmpty() ? QStringLiteral("default") : ocrLang.trimmed();
+    return QStringLiteral("%1:%2:%3:%4").arg(page.id).arg(page.rotation).arg(lang).arg(ocrClean ? 1 : 0);
+}
+
+int Backend::preOcrReadyCount() const {
+    if (!m_ocrEnabled || m_pages.isEmpty())
+        return 0;
+    int ready = 0;
+    for (const PageItem &p : m_pages) {
+        const QString key = preOcrCacheKey(p, m_ocrLanguage, m_ocrClean);
+        const QString pdfPath = m_pagePreOcrPdfCache.value(key);
+        if (!pdfPath.isEmpty() && QFileInfo::exists(pdfPath) && QFileInfo(pdfPath).size() > 0)
+            ++ready;
+    }
+    return ready;
+}
+
+bool Backend::preOcrBusy() const {
+    return m_ocrEnabled && (m_preOcrRunning > 0 || !m_preOcrQueue.isEmpty());
+}
+
+void Backend::handleStreamedPage(const QString &path, int dpi, bool enqueueBackground) {
+    if (path.isEmpty() || m_streamedScanPaths.contains(path))
+        return;
+    m_streamedScanPaths.append(path);
+
+    if (!m_streamedScanSnapshotPushed) {
+        pushUndoSnapshot();
+        m_streamedScanSnapshotPushed = true;
+    }
+
+    const bool wasEmpty = m_pages.isEmpty();
+    PageItem item;
+    item.id = m_nextPageId++;
+    item.imagePath = path;
+    item.rotation = 0;
+    item.dpi = dpi > 0 ? dpi : 300;
+    item.startsNewDoc = false;
+    m_pages.append(item);
+
+    if (wasEmpty)
+        m_docMeta.insert(item.id, m_emptyDocMeta);
+
+    normalizeDocumentBreaks();
+    m_archivedCleanly = false;
+    m_unmodifiedSourcePdf.clear();
+    syncImageProvider();
+    emit pagesChanged();
+    emit documentsChanged();
+    emit documentStateChanged();
+    emit preOcrChanged();
+    if (m_selectedPageIndex < 0) {
+        selectPage(0);
+        emit namingChanged();
+        emit subfolderChanged();
+    }
+
+    if (enqueueBackground)
+        enqueueBackgroundWorkForPage(item);
+}
+
+void Backend::enqueueBackgroundWorkForPage(const PageItem &page) {
+    if (m_shuttingDown.load())
+        return;
+
+    const QString lang = m_ocrLanguage.trimmed().isEmpty()
+                             ? Archiver::detectDefaultOcrLang()
+                             : m_ocrLanguage.trimmed();
+
+    const QString previewKey = AiNamer::pageOcrCacheKey(page, lang);
+    const bool previewQueued = std::any_of(m_previewOcrQueue.cbegin(), m_previewOcrQueue.cend(),
+                                           [&](const PreviewOcrTask &t) { return t.cacheKey == previewKey; });
+    if (!m_pageOcrCache.contains(previewKey) && !m_previewOcrInFlight.contains(previewKey) && !previewQueued) {
+        m_previewOcrQueue.append(PreviewOcrTask{page, lang, previewKey});
+        pumpPreviewOcrQueue();
+    }
+
+    if (m_ocrEnabled && !Archiver::findExecutable(QStringLiteral("ocrmypdf")).isEmpty()) {
+        const QString preKey = preOcrCacheKey(page, m_ocrLanguage, m_ocrClean);
+        const QString cachedPdf = m_pagePreOcrPdfCache.value(preKey);
+        const bool haveCached = !cachedPdf.isEmpty() && QFileInfo::exists(cachedPdf) && QFileInfo(cachedPdf).size() > 0;
+        const bool preQueued = std::any_of(m_preOcrQueue.cbegin(), m_preOcrQueue.cend(),
+                                           [&](const PreOcrTask &t) { return t.cacheKey == preKey; });
+        if (!haveCached && !m_preOcrInFlight.contains(preKey) && !preQueued) {
+            m_preOcrQueue.append(PreOcrTask{page, lang, m_ocrClean, preKey});
+            pumpPreOcrQueue();
+        }
+    }
+
+    emit preOcrChanged();
+}
+
+void Backend::enqueueBackgroundWorkForAllPages() {
+    for (const PageItem &p : m_pages)
+        enqueueBackgroundWorkForPage(p);
+}
+
+void Backend::pumpPreviewOcrQueue() {
+    if (m_shuttingDown.load())
+        return;
+
+    while (m_previewOcrRunning < kMaxPreviewOcrWorkers && !m_previewOcrQueue.isEmpty()) {
+        const PreviewOcrTask task = m_previewOcrQueue.takeFirst();
+        if (m_pageOcrCache.contains(task.cacheKey) || m_previewOcrInFlight.contains(task.cacheKey))
+            continue;
+
+        m_previewOcrInFlight.insert(task.cacheKey);
+        ++m_previewOcrRunning;
+        const int wsGen = m_workspaceGeneration.load();
+
+        QThread *thread = QThread::create([this, task, wsGen]() {
+            if (m_shuttingDown.load())
+                return;
+
+            const QString text = (wsGen == m_workspaceGeneration.load())
+                                     ? AiNamer::extractPageText(task.page, task.lang, nullptr)
+                                     : QString();
+
+            QMetaObject::invokeMethod(this, [this, task, wsGen, text]() {
+                m_previewOcrInFlight.remove(task.cacheKey);
+                --m_previewOcrRunning;
+                if (!m_shuttingDown.load() && wsGen == m_workspaceGeneration.load() && !text.isEmpty()) {
+                    m_pageOcrCache.insert(task.cacheKey, text);
+                    maybeTriggerEarlyAiAfterPreviewOcr(task.page.id, text);
+                }
+                pumpPreviewOcrQueue();
+            }, Qt::QueuedConnection);
+        });
+        m_bgOcrThreads.append(thread);
+        connect(thread, &QThread::finished, thread, &QObject::deleteLater);
+        connect(thread, &QThread::finished, this, [this, thread]() {
+            m_bgOcrThreads.removeAll(thread);
+        });
+        thread->start();
+    }
+}
+
+void Backend::pumpPreOcrQueue() {
+    if (m_shuttingDown.load() || m_archiving || !m_ocrEnabled)
+        return;
+
+    const QString workPath = m_workDir.path();
+    while (m_preOcrRunning < kMaxPreOcrWorkers && !m_preOcrQueue.isEmpty()) {
+        const PreOcrTask task = m_preOcrQueue.takeFirst();
+        const QString existing = m_pagePreOcrPdfCache.value(task.cacheKey);
+        if ((!existing.isEmpty() && QFileInfo::exists(existing)) || m_preOcrInFlight.contains(task.cacheKey))
+            continue;
+
+        m_preOcrInFlight.insert(task.cacheKey);
+        ++m_preOcrRunning;
+        const int wsGen = m_workspaceGeneration.load();
+
+        QThread *thread = QThread::create([this, task, wsGen, workPath]() {
+            if (m_shuttingDown.load())
+                return;
+
+            QString finalPdf;
+            bool ok = false;
+            if (wsGen == m_workspaceGeneration.load()) {
+                const QString preDir = workPath + QStringLiteral("/preocr");
+                QDir().mkpath(preDir);
+                const QString stamp = QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd_HHmmss_zzz"));
+                const QString rawPdf = preDir + QStringLiteral("/raw_%1_%2_%3.pdf")
+                                                    .arg(task.page.id)
+                                                    .arg(task.page.rotation)
+                                                    .arg(stamp);
+                const QString tmpOutPdf = preDir + QStringLiteral("/tmp_%1_%2_%3.pdf")
+                                                       .arg(task.page.id)
+                                                       .arg(task.page.rotation)
+                                                       .arg(stamp);
+                finalPdf = preDir + QStringLiteral("/page_%1_%2_%3_%4.pdf")
+                                        .arg(task.page.id)
+                                        .arg(task.page.rotation)
+                                        .arg(task.clean ? 1 : 0)
+                                        .arg(stamp);
+
+                if (Archiver::assemblePdf({task.page}, rawPdf, nullptr)) {
+                    if (!m_shuttingDown.load() && wsGen == m_workspaceGeneration.load() &&
+                        Archiver::runOcr(rawPdf, tmpOutPdf, task.lang, task.clean, nullptr, 1) &&
+                        QFileInfo(tmpOutPdf).size() > 0) {
+                        QFile::remove(finalPdf);
+                        ok = QFile::rename(tmpOutPdf, finalPdf);
+                    }
+                }
+                QFile::remove(rawPdf);
+                if (!ok)
+                    QFile::remove(tmpOutPdf);
+            }
+
+            QMetaObject::invokeMethod(this, [this, task, wsGen, finalPdf, ok]() {
+                m_preOcrInFlight.remove(task.cacheKey);
+                --m_preOcrRunning;
+                if (!m_shuttingDown.load() && wsGen == m_workspaceGeneration.load() && ok)
+                    m_pagePreOcrPdfCache.insert(task.cacheKey, finalPdf);
+                else if (!finalPdf.isEmpty())
+                    QFile::remove(finalPdf);
+                emit preOcrChanged();
+                pumpPreOcrQueue();
+            }, Qt::QueuedConnection);
+        });
+        m_bgOcrThreads.append(thread);
+        connect(thread, &QThread::finished, thread, &QObject::deleteLater);
+        connect(thread, &QThread::finished, this, [this, thread]() {
+            m_bgOcrThreads.removeAll(thread);
+        });
+        thread->start();
+    }
+    emit preOcrChanged();
+}
+
+void Backend::maybeTriggerEarlyAiAfterPreviewOcr(int finishedPageId, const QString &extractedText) {
+    if (!m_aiAutoFillOnScan || m_pages.isEmpty() || m_aiBusy)
+        return;
+    if (extractedText.trimmed().size() < 60)
+        return;
+    if (finishedPageId != m_pages.first().id || m_earlyAiTriggeredAnchorId == finishedPageId)
+        return;
+    if (activeDocAnchorId() != finishedPageId)
+        return;
+
+    const DocMeta &meta = m_docMeta.value(finishedPageId, m_emptyDocMeta);
+    if (!meta.title.trimmed().isEmpty() && !meta.party.trimmed().isEmpty())
+        return;
+
+    m_earlyAiTriggeredAnchorId = finishedPageId;
+    runAiNamingForActiveDoc(true);
+}
+
 void Backend::scheduleBackgroundAiPrefetch() {
-    if (!m_aiAutoFillOnScan || m_pages.isEmpty() || m_awaitingBackSides)
+    if (!m_aiAutoFillOnScan || m_pages.isEmpty() || m_awaitingBackSides || m_aiBusy)
+        return;
+
+    const int anchorId = activeDocAnchorId();
+    if (m_earlyAiTriggeredAnchorId == anchorId)
         return;
 
     const DocMeta &meta = activeDocMeta();
     if (!meta.title.trimmed().isEmpty() && !meta.party.trimmed().isEmpty())
         return;
 
+    m_earlyAiTriggeredAnchorId = anchorId;
     runAiNamingForActiveDoc(true);
 }
 
@@ -1698,6 +2168,7 @@ void Backend::removePagesForAnchorIds(const QSet<int> &anchorIds) {
     emit namingChanged();
     emit subfolderChanged();
     emit documentStateChanged();
+    emit preOcrChanged();
 }
 
 void Backend::recordRecentSender(const QString &senderName) {
@@ -1739,68 +2210,55 @@ void Backend::archiveDocument() {
     const bool doOcr = m_ocrEnabled;
     const QString lang = m_ocrLanguage;
     const bool clean = m_ocrClean;
+    const QHash<QString, QString> preOcrCache = m_pagePreOcrPdfCache;
     const QString workPath = m_workDir.path();
 
+    m_archiving = true;
     startWorker(tr("Preparing PDF..."),
-                [this, job, removeAfterArchive, doOcr, lang, clean, workPath]() {
+                [this, job, removeAfterArchive, doOcr, lang, clean, preOcrCache, workPath]() {
         QString error;
         bool authNeeded = false;
 
         if (!Archiver::ensureDestinationReady(job.destDir, &error, &authNeeded)) {
             QMetaObject::invokeMethod(this, [this, error, authNeeded]() {
+                m_archiving = false;
                 setBusyState(false);
                 setError(error, authNeeded);
+                pumpPreOcrQueue();
             }, Qt::QueuedConnection);
             return;
         }
 
         const QString stamp = QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd_HHmmss_zzz"));
-        const QString rawPdf = workPath + QStringLiteral("/assembled_%1.pdf").arg(stamp);
         QString uploadPdf;
-
-        if (!job.directSourcePdf.isEmpty() && QFileInfo::exists(job.directSourcePdf)) {
-            uploadPdf = job.directSourcePdf;
-        } else {
-            if (!Archiver::assemblePdf(job.pages, rawPdf, &error)) {
-                QMetaObject::invokeMethod(this, [this, error]() {
-                    setBusyState(false);
-                    setError(error);
-                }, Qt::QueuedConnection);
-                return;
-            }
-            uploadPdf = rawPdf;
-        }
-
-        const QString ocrPdf = workPath + QStringLiteral("/ocr_%1.pdf").arg(stamp);
-        if (doOcr) {
-            QMetaObject::invokeMethod(this, [this]() {
-                setBusyState(true, tr("Running OCR..."));
-            }, Qt::QueuedConnection);
-            if (!Archiver::runOcr(uploadPdf, ocrPdf, lang, clean, &error)) {
-                QFile::remove(rawPdf);
-                QMetaObject::invokeMethod(this, [this, error]() {
-                    setBusyState(false);
-                    setError(error);
-                }, Qt::QueuedConnection);
-                return;
-            }
-            uploadPdf = ocrPdf;
-        }
-
-        QMetaObject::invokeMethod(this, [this]() {
-            setBusyState(true, tr("Archiving to destination..."));
-        }, Qt::QueuedConnection);
-
+        bool uploadIsTemp = false;
         QString archivedLocation;
-        const bool ok = Archiver::archiveFile(uploadPdf, job.destDir, job.filename,
-                                              &archivedLocation, &error, &authNeeded);
-        QFile::remove(rawPdf);
-        QFile::remove(ocrPdf);
+        bool ok = buildJobPdf(
+            job, doOcr, lang, clean, preOcrCache, workPath, stamp,
+            [this](const QString &stageMsg) {
+                QMetaObject::invokeMethod(this, [this, stageMsg]() {
+                    setBusyState(true, stageMsg);
+                }, Qt::QueuedConnection);
+            },
+            &uploadPdf, &uploadIsTemp, &error);
+
+        if (ok) {
+            QMetaObject::invokeMethod(this, [this]() {
+                setBusyState(true, tr("Archiving to destination..."));
+            }, Qt::QueuedConnection);
+
+            ok = Archiver::archiveFile(uploadPdf, job.destDir, job.filename,
+                                       &archivedLocation, &error, &authNeeded);
+            if (uploadIsTemp)
+                QFile::remove(uploadPdf);
+        }
 
         QMetaObject::invokeMethod(this, [this, ok, archivedLocation, error, authNeeded, job, removeAfterArchive]() {
+            m_archiving = false;
             setBusyState(false);
             if (!ok) {
                 setError(error, authNeeded);
+                pumpPreOcrQueue();
                 return;
             }
             recordRecentSender(job.sender);
@@ -1821,6 +2279,7 @@ void Backend::archiveDocument() {
                 setStatus(tr("Archived to %1").arg(archivedLocation), archivedLocation);
             }
             emit archiveSucceeded(archivedLocation);
+            pumpPreOcrQueue();
         }, Qt::QueuedConnection);
     });
 }
@@ -1857,10 +2316,12 @@ void Backend::archiveAllDocuments() {
     const bool doOcr = m_ocrEnabled;
     const QString lang = m_ocrLanguage;
     const bool clean = m_ocrClean;
+    const QHash<QString, QString> preOcrCache = m_pagePreOcrPdfCache;
     const QString workPath = m_workDir.path();
 
+    m_archiving = true;
     startWorker(tr("Preparing %1 documents...").arg(jobs.size()),
-                [this, jobs, doOcr, lang, clean, workPath]() {
+                [this, jobs, doOcr, lang, clean, preOcrCache, workPath]() {
         QString error;
         bool authNeeded = false;
 
@@ -1870,8 +2331,10 @@ void Backend::archiveAllDocuments() {
                 continue;
             if (!Archiver::ensureDestinationReady(job.destDir, &error, &authNeeded)) {
                 QMetaObject::invokeMethod(this, [this, error, authNeeded]() {
+                    m_archiving = false;
                     setBusyState(false);
                     setError(error, authNeeded);
+                    pumpPreOcrQueue();
                 }, Qt::QueuedConnection);
                 return;
             }
@@ -1895,24 +2358,18 @@ void Backend::archiveAllDocuments() {
             const QString stamp = QStringLiteral("%1_%2")
                                       .arg(QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd_HHmmss_zzz")))
                                       .arg(i);
-            const QString rawPdf = workPath + QStringLiteral("/batch_%1.pdf").arg(stamp);
-            if (!Archiver::assemblePdf(job.pages, rawPdf, &error)) {
+            QString uploadPdf;
+            bool uploadIsTemp = false;
+            if (!buildJobPdf(
+                    job, doOcr, lang, clean, preOcrCache, workPath, stamp,
+                    [this, docNum, totalDocs](const QString &stageMsg) {
+                        QMetaObject::invokeMethod(this, [this, docNum, totalDocs, stageMsg]() {
+                            setBusyState(true, tr("Document %1/%2: %3").arg(docNum).arg(totalDocs).arg(stageMsg));
+                        }, Qt::QueuedConnection);
+                    },
+                    &uploadPdf, &uploadIsTemp, &error)) {
                 failedDocNumber = docNum;
                 break;
-            }
-
-            QString uploadPdf = rawPdf;
-            const QString ocrPdf = workPath + QStringLiteral("/batch_ocr_%1.pdf").arg(stamp);
-            if (doOcr) {
-                QMetaObject::invokeMethod(this, [this, docNum, totalDocs]() {
-                    setBusyState(true, tr("Document %1/%2: Running OCR...").arg(docNum).arg(totalDocs));
-                }, Qt::QueuedConnection);
-                if (!Archiver::runOcr(rawPdf, ocrPdf, lang, clean, &error)) {
-                    QFile::remove(rawPdf);
-                    failedDocNumber = docNum;
-                    break;
-                }
-                uploadPdf = ocrPdf;
             }
 
             QMetaObject::invokeMethod(this, [this, docNum, totalDocs]() {
@@ -1922,8 +2379,8 @@ void Backend::archiveAllDocuments() {
             QString archivedLocation;
             const bool ok = Archiver::archiveFile(uploadPdf, job.destDir, job.filename,
                                                   &archivedLocation, &error, &authNeeded);
-            QFile::remove(rawPdf);
-            QFile::remove(ocrPdf);
+            if (uploadIsTemp)
+                QFile::remove(uploadPdf);
 
             if (!ok) {
                 failedDocNumber = docNum;
@@ -1937,6 +2394,7 @@ void Backend::archiveAllDocuments() {
         const int totalCount = jobs.size();
         QMetaObject::invokeMethod(this, [this, totalCount, failedDocNumber, error, authNeeded,
                                          succeededAnchorIds, archivedLocations, succeededSenders]() {
+            m_archiving = false;
             setBusyState(false);
             for (const QString &s : succeededSenders)
                 recordRecentSender(s);
@@ -1952,6 +2410,7 @@ void Backend::archiveAllDocuments() {
                                               .arg(failedDocNumber)
                                               .arg(error);
                 setError(msg, authNeeded);
+                pumpPreOcrQueue();
                 return;
             }
 
@@ -1971,6 +2430,7 @@ void Backend::archiveAllDocuments() {
                           .arg(Archiver::displayDestination(folderLoc)),
                       lastLoc);
             emit archiveSucceeded(lastLoc);
+            pumpPreOcrQueue();
         }, Qt::QueuedConnection);
     });
 }

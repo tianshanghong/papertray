@@ -6,12 +6,12 @@ Scan, OCR, name, and archive letters and contracts on [Omarchy](https://omarchy.
 
 ## Features
 
-- **Direct SANE scanning**: Discovers USB and network (`sane-airscan` / eSCL / WSD) scanners with Flatbed, ADF batch scanning, Color/Gray mode, DPI, and Page Size (`Auto`, `Letter`, `A4`, `A5`, `Legal`) selection.
+- **Direct SANE scanning & streaming pipeline**: Discovers USB and network (`sane-airscan` / eSCL / WSD) scanners with Flatbed, ADF batch scanning, Color/Gray mode, DPI, and Page Size (`Auto`, `Letter`, `A4`, `A5`, `Legal`) selection. Each ADF page appears in the UI immediately as it scans while background workers simultaneously extract preview text, trigger early AI naming on Page 1, and pre-OCR pages into searchable PDFs.
 - **Guided 2-step manual duplex**: Switch to **2-Sided** for single-sided ADF feeders — scan front pages, flip the stack, and follow the on-screen prompt to scan backs and interleave pages automatically (with reversed or forward stack order).
 - **Page preparation**: Drag-and-drop or import existing PDFs and images, preview pages, rotate, reorder, delete, and undo/redo (`Ctrl+Z` / `Ctrl+Shift+Z`).
 - **Fast non-blocking AI auto-naming**: Runs fast downscaled local preview OCR first (or `pdftotext` for existing PDFs), then automatically fills **Date**, **Title**, and **From / Party** in a non-blocking background worker after scanning/importing (or on demand via **✦ AI** / `Ctrl+G`). Uses fast low-reasoning models automatically (`gemini-3.8-flash-low` for `agy`, `-c model_reasoning_effort="low"` for `codex`, `haiku --effort low` for `claude`) alongside Ollama/OpenAI APIs, following Omarchy's Agents order, default agent, and active accounts.
 - **Batch multi-letter splitting**: Load a whole stack of different letters in the ADF at once, then split manually (`S` / `✂` button) or with **✦ Split** (`Ctrl+Shift+G` — parallel preview OCR + single AI call to split and pre-fill every document). Each split document holds independent naming metadata and subfolder, and can be archived individually (**This Only**) or all at once (**Archive All PDFs**).
-- **Searchable PDF/A OCR**: Automatically deskews, rotates, cleans, and embeds multi-language OCR text layers using `ocrmypdf`.
+- **Searchable PDF/A OCR**: Automatically deskews, rotates, cleans, and embeds multi-language OCR text layers using `ocrmypdf` — pre-running per page in the background after scanning/importing so archiving merges ready PDFs nearly instantaneously via `qpdf` / `pdfunite`.
 - **Local & SMB archiving**: Archive directly to any local directory or `smb://server/share/folder` (auto-mounting via `gio` and desktop keyring credentials), with subfolder browsing/creation, non-clobbering collision handling, and size verification.
 - **Omarchy native**: Live theme accent, Hyprland corner rounding, live language switching across Omarchy locales, and native `xdg-desktop-portal` file dialogs.
 

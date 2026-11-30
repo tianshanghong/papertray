@@ -54,6 +54,8 @@
   "Split": "Dividir",
   "Merge": "Unir",
   "Archive All %n PDFs": { "one": "Archivar %n PDF", "other": "Archivar todos (%n PDF)" },
+  "OCR ready": "OCR listo",
+  "OCR %1/%2": "OCR %1/%2",
   "Close": "Cerrar",
   "Quit": "Salir"
 }
