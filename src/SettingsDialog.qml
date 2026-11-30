@@ -12,7 +12,7 @@ Dialog {
     title: qsTr("Settings")
     Material.roundedScale: theme.radius
 
-    readonly property var aiProviderKeys: ["auto", "claude", "codex", "openai"]
+    readonly property var aiProviderKeys: ["auto", "agy", "claude", "codex", "openai"]
     property string selectedAiProvider: "auto"
 
     function openWithCurrent() {
@@ -177,7 +177,7 @@ Dialog {
                 spacing: 8
 
                 ColumnLayout {
-                    Layout.preferredWidth: 190
+                    Layout.preferredWidth: 220
                     spacing: 4
 
                     Label {
@@ -193,7 +193,8 @@ Dialog {
                         model: {
                             var _l = translator.language
                             return [
-                                qsTr("Auto (Ollama / CLI)"),
+                                qsTr("Auto (Omarchy / Local)"),
+                                "Antigravity CLI (agy)",
                                 "Claude CLI",
                                 "Codex CLI",
                                 qsTr("OpenAI / Ollama API")
@@ -212,6 +213,15 @@ Dialog {
                     label: qsTr("AI Model (optional)")
                     placeholderText: qsTr("Default model")
                 }
+            }
+
+            Label {
+                Layout.fillWidth: true
+                visible: dialog.selectedAiProvider === "auto"
+                text: qsTr("Follows Omarchy's Agents order, default agent, and active accounts, with local Ollama fallback.")
+                font.pixelSize: 11
+                color: "#8b8c98"
+                wrapMode: Text.WordWrap
             }
 
             FolioField {

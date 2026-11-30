@@ -39,6 +39,8 @@
   "Archive Root": "Raiz do arquivo",
   "Searchable OCR (PDF/A)": "OCR pesquisável (PDF/A)",
   "Archive PDF": "Arquivar PDF",
+  "Auto (Omarchy / Local)": "Automático (Omarchy / Local)",
+  "Follows Omarchy's Agents order, default agent, and active accounts, with local Ollama fallback.": "Segue a ordem dos Agentes do Omarchy, agente padrão e contas ativas, com fallback para Ollama local.",
   "Save": "Salvar",
   "Keyboard Shortcuts": "Atalhos de teclado",
   "Auto-fill metadata with AI": "Preencher metadados com IA",

@@ -2,6 +2,7 @@
 
 #include <QDir>
 #include <QEventLoop>
+#include <QFile>
 #include <QFileInfo>
 #include <QImage>
 #include <QJsonArray>
@@ -21,9 +22,10 @@
 namespace {
 
 bool runTextProcess(const QString &program, const QStringList &args, const QByteArray &stdinData,
-                    int timeoutMs, QString *stdoutOut, QString *stderrOut) {
+                    int timeoutMs, QString *stdoutOut, QString *stderrOut,
+                    const QProcessEnvironment *customEnv = nullptr) {
     QProcess proc;
-    proc.setProcessEnvironment(Archiver::enrichedEnvironment());
+    proc.setProcessEnvironment(customEnv ? *customEnv : Archiver::enrichedEnvironment());
     proc.start(program, args);
     if (!proc.waitForStarted(5000)) {
         if (stderrOut)
@@ -198,10 +200,130 @@ bool callOpenAiApi(const QString &prompt, const QString &endpoint, const QString
     return true;
 }
 
+// Omarchy declares agent CLIs as lazy mise shims in /etc/mise/conf.d/omarchy-tools.toml,
+// so shims exist on PATH even for tools not installed. Resolve through `mise which`
+// to confirm an actual binary exists without triggering surprise installs or updates.
+QString resolveAgentExecutable(const QString &name) {
+    const QString found = Archiver::findExecutable(name);
+    if (found.isEmpty())
+        return {};
+
+    const QString canonical = QFileInfo(found).canonicalFilePath();
+    const bool isMiseShim = canonical.endsWith(QStringLiteral("/mise"))
+                         || found.contains(QStringLiteral("/mise/shims/"))
+                         || found.contains(QStringLiteral("/mise/command-wrappers/"));
+    if (!isMiseShim)
+        return found;
+
+    const QString mise = Archiver::findExecutable(QStringLiteral("mise"));
+    if (mise.isEmpty())
+        return {};
+
+    QString out, err;
+    if (!runTextProcess(mise, {QStringLiteral("which"), name}, {}, 3000, &out, &err))
+        return {};
+
+    const QString resolved = out.trimmed().split(QLatin1Char('\n'), Qt::SkipEmptyParts).value(0).trimmed();
+    if (resolved.isEmpty())
+        return {};
+
+    const QFileInfo info(resolved);
+    return (info.exists() && info.isExecutable()) ? resolved : QString();
+}
+
+void applyOmarchyAccountHome(QProcessEnvironment &env, const QString &agent) {
+    QString envVar;
+    if (agent == QStringLiteral("claude"))
+        envVar = QStringLiteral("CLAUDE_CONFIG_DIR");
+    else if (agent == QStringLiteral("codex"))
+        envVar = QStringLiteral("CODEX_HOME");
+    else
+        return;
+
+    if (!env.value(envVar).trimmed().isEmpty())
+        return;
+
+    const QString helper = Archiver::findExecutable(QStringLiteral("omarchy-agent-account-home"));
+    if (helper.isEmpty())
+        return;
+
+    QString out, err;
+    if (runTextProcess(helper, {agent}, {}, 3000, &out, &err, &env)) {
+        const QString homeDir = out.trimmed();
+        if (!homeDir.isEmpty())
+            env.insert(envVar, homeDir);
+    }
+}
+
+bool extractSuggestionFromObject(const QJsonObject &obj, AiSuggestion *out) {
+    if (!out)
+        return false;
+
+    QString date = obj.value(QStringLiteral("date")).toString().trimmed();
+    static const QRegularExpression dateRe(QStringLiteral(R"re(^\d{4}-\d{2}-\d{2}$)re"));
+    if (!dateRe.match(date).hasMatch())
+        date.clear();
+
+    QString title = obj.value(QStringLiteral("title")).toString();
+    if (title.trimmed().isEmpty())
+        title = obj.value(QStringLiteral("subject")).toString();
+    title = Archiver::sanitizeSegment(title);
+
+    QString party = obj.value(QStringLiteral("party")).toString();
+    if (party.trimmed().isEmpty())
+        party = obj.value(QStringLiteral("sender")).toString();
+    party = Archiver::sanitizeSegment(party);
+
+    if (date.isEmpty() && title.isEmpty() && party.isEmpty())
+        return false;
+
+    out->date = date;
+    out->title = title;
+    out->party = party;
+    return true;
+}
+
+bool callAgyCli(const QString &prompt, const QString &model, AiSuggestion *out, QString *errorOut) {
+    const QString agy = resolveAgentExecutable(QStringLiteral("agy"));
+    if (agy.isEmpty()) {
+        if (errorOut) *errorOut = QObject::tr("agy CLI not found or not installed.");
+        return false;
+    }
+
+    static const QString kSchema = QStringLiteral(
+        R"({"type":"object","properties":{"date":{"type":"string"},"title":{"type":"string"},"party":{"type":"string"}},"required":["date","title","party"]})");
+    QStringList args{
+        QStringLiteral("--output-format"), QStringLiteral("json"),
+        QStringLiteral("--disable-slash-commands"),
+        QStringLiteral("--print-timeout"), QStringLiteral("75s"),
+        QStringLiteral("--json-schema"), kSchema,
+    };
+    if (!model.trimmed().isEmpty())
+        args << QStringLiteral("--model") << model.trimmed();
+    args << (QStringLiteral("--print=") + prompt);
+
+    QString stdoutStr, stderrStr;
+    if (!runTextProcess(agy, args, {}, 90000, &stdoutStr, &stderrStr)) {
+        AiSuggestion dummy;
+        QString parsedErr;
+        if (!stdoutStr.trimmed().isEmpty() && !AiNamer::parseAgyEnvelope(stdoutStr, &dummy, &parsedErr) && !parsedErr.isEmpty()) {
+            if (errorOut) *errorOut = parsedErr;
+        } else if (errorOut) {
+            *errorOut = stderrStr.isEmpty() ? QObject::tr("agy CLI failed.") : stderrStr;
+        }
+        return false;
+    }
+
+    if (!AiNamer::parseAgyEnvelope(stdoutStr, out, errorOut))
+        return false;
+    out->usedProvider = QStringLiteral("Antigravity CLI (agy)");
+    return true;
+}
+
 bool callClaudeCli(const QString &prompt, const QString &model, AiSuggestion *out, QString *errorOut) {
-    const QString claude = Archiver::findExecutable(QStringLiteral("claude"));
+    const QString claude = resolveAgentExecutable(QStringLiteral("claude"));
     if (claude.isEmpty()) {
-        if (errorOut) *errorOut = QObject::tr("claude CLI not found.");
+        if (errorOut) *errorOut = QObject::tr("claude CLI not found or not installed.");
         return false;
     }
     QStringList args{
@@ -213,8 +335,11 @@ bool callClaudeCli(const QString &prompt, const QString &model, AiSuggestion *ou
     if (!model.trimmed().isEmpty())
         args << QStringLiteral("--model") << model.trimmed();
 
+    QProcessEnvironment env = Archiver::enrichedEnvironment();
+    applyOmarchyAccountHome(env, QStringLiteral("claude"));
+
     QString stdoutStr, stderrStr;
-    if (!runTextProcess(claude, args, prompt.toUtf8(), 45000, &stdoutStr, &stderrStr)) {
+    if (!runTextProcess(claude, args, prompt.toUtf8(), 45000, &stdoutStr, &stderrStr, &env)) {
         if (errorOut)
             *errorOut = stderrStr.isEmpty() ? QObject::tr("claude CLI failed.") : stderrStr;
         return false;
@@ -228,9 +353,9 @@ bool callClaudeCli(const QString &prompt, const QString &model, AiSuggestion *ou
 }
 
 bool callCodexCli(const QString &prompt, const QString &model, AiSuggestion *out, QString *errorOut) {
-    const QString codex = Archiver::findExecutable(QStringLiteral("codex"));
+    const QString codex = resolveAgentExecutable(QStringLiteral("codex"));
     if (codex.isEmpty()) {
-        if (errorOut) *errorOut = QObject::tr("codex CLI not found.");
+        if (errorOut) *errorOut = QObject::tr("codex CLI not found or not installed.");
         return false;
     }
     QStringList args{
@@ -242,8 +367,11 @@ bool callCodexCli(const QString &prompt, const QString &model, AiSuggestion *out
         args << QStringLiteral("-m") << model.trimmed();
     args << QStringLiteral("-");
 
+    QProcessEnvironment env = Archiver::enrichedEnvironment();
+    applyOmarchyAccountHome(env, QStringLiteral("codex"));
+
     QString stdoutStr, stderrStr;
-    if (!runTextProcess(codex, args, prompt.toUtf8(), 45000, &stdoutStr, &stderrStr)) {
+    if (!runTextProcess(codex, args, prompt.toUtf8(), 45000, &stdoutStr, &stderrStr, &env)) {
         if (errorOut)
             *errorOut = stderrStr.isEmpty() ? QObject::tr("codex CLI failed.") : stderrStr;
         return false;
@@ -355,29 +483,191 @@ bool AiNamer::parseAiJson(const QString &raw, AiSuggestion *out) {
     if (!doc.isObject())
         return false;
 
-    const QJsonObject obj = doc.object();
-    QString date = obj.value(QStringLiteral("date")).toString().trimmed();
-    static const QRegularExpression dateRe(QStringLiteral(R"re(^\d{4}-\d{2}-\d{2}$)re"));
-    if (!dateRe.match(date).hasMatch())
-        date.clear();
+    return extractSuggestionFromObject(doc.object(), out);
+}
 
-    QString title = obj.value(QStringLiteral("title")).toString();
-    if (title.trimmed().isEmpty())
-        title = obj.value(QStringLiteral("subject")).toString();
-    title = Archiver::sanitizeSegment(title);
-
-    QString party = obj.value(QStringLiteral("party")).toString();
-    if (party.trimmed().isEmpty())
-        party = obj.value(QStringLiteral("sender")).toString();
-    party = Archiver::sanitizeSegment(party);
-
-    if (date.isEmpty() && title.isEmpty() && party.isEmpty())
+bool AiNamer::parseAgyEnvelope(const QString &raw, AiSuggestion *out, QString *errorOut) {
+    if (!out)
         return false;
 
-    out->date = date;
-    out->title = title;
-    out->party = party;
-    return true;
+    const QString trimmed = raw.trimmed();
+    const int start = trimmed.indexOf(QLatin1Char('{'));
+    const int end = trimmed.lastIndexOf(QLatin1Char('}'));
+    if (start < 0 || end <= start) {
+        if (errorOut) *errorOut = QObject::tr("Could not parse AI metadata returned by agy.");
+        return false;
+    }
+
+    const QJsonDocument doc = QJsonDocument::fromJson(trimmed.mid(start, end - start + 1).toUtf8());
+    if (!doc.isObject()) {
+        if (errorOut) *errorOut = QObject::tr("Could not parse AI metadata returned by agy.");
+        return false;
+    }
+
+    const QJsonObject root = doc.object();
+    const QString status = root.value(QStringLiteral("status")).toString().trimmed();
+    QString errMsg;
+    const QJsonValue errVal = root.value(QStringLiteral("error"));
+    if (errVal.isString())
+        errMsg = errVal.toString().trimmed();
+    else if (errVal.isObject())
+        errMsg = errVal.toObject().value(QStringLiteral("message")).toString().trimmed();
+
+    if (!errMsg.isEmpty() || (!status.isEmpty() && status.compare(QStringLiteral("SUCCESS"), Qt::CaseInsensitive) != 0)) {
+        if (errorOut) {
+            *errorOut = !errMsg.isEmpty()
+                            ? errMsg
+                            : QObject::tr("agy returned status: %1").arg(status);
+        }
+        return false;
+    }
+
+    if (root.value(QStringLiteral("structured_output")).isObject()) {
+        if (extractSuggestionFromObject(root.value(QStringLiteral("structured_output")).toObject(), out))
+            return true;
+    }
+
+    if (root.value(QStringLiteral("response")).isString()) {
+        if (AiNamer::parseAiJson(root.value(QStringLiteral("response")).toString(), out))
+            return true;
+    }
+
+    if (extractSuggestionFromObject(root, out))
+        return true;
+
+    if (errorOut) *errorOut = QObject::tr("Could not parse AI metadata returned by agy.");
+    return false;
+}
+
+QString AiNamer::normalizeAgentId(const QString &raw) {
+    const QString token = raw.trimmed().toLower();
+    if (token == QStringLiteral("agy") || token == QStringLiteral("antigravity") ||
+        token == QStringLiteral("antigravity-cli") || token == QStringLiteral("gemini") ||
+        token == QStringLiteral("gemini-cli")) {
+        return QStringLiteral("agy");
+    }
+    if (token == QStringLiteral("claude") || token == QStringLiteral("claude-code"))
+        return QStringLiteral("claude");
+    if (token == QStringLiteral("codex"))
+        return QStringLiteral("codex");
+    if (token == QStringLiteral("local"))
+        return QStringLiteral("ollama");
+    return token;
+}
+
+OmarchyAgentContext AiNamer::readOmarchyContext(const QString &defaultsAgentFile,
+                                                const QString &omarchyAgentsStateDir) {
+    OmarchyAgentContext ctx;
+
+    const QString defaultsPath = defaultsAgentFile.trimmed().isEmpty()
+                                     ? QDir::homePath() + QStringLiteral("/.config/omarchy/defaults/agent")
+                                     : defaultsAgentFile.trimmed();
+    QFile defFile(defaultsPath);
+    if (defFile.open(QIODevice::ReadOnly | QIODevice::Text)) {
+        while (!defFile.atEnd()) {
+            const QString line = QString::fromUtf8(defFile.readLine()).trimmed();
+            if (!line.isEmpty()) {
+                ctx.defaultAgent = normalizeAgentId(line);
+                break;
+            }
+        }
+    }
+
+    QString stateDir = omarchyAgentsStateDir.trimmed();
+    if (stateDir.isEmpty()) {
+        const QString xdgState = qEnvironmentVariable("XDG_STATE_HOME").trimmed();
+        const QString baseState = xdgState.isEmpty() ? QDir::homePath() + QStringLiteral("/.local/state") : xdgState;
+        stateDir = baseState + QStringLiteral("/omarchy/agents");
+    }
+
+    QFile orderFile(QDir(stateDir).filePath(QStringLiteral("order.json")));
+    if (orderFile.open(QIODevice::ReadOnly)) {
+        const QJsonDocument doc = QJsonDocument::fromJson(orderFile.readAll());
+        if (doc.isArray()) {
+            for (const QJsonValue &val : doc.array()) {
+                const QString normalized = normalizeAgentId(val.toString());
+                if (!normalized.isEmpty() && !ctx.panelOrder.contains(normalized))
+                    ctx.panelOrder.append(normalized);
+            }
+        }
+    }
+
+    static const QStringList cliIds{
+        QStringLiteral("agy"),
+        QStringLiteral("claude"),
+        QStringLiteral("codex"),
+    };
+    const QDir usageDir(QDir(stateDir).filePath(QStringLiteral("usage")));
+    for (const QString &id : cliIds) {
+        QFile usageFile(usageDir.filePath(id + QStringLiteral(".json")));
+        if (usageFile.open(QIODevice::ReadOnly)) {
+            const QJsonDocument doc = QJsonDocument::fromJson(usageFile.readAll());
+            if (doc.isObject()) {
+                const QJsonValue readyVal = doc.object().value(QStringLiteral("ready"));
+                if (readyVal.isBool())
+                    ctx.readyState.insert(id, readyVal.toBool());
+            }
+        }
+    }
+
+    return ctx;
+}
+
+QStringList AiNamer::autoProviderOrder(const AiConfig &cfg, const OmarchyAgentContext &ctx) {
+    auto isSupportedCli = [](const QString &id) {
+        return id == QStringLiteral("agy") || id == QStringLiteral("claude") || id == QStringLiteral("codex");
+    };
+
+    QStringList order;
+    auto appendUnique = [&](const QString &id) {
+        if (!id.isEmpty() && !order.contains(id))
+            order.append(id);
+    };
+
+    const bool hasExplicitEndpoint = !cfg.endpoint.trimmed().isEmpty();
+    if (hasExplicitEndpoint)
+        appendUnique(QStringLiteral("openai"));
+
+    for (const QString &rawId : ctx.panelOrder) {
+        const QString id = normalizeAgentId(rawId);
+        if (isSupportedCli(id) || (id == QStringLiteral("ollama") && !hasExplicitEndpoint))
+            appendUnique(id);
+    }
+
+    const QString defId = normalizeAgentId(ctx.defaultAgent);
+    if (isSupportedCli(defId))
+        appendUnique(defId);
+
+    if (!hasExplicitEndpoint)
+        appendUnique(QStringLiteral("ollama"));
+
+    static const QStringList fallbackClis{
+        QStringLiteral("agy"),
+        QStringLiteral("claude"),
+        QStringLiteral("codex"),
+    };
+    QStringList readyBucket;
+    QStringList unknownBucket;
+    QStringList unreadyBucket;
+    for (const QString &id : fallbackClis) {
+        if (order.contains(id))
+            continue;
+        if (!ctx.readyState.contains(id))
+            unknownBucket.append(id);
+        else if (ctx.readyState.value(id))
+            readyBucket.append(id);
+        else
+            unreadyBucket.append(id);
+    }
+
+    for (const QString &id : readyBucket)
+        appendUnique(id);
+    for (const QString &id : unknownBucket)
+        appendUnique(id);
+    for (const QString &id : unreadyBucket)
+        appendUnique(id);
+
+    return order;
 }
 
 bool AiNamer::suggestMetadata(const QString &docText, const AiConfig &cfg,
@@ -400,43 +690,51 @@ bool AiNamer::suggestMetadata(const QString &docText, const AiConfig &cfg,
         }
         return false;
     }
+    if (provider == QStringLiteral("agy"))
+        return callAgyCli(prompt, cfg.model, out, errorOut);
     if (provider == QStringLiteral("claude"))
         return callClaudeCli(prompt, cfg.model, out, errorOut);
     if (provider == QStringLiteral("codex"))
         return callCodexCli(prompt, cfg.model, out, errorOut);
 
-    // Auto mode: configured HTTP endpoint -> local Ollama -> claude CLI -> codex CLI.
+    // Auto mode: explicit API endpoint (if any) -> Omarchy order/default/ready CLIs & local Ollama.
     QStringList failures;
-    if (!cfg.endpoint.trimmed().isEmpty()) {
-        QString err;
-        if (callOpenAiApi(prompt, cfg.endpoint, cfg.model, cfg.apiKey, out, &err)) {
-            out->usedProvider = QStringLiteral("OpenAI API");
-            return true;
-        }
-        failures.append(QStringLiteral("API: %1").arg(err));
-    } else {
-        const QString ollamaModel = cfg.model.trimmed().isEmpty() ? firstLocalOllamaModel() : cfg.model.trimmed();
-        if (!ollamaModel.isEmpty()) {
+    const QStringList order = autoProviderOrder(cfg, readOmarchyContext());
+    for (const QString &step : order) {
+        if (step == QStringLiteral("openai")) {
             QString err;
-            if (callOpenAiApi(prompt, QStringLiteral("http://127.0.0.1:11434/v1"), ollamaModel, {}, out, &err)) {
-                out->usedProvider = QStringLiteral("Ollama (%1)").arg(ollamaModel);
+            if (callOpenAiApi(prompt, cfg.endpoint, cfg.model, cfg.apiKey, out, &err)) {
+                out->usedProvider = QStringLiteral("OpenAI API");
                 return true;
             }
-            failures.append(QStringLiteral("Ollama: %1").arg(err));
+            failures.append(QStringLiteral("API: %1").arg(err));
+        } else if (step == QStringLiteral("ollama")) {
+            const QString detectedModel = firstLocalOllamaModel();
+            if (!detectedModel.isEmpty()) {
+                const QString ollamaModel = cfg.model.trimmed().isEmpty() ? detectedModel : cfg.model.trimmed();
+                QString err;
+                if (callOpenAiApi(prompt, QStringLiteral("http://127.0.0.1:11434/v1"), ollamaModel, {}, out, &err)) {
+                    out->usedProvider = QStringLiteral("Ollama (%1)").arg(ollamaModel);
+                    return true;
+                }
+                failures.append(QStringLiteral("Ollama: %1").arg(err));
+            }
+        } else if (step == QStringLiteral("agy")) {
+            QString err;
+            if (callAgyCli(prompt, cfg.model, out, &err))
+                return true;
+            failures.append(QStringLiteral("agy: %1").arg(err));
+        } else if (step == QStringLiteral("claude")) {
+            QString err;
+            if (callClaudeCli(prompt, cfg.model, out, &err))
+                return true;
+            failures.append(QStringLiteral("Claude: %1").arg(err));
+        } else if (step == QStringLiteral("codex")) {
+            QString err;
+            if (callCodexCli(prompt, cfg.model, out, &err))
+                return true;
+            failures.append(QStringLiteral("Codex: %1").arg(err));
         }
-    }
-
-    {
-        QString err;
-        if (callClaudeCli(prompt, cfg.model, out, &err))
-            return true;
-        failures.append(QStringLiteral("Claude: %1").arg(err));
-    }
-    {
-        QString err;
-        if (callCodexCli(prompt, cfg.model, out, &err))
-            return true;
-        failures.append(QStringLiteral("Codex: %1").arg(err));
     }
 
     if (errorOut) {

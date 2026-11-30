@@ -165,12 +165,13 @@ QProcessEnvironment Archiver::enrichedEnvironment() {
     QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
     const QString home = QDir::homePath();
     const QStringList extra{
-        home + QStringLiteral("/.local/share/mise/shims"),
         home + QStringLiteral("/.local/share/mise/command-wrappers/bin"),
+        home + QStringLiteral("/.local/share/mise/shims"),
         home + QStringLiteral("/.local/bin"),
         QStringLiteral("/usr/local/bin"),
         QStringLiteral("/usr/bin"),
         QStringLiteral("/bin"),
+        QStringLiteral("/usr/share/omarchy/bin"),
     };
     const QString current = env.value(QStringLiteral("PATH"));
     QStringList parts = extra;

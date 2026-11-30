@@ -45,6 +45,8 @@
   "Archive Root": "مجلد الأرشيف الرئيسي",
   "Searchable OCR (PDF/A)": "تعرف نصي قابل للبحث (PDF/A)",
   "Archive PDF": "أرشفة PDF",
+  "Auto (Omarchy / Local)": "تلقائي (Omarchy / محلي)",
+  "Follows Omarchy's Agents order, default agent, and active accounts, with local Ollama fallback.": "يتبع ترتيب وكلاء Omarchy والوكيل الافتراضي والحسابات النشطة، مع التراجع إلى Ollama المحلي.",
   "Save": "حفظ",
   "Keyboard Shortcuts": "اختصارات لوحة المفاتيح",
   "Auto-fill metadata with AI": "تعبئة تلقائية بالذكاء الاصطناعي",

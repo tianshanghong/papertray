@@ -183,7 +183,8 @@ private slots:
         {
             FakeFilePicker picker;
             Backend backend(cfgDir.path(), &picker);
-            backend.saveSettings("/tmp/my-archive", "Contracts", "{date} - {sender} - {subject}", false, "eng", false);
+            backend.saveSettings("/tmp/my-archive", "Contracts", "{date} - {sender} - {subject}", false, "eng", false,
+                                 QStringLiteral("agy"));
         }
         {
             FakeFilePicker picker;
@@ -195,6 +196,7 @@ private slots:
             QCOMPARE(reloaded.ocrEnabled(), false);
             QCOMPARE(reloaded.ocrLanguage(), QString("eng"));
             QCOMPARE(reloaded.ocrClean(), false);
+            QCOMPARE(reloaded.aiProvider(), QString("agy"));
         }
     }
 
@@ -354,6 +356,139 @@ private slots:
                  QString("2026-11-29_NDA_Acme Corp.pdf"));
         QCOMPARE(Archiver::formatFilename("{date} - {party} - {title}", "2026-11-29", "Receipt", "Hardware Co"),
                  QString("2026-11-29 - Hardware Co - Receipt.pdf"));
+    }
+
+    void omarchyAgentContextAndAutoOrder()
+    {
+        QCOMPARE(AiNamer::normalizeAgentId(QStringLiteral("agy")), QStringLiteral("agy"));
+        QCOMPARE(AiNamer::normalizeAgentId(QStringLiteral("antigravity-cli")), QStringLiteral("agy"));
+        QCOMPARE(AiNamer::normalizeAgentId(QStringLiteral("gemini")), QStringLiteral("agy"));
+        QCOMPARE(AiNamer::normalizeAgentId(QStringLiteral("claude-code")), QStringLiteral("claude"));
+        QCOMPARE(AiNamer::normalizeAgentId(QStringLiteral("codex")), QStringLiteral("codex"));
+        QCOMPARE(AiNamer::normalizeAgentId(QStringLiteral("local")), QStringLiteral("ollama"));
+        QCOMPARE(AiNamer::normalizeAgentId(QStringLiteral("dsh")), QStringLiteral("dsh"));
+
+        QTemporaryDir dir;
+        QDir(dir.path()).mkpath(QStringLiteral("defaults"));
+        QDir(dir.path()).mkpath(QStringLiteral("state/usage"));
+
+        const QString defFile = dir.filePath(QStringLiteral("defaults/agent"));
+        const QString stateDir = dir.filePath(QStringLiteral("state"));
+        write(defFile, "antigravity-cli\n");
+        write(stateDir + QStringLiteral("/order.json"), "[\"codex\", \"agy\", \"local\", \"claude\"]");
+        write(stateDir + QStringLiteral("/usage/agy.json"), "{\"id\":\"agy\",\"ready\":true}");
+        write(stateDir + QStringLiteral("/usage/claude.json"), "{\"id\":\"claude\",\"ready\":false}");
+        write(stateDir + QStringLiteral("/usage/codex.json"), "{\"id\":\"codex\",\"ready\":true}");
+
+        const OmarchyAgentContext loaded = AiNamer::readOmarchyContext(defFile, stateDir);
+        QCOMPARE(loaded.defaultAgent, QStringLiteral("agy"));
+        QCOMPARE(loaded.panelOrder, (QStringList{QStringLiteral("codex"), QStringLiteral("agy"), QStringLiteral("ollama"), QStringLiteral("claude")}));
+        QCOMPARE(loaded.readyState.value(QStringLiteral("agy"), false), true);
+        QCOMPARE(loaded.readyState.value(QStringLiteral("claude"), true), false);
+        QCOMPARE(loaded.readyState.value(QStringLiteral("codex"), false), true);
+
+        AiConfig baseCfg;
+
+        // 1. No order.json, defaultAgent = "agy", agy & codex ready, claude not ready
+        {
+            OmarchyAgentContext ctx;
+            ctx.defaultAgent = QStringLiteral("agy");
+            ctx.readyState.insert(QStringLiteral("agy"), true);
+            ctx.readyState.insert(QStringLiteral("codex"), true);
+            ctx.readyState.insert(QStringLiteral("claude"), false);
+            QCOMPARE(AiNamer::autoProviderOrder(baseCfg, ctx),
+                     (QStringList{QStringLiteral("agy"), QStringLiteral("ollama"), QStringLiteral("codex"), QStringLiteral("claude")}));
+        }
+
+        // 2. Dragged order.json = ["codex", "agy", "claude"]
+        {
+            OmarchyAgentContext ctx;
+            ctx.panelOrder = QStringList{QStringLiteral("codex"), QStringLiteral("agy"), QStringLiteral("claude")};
+            QCOMPARE(AiNamer::autoProviderOrder(baseCfg, ctx),
+                     (QStringList{QStringLiteral("codex"), QStringLiteral("agy"), QStringLiteral("claude"), QStringLiteral("ollama")}));
+        }
+
+        // 3. Dragged order.json = ["local", "agy"] with codex ready, claude not ready
+        {
+            OmarchyAgentContext ctx;
+            ctx.panelOrder = QStringList{QStringLiteral("local"), QStringLiteral("agy")};
+            ctx.readyState.insert(QStringLiteral("codex"), true);
+            ctx.readyState.insert(QStringLiteral("claude"), false);
+            QCOMPARE(AiNamer::autoProviderOrder(baseCfg, ctx),
+                     (QStringList{QStringLiteral("ollama"), QStringLiteral("agy"), QStringLiteral("codex"), QStringLiteral("claude")}));
+        }
+
+        // 4. Interactive-only defaultAgent = "dsh", empty order.json, empty readyState
+        {
+            OmarchyAgentContext ctx;
+            ctx.defaultAgent = QStringLiteral("dsh");
+            QCOMPARE(AiNamer::autoProviderOrder(baseCfg, ctx),
+                     (QStringList{QStringLiteral("ollama"), QStringLiteral("agy"), QStringLiteral("claude"), QStringLiteral("codex")}));
+        }
+
+        // 5. Explicit cfg.endpoint overrides local Ollama and precedes Omarchy agents
+        {
+            AiConfig apiCfg;
+            apiCfg.endpoint = QStringLiteral("https://api.example.com/v1");
+            OmarchyAgentContext ctx;
+            ctx.defaultAgent = QStringLiteral("agy");
+            ctx.readyState.insert(QStringLiteral("codex"), true);
+            ctx.readyState.insert(QStringLiteral("claude"), false);
+            QCOMPARE(AiNamer::autoProviderOrder(apiCfg, ctx),
+                     (QStringList{QStringLiteral("openai"), QStringLiteral("agy"), QStringLiteral("codex"), QStringLiteral("claude")}));
+        }
+    }
+
+    void agyEnvelopeParsing()
+    {
+        {
+            const QByteArray payload =
+                "{"
+                "\"conversation_id\":\"abc-123\","
+                "\"status\":\"SUCCESS\","
+                "\"response\":\"{\\\"date\\\":\\\"2026-11-29\\\",\\\"title\\\":\\\"ignored\\\",\\\"party\\\":\\\"ignored\\\"}\","
+                "\"structured_output\":{"
+                    "\"date\":\"2026-11-29\","
+                    "\"title\":\"房屋租赁合同/补充\","
+                    "\"party\":\"海淀区房管\""
+                "}"
+                "}";
+            AiSuggestion s;
+            QString err;
+            QVERIFY2(AiNamer::parseAgyEnvelope(QString::fromUtf8(payload), &s, &err), qPrintable(err));
+            QCOMPARE(s.date, QStringLiteral("2026-11-29"));
+            QCOMPARE(s.title, QStringLiteral("房屋租赁合同补充"));
+            QCOMPARE(s.party, QStringLiteral("海淀区房管"));
+        }
+
+        {
+            const QByteArray payload =
+                "{"
+                "\"status\":\"SUCCESS\","
+                "\"response\":\"```json\\n{\\\"date\\\": \\\"2026-10-01\\\", \\\"title\\\": \\\"Lease Agreement\\\", \\\"party\\\": \\\"Northwind Properties\\\"}\\n```\""
+                "}";
+            AiSuggestion s;
+            QString err;
+            QVERIFY2(AiNamer::parseAgyEnvelope(QString::fromUtf8(payload), &s, &err), qPrintable(err));
+            QCOMPARE(s.date, QStringLiteral("2026-10-01"));
+            QCOMPARE(s.title, QStringLiteral("Lease Agreement"));
+            QCOMPARE(s.party, QStringLiteral("Northwind Properties"));
+        }
+
+        {
+            const QByteArray payload = "{\"status\":\"ERROR\",\"error\":\"quota exceeded\"}";
+            AiSuggestion s;
+            QString err;
+            QVERIFY(!AiNamer::parseAgyEnvelope(QString::fromUtf8(payload), &s, &err));
+            QCOMPARE(err, QStringLiteral("quota exceeded"));
+        }
+
+        {
+            AiSuggestion s;
+            QString err;
+            QVERIFY(!AiNamer::parseAgyEnvelope(QStringLiteral("not json at all"), &s, &err));
+            QVERIFY(!err.isEmpty());
+        }
     }
 
 private:
