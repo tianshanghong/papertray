@@ -355,9 +355,20 @@ QString cachedFastAgyModel(const QString &agyExe) {
 
     const QString cacheFile = agyFastModelCachePath();
     QDir().mkpath(QFileInfo(cacheFile).absolutePath());
-    QFile f(cacheFile);
-    if (f.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text))
-        f.write((picked.isEmpty() ? QStringLiteral("__none__") : picked).toUtf8());
+    const QString cacheTmp = cacheFile + QStringLiteral(".%1.tmp").arg(QDateTime::currentMSecsSinceEpoch());
+    QFile f(cacheTmp);
+    if (f.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text)) {
+        const QByteArray data = (picked.isEmpty() ? QStringLiteral("__none__") : picked).toUtf8();
+        if (f.write(data) == data.size() && f.flush()) {
+            f.close();
+            QFile::remove(cacheFile);
+            if (!QFile::rename(cacheTmp, cacheFile))
+                QFile::remove(cacheTmp);
+        } else {
+            f.close();
+            QFile::remove(cacheTmp);
+        }
+    }
 
     QMutexLocker lock(&g_agyModelMutex);
     g_agyFastModel = picked;
@@ -365,16 +376,35 @@ QString cachedFastAgyModel(const QString &agyExe) {
     return g_agyFastModel;
 }
 
-bool agyEnvelopeHasError(const QString &raw, QString *errorOut) {
-    const QString trimmed = raw.trimmed();
-    const int start = trimmed.indexOf(QLatin1Char('{'));
-    const int end = trimmed.lastIndexOf(QLatin1Char('}'));
+QString stripCodeFences(const QString &raw) {
+    static const QRegularExpression openFenceRe(
+        QStringLiteral(R"re(^```(?:json)?\s*)re"), QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression closeFenceRe(QStringLiteral(R"re(\s*```$)re"));
+    QString text = raw.trimmed();
+    text.remove(openFenceRe);
+    text.remove(closeFenceRe);
+    return text.trimmed();
+}
+
+bool extractJsonObject(const QString &raw, QJsonObject *objOut) {
+    if (!objOut)
+        return false;
+    const QString text = stripCodeFences(raw);
+    const int start = text.indexOf(QLatin1Char('{'));
+    const int end = text.lastIndexOf(QLatin1Char('}'));
     if (start < 0 || end <= start)
         return false;
-    const QJsonDocument doc = QJsonDocument::fromJson(trimmed.mid(start, end - start + 1).toUtf8());
+    const QJsonDocument doc = QJsonDocument::fromJson(text.mid(start, end - start + 1).toUtf8());
     if (!doc.isObject())
         return false;
-    const QJsonObject root = doc.object();
+    *objOut = doc.object();
+    return true;
+}
+
+bool agyEnvelopeHasError(const QString &raw, QString *errorOut) {
+    QJsonObject root;
+    if (!extractJsonObject(raw, &root))
+        return false;
     const QString status = root.value(QStringLiteral("status")).toString().trimmed();
     QString errMsg;
     const QJsonValue errVal = root.value(QStringLiteral("error"));
@@ -852,14 +882,14 @@ QStringList AiNamer::extractPagesTextParallel(const QList<PageItem> &pages, cons
     if (!unmodifiedPdf.isEmpty() && QFileInfo::exists(unmodifiedPdf)) {
         const QString pdftotext = Archiver::findExecutable(QStringLiteral("pdftotext"));
         if (!pdftotext.isEmpty()) {
-            for (int i = 0; i < pages.size(); ++i) {
-                QString out, err;
-                const QString pageNum = QString::number(i + 1);
-                if (runTextProcess(pdftotext, {QStringLiteral("-f"), pageNum,
-                                               QStringLiteral("-l"), pageNum,
-                                               unmodifiedPdf, QStringLiteral("-")},
-                                   {}, 5000, &out, &err)) {
-                    const QString trimmed = out.trimmed();
+            QString out, err;
+            if (runTextProcess(pdftotext, {unmodifiedPdf, QStringLiteral("-")}, {}, 15000, &out, &err)) {
+                QStringList pdfPages = out.split(QLatin1Char('\f'));
+                if (pdfPages.size() > pages.size() && pdfPages.last().trimmed().isEmpty())
+                    pdfPages.removeLast();
+                const int n = qMin(pages.size(), pdfPages.size());
+                for (int i = 0; i < n; ++i) {
+                    const QString trimmed = pdfPages.at(i).trimmed();
                     if (trimmed.size() >= 30)
                         results[i] = trimmed.left(1200);
                 }
@@ -911,13 +941,16 @@ QStringList AiNamer::extractPagesTextParallel(const QList<PageItem> &pages, cons
 }
 
 QString AiNamer::pickFastAgyModel(const QString &modelsOutput) {
-    QString clean = modelsOutput;
-    clean.remove(QRegularExpression(QStringLiteral(R"re(\x1b\[[0-9;]*[A-Za-z])re")));
-
+    static const QRegularExpression ansiRe(QStringLiteral(R"re(\x1b\[[0-9;]*[A-Za-z])re"));
     static const QRegularExpression idRegex(QStringLiteral(R"re(^[a-z0-9][a-z0-9._-]+$)re"));
+    static const QRegularExpression lineSplitRe(QStringLiteral("[\r\n]+"));
+
+    QString clean = modelsOutput;
+    clean.remove(ansiRe);
+
     QStringList flashLow, flashMedium, flashAny, otherLow, anyLow;
 
-    const QStringList lines = clean.split(QRegularExpression(QStringLiteral("[\r\n]+")), Qt::SkipEmptyParts);
+    const QStringList lines = clean.split(lineSplitRe, Qt::SkipEmptyParts);
     for (const QString &line : lines) {
         const QString trimmed = line.trimmed();
         if (trimmed.isEmpty())
@@ -948,8 +981,9 @@ QString AiNamer::pickFastAgyModel(const QString &modelsOutput) {
 }
 
 QString AiNamer::shortenPartyName(const QString &raw) {
+    static const QRegularExpression wsRe(QStringLiteral(R"re(\s+)re"));
     QString text = raw.trimmed();
-    text.replace(QRegularExpression(QStringLiteral(R"re(\s+)re")), QStringLiteral(" "));
+    text.replace(wsRe, QStringLiteral(" "));
     if (text.isEmpty())
         return {};
 
@@ -977,22 +1011,10 @@ QString AiNamer::shortenPartyName(const QString &raw) {
 bool AiNamer::parseAiJson(const QString &raw, AiSuggestion *out) {
     if (!out)
         return false;
-
-    QString text = raw.trimmed();
-    text.remove(QRegularExpression(QStringLiteral(R"re(^```(?:json)?\s*)re"), QRegularExpression::CaseInsensitiveOption));
-    text.remove(QRegularExpression(QStringLiteral(R"re(\s*```$)re")));
-
-    const int start = text.indexOf(QLatin1Char('{'));
-    const int end = text.lastIndexOf(QLatin1Char('}'));
-    if (start < 0 || end <= start)
+    QJsonObject obj;
+    if (!extractJsonObject(raw, &obj))
         return false;
-
-    const QByteArray jsonBytes = text.mid(start, end - start + 1).toUtf8();
-    const QJsonDocument doc = QJsonDocument::fromJson(jsonBytes);
-    if (!doc.isObject())
-        return false;
-
-    return extractSuggestionFromObject(doc.object(), out);
+    return extractSuggestionFromObject(obj, out);
 }
 
 bool AiNamer::parseAgyEnvelope(const QString &raw, AiSuggestion *out, QString *errorOut) {
@@ -1002,21 +1024,12 @@ bool AiNamer::parseAgyEnvelope(const QString &raw, AiSuggestion *out, QString *e
     if (agyEnvelopeHasError(raw, errorOut))
         return false;
 
-    const QString trimmed = raw.trimmed();
-    const int start = trimmed.indexOf(QLatin1Char('{'));
-    const int end = trimmed.lastIndexOf(QLatin1Char('}'));
-    if (start < 0 || end <= start) {
+    QJsonObject root;
+    if (!extractJsonObject(raw, &root)) {
         if (errorOut) *errorOut = QObject::tr("Could not parse AI metadata returned by agy.");
         return false;
     }
 
-    const QJsonDocument doc = QJsonDocument::fromJson(trimmed.mid(start, end - start + 1).toUtf8());
-    if (!doc.isObject()) {
-        if (errorOut) *errorOut = QObject::tr("Could not parse AI metadata returned by agy.");
-        return false;
-    }
-
-    const QJsonObject root = doc.object();
     if (root.value(QStringLiteral("structured_output")).isObject()) {
         if (extractSuggestionFromObject(root.value(QStringLiteral("structured_output")).toObject(), out))
             return true;
@@ -1036,10 +1049,7 @@ bool AiNamer::parseSplitJson(const QString &raw, int totalPages, QList<AiDocSpli
     if (!out || totalPages <= 0)
         return false;
 
-    QString text = raw.trimmed();
-    text.remove(QRegularExpression(QStringLiteral(R"re(^```(?:json)?\s*)re"), QRegularExpression::CaseInsensitiveOption));
-    text.remove(QRegularExpression(QStringLiteral(R"re(\s*```$)re")));
-
+    const QString text = stripCodeFences(raw);
     const int objStart = text.indexOf(QLatin1Char('{'));
     const int objEnd = text.lastIndexOf(QLatin1Char('}'));
     const int arrStart = text.indexOf(QLatin1Char('['));
@@ -1068,21 +1078,12 @@ bool AiNamer::parseAgySplitEnvelope(const QString &raw, int totalPages,
     if (agyEnvelopeHasError(raw, errorOut))
         return false;
 
-    const QString trimmed = raw.trimmed();
-    const int start = trimmed.indexOf(QLatin1Char('{'));
-    const int end = trimmed.lastIndexOf(QLatin1Char('}'));
-    if (start < 0 || end <= start) {
+    QJsonObject root;
+    if (!extractJsonObject(raw, &root)) {
         if (errorOut) *errorOut = QObject::tr("Could not parse document split JSON returned by agy.");
         return false;
     }
 
-    const QJsonDocument doc = QJsonDocument::fromJson(trimmed.mid(start, end - start + 1).toUtf8());
-    if (!doc.isObject()) {
-        if (errorOut) *errorOut = QObject::tr("Could not parse document split JSON returned by agy.");
-        return false;
-    }
-
-    const QJsonObject root = doc.object();
     if (root.value(QStringLiteral("structured_output")).isObject()) {
         const QJsonObject so = root.value(QStringLiteral("structured_output")).toObject();
         if (so.value(QStringLiteral("documents")).isArray() &&

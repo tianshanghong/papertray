@@ -50,6 +50,7 @@ public:
     static ScannerOptions parseDeviceOptions(const QString &output);
     static bool geometryForPageSize(const QString &pageSize, const ScannerOptions &opts,
                                     double *widthMmOut, double *heightMmOut);
+    static bool isEmptyFeederExit(int exitCode, const QString &stderrText);
 
 signals:
     void devicesDiscovered(const QList<ScannerDevice> &devices);

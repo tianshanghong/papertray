@@ -83,7 +83,7 @@ ScannerOptions Scanner::parseDeviceOptions(const QString &output) {
     ScannerOptions opts;
 
     // Parse --source <choices> [<default>]
-    const QRegularExpression sourceRe(
+    static const QRegularExpression sourceRe(
         QStringLiteral(R"re(--source\s+([^\[\r\n]+?)(?:\s+\[([^\]]+)\])?(?:\r?\n|$))re"));
     const auto sourceMatch = sourceRe.match(output);
     if (sourceMatch.hasMatch()) {
@@ -122,7 +122,7 @@ ScannerOptions Scanner::parseDeviceOptions(const QString &output) {
     }
 
     // Parse --mode <choices> [<default>]
-    const QRegularExpression modeRe(
+    static const QRegularExpression modeRe(
         QStringLiteral(R"re(--mode\s+([^\[\r\n]+?)(?:\s+\[([^\]]+)\])?(?:\r?\n|$))re"));
     const auto modeMatch = modeRe.match(output);
     if (modeMatch.hasMatch()) {
@@ -158,12 +158,14 @@ ScannerOptions Scanner::parseDeviceOptions(const QString &output) {
     }
 
     // Parse --resolution <spec> [<default>]
-    const QRegularExpression resRe(
+    static const QRegularExpression resRe(
         QStringLiteral(R"re(--resolution\s+([^\[\r\n]+?)(?:\s+\[([^\]]+)\])?(?:\r?\n|$))re"));
+    static const QRegularExpression dpiUnitRe(
+        QStringLiteral("dpi$"), QRegularExpression::CaseInsensitiveOption);
     const auto resMatch = resRe.match(output);
     if (resMatch.hasMatch()) {
         QString spec = resMatch.captured(1).trimmed();
-        spec.remove(QRegularExpression(QStringLiteral("dpi$"), QRegularExpression::CaseInsensitiveOption));
+        spec.remove(dpiUnitRe);
         QList<int> parsed;
         if (spec.contains(QLatin1Char('|'))) {
             for (const QString &token : spec.split(QLatin1Char('|'), Qt::SkipEmptyParts)) {
@@ -199,8 +201,8 @@ ScannerOptions Scanner::parseDeviceOptions(const QString &output) {
     }
 
     // Parse -x 0..215.9mm and -y 0..296.926mm geometry limits
-    const QRegularExpression xRe(QStringLiteral(R"re(-x\s+[\d.]+\.\.([\d.]+)mm)re"));
-    const QRegularExpression yRe(QStringLiteral(R"re(-y\s+[\d.]+\.\.([\d.]+)mm)re"));
+    static const QRegularExpression xRe(QStringLiteral(R"re(-x\s+[\d.]+\.\.([\d.]+)mm)re"));
+    static const QRegularExpression yRe(QStringLiteral(R"re(-y\s+[\d.]+\.\.([\d.]+)mm)re"));
     const auto xm = xRe.match(output);
     const auto ym = yRe.match(output);
     if (xm.hasMatch() && ym.hasMatch()) {
@@ -246,6 +248,23 @@ bool Scanner::geometryForPageSize(const QString &pageSize, const ScannerOptions 
     if (heightMmOut)
         *heightMmOut = h;
     return true;
+}
+
+bool Scanner::isEmptyFeederExit(int exitCode, const QString &stderrText) {
+    const QString lower = stderrText.toLower();
+    if (lower.contains(QStringLiteral("jam")) ||
+        lower.contains(QStringLiteral("cover")) ||
+        lower.contains(QStringLiteral("open"))) {
+        return false;
+    }
+    return exitCode == 7 ||
+           lower.contains(QStringLiteral("out of documents")) ||
+           lower.contains(QStringLiteral("no more documents")) ||
+           lower.contains(QStringLiteral("feeder is empty")) ||
+           lower.contains(QStringLiteral("feeder empty")) ||
+           lower.contains(QStringLiteral("adf is empty")) ||
+           lower.contains(QStringLiteral("adf empty")) ||
+           lower.contains(QStringLiteral("no document"));
 }
 
 void Scanner::discoverDevices(bool includeCameras) {
@@ -354,13 +373,16 @@ void Scanner::scanPages(const QString &deviceId, const QString &sourceOption, bo
         m_stdoutBuffer += QString::fromUtf8(m_scanProc->readAllStandardOutput());
         int nlIdx = -1;
         while ((nlIdx = m_stdoutBuffer.indexOf(QLatin1Char('\n'))) >= 0) {
-            const QString line = m_stdoutBuffer.left(nlIdx).trimmed();
+            const QString rawLine = m_stdoutBuffer.left(nlIdx).trimmed();
             m_stdoutBuffer.remove(0, nlIdx + 1);
-            if (!line.isEmpty()) {
+            if (!rawLine.isEmpty()) {
                 ++m_scannedCount;
                 emit scanProgress(tr("Scanning page %1...").arg(m_scannedCount));
-                if (m_scanUseAdf && QFileInfo::exists(line) && QFileInfo(line).size() > 0)
-                    emit pageScanned(line);
+                const QString resolved = QFileInfo(rawLine).isAbsolute()
+                                             ? rawLine
+                                             : QDir(m_scanOutputDir).filePath(rawLine);
+                if (m_scanUseAdf && QFileInfo::exists(resolved) && QFileInfo(resolved).size() > 0)
+                    emit pageScanned(resolved);
             }
         }
     });
@@ -372,10 +394,13 @@ void Scanner::scanPages(const QString &deviceId, const QString &sourceOption, bo
 
     connect(m_scanProc, &QProcess::finished, this, [this](int exitCode, QProcess::ExitStatus status) {
         if (!m_stdoutBuffer.trimmed().isEmpty()) {
-            const QString tail = m_stdoutBuffer.trimmed();
+            const QString rawTail = m_stdoutBuffer.trimmed();
             m_stdoutBuffer.clear();
-            if (m_scanUseAdf && QFileInfo::exists(tail) && QFileInfo(tail).size() > 0)
-                emit pageScanned(tail);
+            const QString resolvedTail = QFileInfo(rawTail).isAbsolute()
+                                             ? rawTail
+                                             : QDir(m_scanOutputDir).filePath(rawTail);
+            if (m_scanUseAdf && QFileInfo::exists(resolvedTail) && QFileInfo(resolvedTail).size() > 0)
+                emit pageScanned(resolvedTail);
         } else {
             m_stdoutBuffer.clear();
         }
@@ -398,16 +423,14 @@ void Scanner::scanPages(const QString &deviceId, const QString &sourceOption, bo
                     produced.append(fullPath);
             }
 
-            // SANE batch scanning exits with status 7 (SANE_STATUS_NO_DOCS) once the ADF empties.
-            const bool emptyFeederExit = exitCode == 7 ||
-                                         err.contains(QStringLiteral("out of documents"), Qt::CaseInsensitive) ||
-                                         err.contains(QStringLiteral("no more documents"), Qt::CaseInsensitive) ||
-                                         err.contains(QStringLiteral("document feeder"), Qt::CaseInsensitive);
-            if (!produced.isEmpty() && (exitCode == 0 || emptyFeederExit)) {
+            // SANE batch scanning exits with status 7 (SANE_STATUS_NO_DOCS) once the ADF empties,
+            // while jams or open covers must report the real hardware error instead.
+            const bool emptyFeeder = isEmptyFeederExit(exitCode, err);
+            if (!produced.isEmpty() && (exitCode == 0 || emptyFeeder)) {
                 emit scanCompleted(produced);
                 return;
             }
-            if (produced.isEmpty() && emptyFeederExit) {
+            if (produced.isEmpty() && emptyFeeder) {
                 emit scanFailed(tr("The automatic document feeder is empty."));
                 return;
             }

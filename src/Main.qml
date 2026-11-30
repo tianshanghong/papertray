@@ -83,7 +83,7 @@ ApplicationWindow {
     Shortcut {
         sequence: "S"
         context: Qt.ApplicationShortcut
-        enabled: !win.textInputActive && !settingsDialog.opened && !confirmDialog.opened && !win.helpVisible && backend.selectedPageIndex > 0
+        enabled: !backend.busy && !win.textInputActive && !settingsDialog.opened && !confirmDialog.opened && !win.helpVisible && backend.selectedPageIndex > 0
         onActivated: backend.toggleSplitAtPage(backend.selectedPageIndex)
     }
     Shortcut {
@@ -94,7 +94,7 @@ ApplicationWindow {
     Shortcut {
         sequence: "Ctrl+Return"
         context: Qt.ApplicationShortcut
-        enabled: !settingsDialog.opened && !confirmDialog.opened
+        enabled: !backend.busy && !settingsDialog.opened && !confirmDialog.opened && backend.pageCount > 0
         onActivated: {
             if (backend.documentCount > 1)
                 backend.archiveAllDocuments()
@@ -105,49 +105,49 @@ ApplicationWindow {
     Shortcut {
         sequence: "Ctrl+Shift+C"
         context: Qt.ApplicationShortcut
-        enabled: !settingsDialog.opened && !confirmDialog.opened && !win.helpVisible && backend.pageCount > 0
+        enabled: !backend.busy && !settingsDialog.opened && !confirmDialog.opened && !win.helpVisible && backend.pageCount > 0
         onActivated: backend.copyDocumentPdfToClipboard()
     }
     Shortcut {
         sequence: "Ctrl+Shift+S"
         context: Qt.ApplicationShortcut
-        enabled: !settingsDialog.opened && !confirmDialog.opened && !win.helpVisible && backend.pageCount > 0
+        enabled: !backend.busy && !settingsDialog.opened && !confirmDialog.opened && !win.helpVisible && backend.pageCount > 0
         onActivated: backend.saveDocumentPdfAs()
     }
     Shortcut {
         sequences: [StandardKey.Undo]
         context: Qt.ApplicationShortcut
-        enabled: !win.textInputActive
+        enabled: !backend.busy && !win.textInputActive && !settingsDialog.opened && !confirmDialog.opened
         onActivated: backend.undo()
     }
     Shortcut {
         sequences: [StandardKey.Redo]
         context: Qt.ApplicationShortcut
-        enabled: !win.textInputActive
+        enabled: !backend.busy && !win.textInputActive && !settingsDialog.opened && !confirmDialog.opened
         onActivated: backend.redo()
     }
     Shortcut {
         sequence: "["
         context: Qt.ApplicationShortcut
-        enabled: !win.textInputActive && !settingsDialog.opened && !confirmDialog.opened
+        enabled: !backend.busy && !win.textInputActive && !settingsDialog.opened && !confirmDialog.opened
         onActivated: backend.rotatePage(backend.selectedPageIndex, -90)
     }
     Shortcut {
         sequence: "]"
         context: Qt.ApplicationShortcut
-        enabled: !win.textInputActive && !settingsDialog.opened && !confirmDialog.opened
+        enabled: !backend.busy && !win.textInputActive && !settingsDialog.opened && !confirmDialog.opened
         onActivated: backend.rotatePage(backend.selectedPageIndex, 90)
     }
     Shortcut {
         sequence: "I"
         context: Qt.ApplicationShortcut
-        enabled: !win.textInputActive && !settingsDialog.opened && !confirmDialog.opened
+        enabled: !backend.busy && !win.textInputActive && !settingsDialog.opened && !confirmDialog.opened
         onActivated: backend.combineSides()
     }
     Shortcut {
         sequence: "D"
         context: Qt.ApplicationShortcut
-        enabled: !win.textInputActive && !settingsDialog.opened && !confirmDialog.opened && !win.helpVisible && backend.pageCount > 0
+        enabled: !backend.busy && !win.textInputActive && !settingsDialog.opened && !confirmDialog.opened && !win.helpVisible && backend.pageCount > 0
         onActivated: backend.autoDeskewPage(backend.selectedPageIndex)
     }
     Shortcut {
@@ -159,7 +159,7 @@ ApplicationWindow {
     Shortcut {
         sequences: [StandardKey.Delete, "Backspace"]
         context: Qt.ApplicationShortcut
-        enabled: !win.textInputActive && !settingsDialog.opened && !confirmDialog.opened
+        enabled: !backend.busy && !win.textInputActive && !settingsDialog.opened && !confirmDialog.opened
         onActivated: backend.deletePage(backend.selectedPageIndex)
     }
     Shortcut {

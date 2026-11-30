@@ -1,9 +1,11 @@
 #pragma once
 
+#include <QHash>
 #include <QList>
 #include <QProcessEnvironment>
 #include <QString>
 #include <QStringList>
+#include <functional>
 
 struct PageItem {
     int id = 0;
@@ -53,6 +55,13 @@ public:
 
     static bool assemblePdf(const QList<PageItem> &pages, const QString &outputPath,
                             QString *errorOut);
+    static bool buildDocumentPdf(const QList<PageItem> &pages, const QString &directSourcePdf,
+                                 bool doOcr, const OcrOptions &baseOcrOpts,
+                                 const QHash<QString, QString> &preOcrCache,
+                                 const QString &workPath, const QString &fileTag,
+                                 const std::function<void(const QString &)> &reportProgress,
+                                 QString *outPdfPath, bool *outIsOwnedTemp, QString *errorOut);
+    static QString preOcrCacheKey(const PageItem &page, const OcrOptions &opts);
     static bool mergePdfs(const QStringList &pdfPaths, const QString &outputPath,
                           QString *errorOut);
     static bool renderPdfPages(const QString &pdfPath, const QString &outputDir, int dpi,
@@ -62,6 +71,8 @@ public:
     static bool runOcr(const QString &inputPdf, const QString &outputPdf, const QString &lang,
                        bool clean, QString *errorOut, int jobs = 0);
 
+    static bool copyFileAtomically(const QString &srcPath, const QString &dstPath, bool overwrite,
+                                   QString *errorOut);
     static bool archiveFile(const QString &localPdfPath, const QString &destDir,
                             const QString &desiredFilename, QString *archivedLocationOut,
                             QString *errorOut, bool *authNeededOut = nullptr);

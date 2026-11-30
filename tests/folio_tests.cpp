@@ -5,6 +5,7 @@
 #include <QImage>
 #include <QMimeData>
 #include <QPainter>
+#include <QPdfWriter>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QtTest>
@@ -15,8 +16,10 @@
 #include "enhancer.h"
 #include "filepicker.h"
 #include "scanner.h"
+#include "settings.h"
 #include "theme.h"
 #include "translator.h"
+#include "workspace.h"
 
 class FakeFilePicker : public FilePicker {
     Q_OBJECT
@@ -1152,6 +1155,381 @@ private slots:
         QCOMPARE(backend.archiveDestination(), destDir.path());
         QCOMPARE(backend.selectedSubfolder(), QStringLiteral("Tax"));
         QVERIFY(backend.hasUnsavedWork());
+    }
+
+    void settingsMigrationClampingAndCorruptFallback()
+    {
+        QTemporaryDir dir;
+        const QString path = dir.filePath(QStringLiteral("settings.json"));
+
+        // Corrupt JSON must fall back cleanly to valid defaults.
+        write(path, "{ not valid json !!!");
+        FolioSettings s;
+        QVERIFY(!s.loadFromFile(path));
+        QCOMPARE(s.ocrEnabled, true);
+        QCOMPARE(s.ocrCleanMode, QStringLiteral("ocr"));
+        QCOMPARE(s.ocrOptimize, 1);
+        QCOMPARE(s.pageSize, QStringLiteral("Auto"));
+        QCOMPARE(s.scanDpi, 300);
+
+        // Legacy ocrClean=false migrates to ocrCleanMode="off" when ocrCleanMode is absent.
+        write(path, "{\"ocrClean\": false, \"ocrOptimize\": 99, \"defaultDpi\": -10, \"defaultEnhanceMode\": \"BW\"}");
+        QVERIFY(s.loadFromFile(path));
+        QCOMPARE(s.ocrCleanMode, QStringLiteral("off"));
+        QCOMPARE(s.ocrClean(), false);
+        QCOMPARE(s.ocrOptimize, 3);
+        QCOMPARE(s.scanDpi, 300);
+        QCOMPARE(s.defaultEnhanceMode, QStringLiteral("bw"));
+
+        // Out-of-range low optimize & invalid clean mode / enhance mode clamp cleanly.
+        write(path, "{\"ocrCleanMode\": \"bogus\", \"ocrOptimize\": -4, \"defaultEnhanceMode\": \"unknown\"}");
+        QVERIFY(s.loadFromFile(path));
+        QCOMPARE(s.ocrCleanMode, QStringLiteral("ocr"));
+        QCOMPARE(s.ocrOptimize, 0);
+        QCOMPARE(s.defaultEnhanceMode, QStringLiteral("none"));
+
+        // Recent senders deduplicate, promote to front, and stay capped at 12.
+        for (int i = 1; i <= 15; ++i)
+            s.recordRecentSender(QStringLiteral("Vendor %1").arg(i));
+        QCOMPARE(s.recentSenders.size(), 12);
+        QCOMPARE(s.recentSenders.first(), QStringLiteral("Vendor 15"));
+        s.recordRecentSender(QStringLiteral("  Vendor 10  "));
+        QCOMPARE(s.recentSenders.size(), 12);
+        QCOMPARE(s.recentSenders.first(), QStringLiteral("Vendor 10"));
+
+        // Atomic save leaves no temporary residue and round-trips cleanly.
+        s.ocrCleanMode = QStringLiteral("final");
+        QVERIFY(s.saveToFile(path));
+        QVERIFY(QDir(dir.path()).entryList({QStringLiteral("*.tmp")}, QDir::Files).isEmpty());
+        FolioSettings reloaded;
+        QVERIFY(reloaded.loadFromFile(path));
+        QCOMPARE(reloaded.ocrCleanMode, QStringLiteral("final"));
+        QCOMPARE(reloaded.recentSenders, s.recentSenders);
+    }
+
+    void workspaceAnchorDeletionMoveAndClearUndo()
+    {
+        QTemporaryDir dir;
+        Workspace ws;
+        const QString p1 = createSampleImage(dir.filePath(QStringLiteral("p1.png")), QStringLiteral("P1"));
+        const QString p2 = createSampleImage(dir.filePath(QStringLiteral("p2.png")), QStringLiteral("P2"));
+        const QString p3 = createSampleImage(dir.filePath(QStringLiteral("p3.png")), QStringLiteral("P3"));
+        const QList<PageItem> added = ws.appendImagePaths({p1, p2, p3}, 300, {});
+        QCOMPARE(added.size(), 3);
+
+        // Split into 3 separate documents with distinct metadata.
+        QVERIFY(ws.toggleSplitAtPage(1));
+        QVERIFY(ws.toggleSplitAtPage(2));
+        QCOMPARE(ws.documentCount(), 3);
+
+        ws.setSelectedPageIndex(0);
+        ws.activeDocMeta().title = QStringLiteral("First");
+        ws.setSelectedPageIndex(1);
+        ws.activeDocMeta().title = QStringLiteral("Second");
+        ws.setSelectedPageIndex(2);
+        ws.activeDocMeta().title = QStringLiteral("Third");
+
+        // Moving Doc1's anchor page (index 1) to index 0 must keep First and Second split.
+        QVERIFY(ws.movePage(1, 0));
+        QCOMPARE(ws.documentCount(), 3);
+        QCOMPARE(ws.pages().at(0).id, added.at(1).id);
+        QCOMPARE(ws.pages().at(1).id, added.at(0).id);
+        QVERIFY(ws.pages().at(1).startsNewDoc);
+        ws.setSelectedPageIndex(0);
+        QCOMPARE(ws.activeDocMeta().title, QStringLiteral("Second"));
+        ws.setSelectedPageIndex(1);
+        QCOMPARE(ws.activeDocMeta().title, QStringLiteral("First"));
+
+        // Deleting all pages one by one leaves zero pages, zero docs, and no dangling meta.
+        QVERIFY(ws.deletePage(0));
+        QVERIFY(ws.deletePage(0));
+        QVERIFY(ws.deletePage(0));
+        QVERIFY(ws.isEmpty());
+        QCOMPARE(ws.documentCount(), 0);
+        QCOMPARE(ws.activeDocAnchorId(), 0);
+
+        // Undo restores the last deleted page cleanly.
+        QVERIFY(ws.undo());
+        QCOMPARE(ws.pageCount(), 1);
+        QCOMPARE(ws.documentCount(), 1);
+        QCOMPARE(ws.activeDocMeta().title, QStringLiteral("Third"));
+    }
+
+    void scannerEmptyFeederVsJamAndErrorClassification()
+    {
+        QVERIFY(Scanner::isEmptyFeederExit(7, QString()));
+        QVERIFY(Scanner::isEmptyFeederExit(1, QStringLiteral("scanimage: sane_start: Document feeder out of documents")));
+        QVERIFY(Scanner::isEmptyFeederExit(7, QStringLiteral("scanimage: sane_start: ADF is empty")));
+
+        // Hardware faults must NOT be misclassified as a normal empty feeder even on exit 7.
+        QVERIFY(!Scanner::isEmptyFeederExit(7, QStringLiteral("scanimage: sane_start: Document feeder jammed")));
+        QVERIFY(!Scanner::isEmptyFeederExit(7, QStringLiteral("scanimage: sane_start: Cover open")));
+        QVERIFY(!Scanner::isEmptyFeederExit(7, QStringLiteral("scanimage: sane_start: Feeder is open")));
+        QVERIFY(!Scanner::isEmptyFeederExit(1, QStringLiteral("scanimage: open of device failed: Device busy")));
+    }
+
+    void archiverFilenameLengthClampAndAtomicCopy()
+    {
+        // Multi-byte CJK subject (> 300 UTF-8 bytes) must clamp under NAME_MAX without splitting codepoints.
+        const QString longCjkSubject = QString(90, QChar(0x6587)) + QString(30, QChar(0x6863));
+        const QString filename = Archiver::formatFilename(
+            QStringLiteral("{date}_{subject}_{sender}"),
+            QStringLiteral("2026-11-29"),
+            longCjkSubject,
+            QStringLiteral("Example Sender Corp"));
+        QVERIFY(filename.endsWith(QStringLiteral(".pdf")));
+        const QByteArray utf8 = filename.toUtf8();
+        QVERIFY(utf8.size() <= 200);
+        QCOMPARE(QString::fromUtf8(utf8), filename);
+        QVERIFY(!filename.contains(QChar::ReplacementCharacter));
+
+        // copyFileAtomically respects overwrite=false and overwrite=true cleanly without temp residue.
+        QTemporaryDir dir;
+        const QString src = dir.filePath(QStringLiteral("source.bin"));
+        const QString dst = dir.filePath(QStringLiteral("dest.bin"));
+        write(src, "NEW_BYTES");
+        write(dst, "OLD_BYTES");
+
+        QString err;
+        QVERIFY(!Archiver::copyFileAtomically(src, dst, false, &err));
+        QFile dstCheck(dst);
+        QVERIFY(dstCheck.open(QIODevice::ReadOnly));
+        QCOMPARE(dstCheck.readAll(), QByteArray("OLD_BYTES"));
+        dstCheck.close();
+
+        err.clear();
+        QVERIFY2(Archiver::copyFileAtomically(src, dst, true, &err), qPrintable(err));
+        QVERIFY(dstCheck.open(QIODevice::ReadOnly));
+        QCOMPARE(dstCheck.readAll(), QByteArray("NEW_BYTES"));
+        QVERIFY(QDir(dir.path()).entryList({QStringLiteral("*.tmp")}, QDir::Files).isEmpty());
+    }
+
+    void deskewCjkAndCoarseRotationAndAsyncWorkers()
+    {
+        QTemporaryDir cfgDir;
+        QTemporaryDir imgDir;
+
+        // Render synthetic tilted document with dense horizontal bars (simulates tilted text/CJK lines).
+        QImage base(700, 900, QImage::Format_RGB32);
+        base.fill(Qt::white);
+        {
+            QPainter p(&base);
+            p.translate(350, 450);
+            p.rotate(3.5);
+            p.setPen(Qt::NoPen);
+            p.setBrush(Qt::black);
+            for (int y = -300; y <= 300; y += 36)
+                p.drawRect(-220, y, 440, 10);
+            p.end();
+        }
+        const QString tiltedPath = imgDir.filePath(QStringLiteral("tilted.png"));
+        QVERIFY(base.save(tiltedPath, "PNG"));
+
+        // Coarse 90-degree rotated view (270 deg un-rotated buffer + 90 deg coarse rotation) should
+        // detect the same skew angle as the upright page.
+        const double angleBase = PageEnhancer::detectSkewAngle(base, 0);
+        QVERIFY(std::abs(angleBase) >= 1.5);
+        QImage rotated270 = base.transformed(QTransform().rotate(270));
+        const double angle90 = PageEnhancer::detectSkewAngle(rotated270, 90);
+        QVERIFY(std::abs(angle90) >= 1.5);
+        QVERIFY(std::abs(angle90 - angleBase) <= 1.0);
+
+        // Create a nearly blank page for removeBlankPages async test.
+        QImage blank(400, 520, QImage::Format_RGB32);
+        blank.fill(Qt::white);
+        const QString blankPath = imgDir.filePath(QStringLiteral("blank.png"));
+        QVERIFY(blank.save(blankPath, "PNG"));
+
+        FakeFilePicker picker;
+        Backend backend(cfgDir.path(), &picker);
+        backend.addPageImagesForTesting({tiltedPath, blankPath}, 300);
+        QCOMPARE(backend.pageCount(), 2);
+
+        // Async autoDeskewPage worker updates fine angle and supports Undo.
+        backend.autoDeskewPage(0);
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy(), 10000);
+        QVERIFY(std::abs(backend.selectedPageFineAngle()) >= 1.5);
+        backend.undo();
+        QVERIFY(std::abs(backend.selectedPageFineAngle()) < 0.05);
+
+        // PageImageProvider renders enhanced thumbnails and rejects bad IDs safely.
+        const int firstId = backend.pagesModel().first().toMap().value(QStringLiteral("id")).toInt();
+        QSize thumbSize;
+        const QImage renderedThumb = backend.imageProvider()->requestImage(
+            QStringLiteral("%1?rot=90&angle=-2.0&enh=bw&thumb=1").arg(firstId), &thumbSize, QSize());
+        QVERIFY(!renderedThumb.isNull());
+        QVERIFY(thumbSize.width() <= 360 && thumbSize.height() <= 360);
+        QVERIFY(backend.imageProvider()->requestImage(QStringLiteral("999999?rot=0"), nullptr, QSize()).isNull());
+        QVERIFY(backend.imageProvider()->requestImage(QStringLiteral("invalid"), nullptr, QSize()).isNull());
+
+        // Async removeBlankPages removes page 2 and supports Undo back to 2 pages.
+        backend.removeBlankPages();
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy(), 10000);
+        QCOMPARE(backend.pageCount(), 1);
+        backend.undo();
+        QCOMPARE(backend.pageCount(), 2);
+    }
+
+    void archiveBatchPartialFailureAndPartialPreOcrHit()
+    {
+        QTemporaryDir cfgDir;
+        QTemporaryDir destDir;
+        QTemporaryDir imgDir;
+        FakeFilePicker picker;
+        Backend backend(cfgDir.path(), &picker);
+        backend.saveSettings(destDir.path(), {}, "{date}_{title}", false, "eng", false,
+                             QStringLiteral("auto"), {}, {}, {}, false);
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy(), 5000);
+
+        const QString img1 = createSampleImage(imgDir.filePath(QStringLiteral("ok.png")), QStringLiteral("Doc One"));
+        const QString img2 = createSampleImage(imgDir.filePath(QStringLiteral("missing_later.png")), QStringLiteral("Doc Two"));
+        backend.addPageImagesForTesting({img1, img2}, 300);
+        backend.toggleSplitAtPage(1);
+
+        backend.selectDocument(0);
+        backend.setDateText(QStringLiteral("2026-11-29"));
+        backend.setSubject(QStringLiteral("Good Doc"));
+
+        backend.selectDocument(1);
+        backend.setDateText(QStringLiteral("2026-11-29"));
+        backend.setSubject(QStringLiteral("Broken Doc"));
+
+        // Delete page 2's backing image so Doc 1 archives while Doc 2 fails mid-batch.
+        QVERIFY(QFile::remove(img2));
+
+        backend.archiveAllDocuments();
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy(), 10000);
+
+        QVERIFY(QFileInfo::exists(QDir(destDir.path()).filePath(QStringLiteral("2026-11-29_Good Doc.pdf"))));
+        QVERIFY(!QFileInfo::exists(QDir(destDir.path()).filePath(QStringLiteral("2026-11-29_Broken Doc.pdf"))));
+        QVERIFY(backend.errorMessage().contains(QStringLiteral("1/2")));
+        QCOMPARE(backend.pageCount(), 1);
+        QCOMPARE(backend.documentCount(), 1);
+        QCOMPARE(backend.subject(), QStringLiteral("Broken Doc"));
+        QVERIFY(backend.hasUnsavedWork());
+
+        // Verify Archiver::buildDocumentPdf handles partial pre-OCR hit if ocrmypdf is installed.
+        if (!Archiver::findExecutable(QStringLiteral("ocrmypdf")).isEmpty()) {
+            const QString pA = createSampleImage(imgDir.filePath(QStringLiteral("preA.png")), QStringLiteral("Cached Page A"));
+            const QString pB = createSampleImage(imgDir.filePath(QStringLiteral("preB.png")), QStringLiteral("Uncached Page B"));
+            PageItem itemA{101, pA, 0, 300, false, 0.0, QStringLiteral("none")};
+            PageItem itemB{102, pB, 0, 300, false, 0.0, QStringLiteral("none")};
+
+            OcrOptions opts;
+            opts.language = QStringLiteral("eng");
+            opts.autoRotate = false;
+            opts.deskew = true;
+            opts.cleanMode = QStringLiteral("off");
+            opts.optimizeLevel = 0;
+
+            const QString cachedPdf = imgDir.filePath(QStringLiteral("cachedA.pdf"));
+            QString err;
+            QVERIFY2(Archiver::assemblePdf({itemA}, cachedPdf, &err), qPrintable(err));
+
+            QHash<QString, QString> cache;
+            cache.insert(Archiver::preOcrCacheKey(itemA, opts), cachedPdf);
+
+            QString outPdf;
+            bool owned = false;
+            QVERIFY2(Archiver::buildDocumentPdf({itemA, itemB}, QString(), true, opts, cache,
+                                                imgDir.path(), QStringLiteral("partial"), {},
+                                                &outPdf, &owned, &err),
+                     qPrintable(err));
+            QVERIFY(owned);
+            QVERIFY(QFileInfo(outPdf).size() > 0);
+            QFile::remove(outPdf);
+        }
+    }
+
+    void singlePassPdftotextSplitAndMalformedAiJson()
+    {
+        QTemporaryDir dir;
+        const QString pdfPath = dir.filePath(QStringLiteral("two_pages.pdf"));
+        {
+            QPdfWriter writer(pdfPath);
+            writer.setResolution(150);
+            writer.setPageSize(QPageSize(QPageSize::Letter));
+            QPainter p(&writer);
+            p.setFont(QFont(QStringLiteral("Sans"), 18));
+            p.drawText(QRect(80, 80, 1000, 200), Qt::AlignLeft | Qt::AlignTop | Qt::TextWordWrap,
+                       QStringLiteral("PAGE_ALPHA_01 Invoice statement for account holder verification summary"));
+            QVERIFY(writer.newPage());
+            p.drawText(QRect(80, 80, 1000, 200), Qt::AlignLeft | Qt::AlignTop | Qt::TextWordWrap,
+                       QStringLiteral("PAGE_BETA_02 Utility service billing statement for monthly electricity usage"));
+            p.end();
+        }
+
+        if (!Archiver::findExecutable(QStringLiteral("pdftotext")).isEmpty()) {
+            PageItem pg1{1, QString(), 0, 150, false, 0.0, QString()};
+            PageItem pg2{2, QString(), 0, 150, false, 0.0, QString()};
+            const QStringList texts = AiNamer::extractPagesTextParallel({pg1, pg2}, pdfPath, QStringLiteral("eng"));
+            QCOMPARE(texts.size(), 2);
+            QVERIFY(texts.at(0).contains(QStringLiteral("PAGE_ALPHA_01")));
+            QVERIFY(!texts.at(0).contains(QStringLiteral("PAGE_BETA_02")));
+            QVERIFY(texts.at(1).contains(QStringLiteral("PAGE_BETA_02")));
+            QVERIFY(!texts.at(1).contains(QStringLiteral("PAGE_ALPHA_01")));
+        }
+
+        // Malformed AI outputs and out-of-range split payloads must fail cleanly.
+        AiSuggestion s;
+        QVERIFY(!AiNamer::parseAiJson(QStringLiteral("Here is the answer without braces"), &s));
+        QVERIFY(!AiNamer::parseAiJson(QStringLiteral("```json\n{bad: json}\n```"), &s));
+        QVERIFY(!AiNamer::parseAiJson(QStringLiteral("{\"unknown\": true}"), &s));
+
+        QString err;
+        QVERIFY(!AiNamer::parseAgyEnvelope(QStringLiteral("{\"response\": \"no json inside\"}"), &s, &err));
+        QVERIFY(!err.isEmpty());
+
+        QList<AiDocSplit> splits;
+        QVERIFY(!AiNamer::parseSplitJson(QStringLiteral("[]"), 3, &splits));
+        QVERIFY(!AiNamer::parseSplitJson(QStringLiteral("{\"documents\": [{\"startPage\": 99, \"title\": \"X\"}]}"), 3, &splits));
+        QVERIFY(!AiNamer::parseSplitJson(QStringLiteral("{truncated"), 3, &splits));
+    }
+
+    void clipboardDotsInFilenameAndStagingPrune()
+    {
+        QTemporaryDir cfgDir;
+        QTemporaryDir destDir;
+        QTemporaryDir imgDir;
+        FakeFilePicker picker;
+        Backend backend(cfgDir.path(), &picker);
+        backend.saveSettings(destDir.path(), {}, "{date}_{subject}_{sender}", false, "eng", false,
+                             QStringLiteral("auto"), {}, {}, {}, false);
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy(), 5000);
+
+        // Pre-seed clipboard staging dir with 14 stale PDFs to verify 12-file pruning cap.
+        const QString clipDirPath = cfgDir.filePath(QStringLiteral("clipboard"));
+        QVERIFY(QDir().mkpath(clipDirPath));
+        for (int i = 0; i < 14; ++i) {
+            const QString f = QDir(clipDirPath).filePath(QStringLiteral("old_%1.pdf").arg(i, 2, 10, QLatin1Char('0')));
+            write(f, "%PDF-1.4\n");
+            QFile tf(f);
+            QVERIFY(tf.open(QIODevice::ReadWrite));
+            tf.setFileTime(QDateTime::currentDateTimeUtc().addSecs(-3600 + i * 10), QFileDevice::FileModificationTime);
+            tf.close();
+        }
+
+        const QString img = createSampleImage(imgDir.filePath(QStringLiteral("dot.png")), QStringLiteral("Dot Filename"));
+        backend.addPageImagesForTesting({img}, 300);
+        backend.setDateText(QStringLiteral("2026-11-29"));
+        backend.setSubject(QStringLiteral("v2.1 Statement"));
+        backend.setSender(QStringLiteral("U.S. Bank"));
+
+        backend.copyDocumentPdfToClipboard();
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy(), 10000);
+        QVERIFY2(backend.errorMessage().isEmpty(), qPrintable(backend.errorMessage()));
+
+        const QString expectedPath = QDir(clipDirPath).filePath(QStringLiteral("2026-11-29_v2.1 Statement_U.S. Bank.pdf"));
+        QVERIFY(QFileInfo::exists(expectedPath));
+        const QMimeData *mime = QGuiApplication::clipboard()->mimeData();
+        QVERIFY(mime != nullptr);
+        QCOMPARE(mime->text(), QFileInfo(expectedPath).absoluteFilePath());
+
+        // After keeping at most 12 previous files plus the newly staged file, <= 13 remain.
+        const QStringList remaining = QDir(clipDirPath).entryList({QStringLiteral("*.pdf")}, QDir::Files);
+        QVERIFY2(remaining.size() <= 13, qPrintable(QString::number(remaining.size())));
+        QVERIFY(remaining.contains(QStringLiteral("2026-11-29_v2.1 Statement_U.S. Bank.pdf")));
+        QVERIFY(!remaining.contains(QStringLiteral("old_00.pdf")));
     }
 
 private:

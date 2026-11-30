@@ -17,6 +17,9 @@
 #include <QTransform>
 #include <QUrl>
 
+#include <algorithm>
+#include <cmath>
+
 namespace {
 
 bool runCommand(const QString &program, const QStringList &args, int timeoutMs,
@@ -112,7 +115,7 @@ qint64 gioFileSize(const QString &gio, const QString &uri) {
                     10000, &out, &err)) {
         return -1;
     }
-    const QRegularExpression re(QStringLiteral(R"re(standard::size:\s*(\d+))re"));
+    static const QRegularExpression re(QStringLiteral(R"re(standard::size:\s*(\d+))re"));
     const auto m = re.match(out);
     return m.hasMatch() ? m.captured(1).toLongLong() : -1;
 }
@@ -191,9 +194,12 @@ QString Archiver::findExecutable(const QString &name) {
 }
 
 QString Archiver::sanitizeSegment(const QString &text) {
+    static const QRegularExpression illegalRe(QStringLiteral(R"re([\\/:*?"<>|\x00-\x1F])re"));
+    static const QRegularExpression wsRe(QStringLiteral(R"re(\s+)re"));
+
     QString clean = text;
-    clean.remove(QRegularExpression(QStringLiteral(R"re([\\/:*?"<>|\x00-\x1F])re")));
-    clean.replace(QRegularExpression(QStringLiteral(R"re(\s+)re")), QStringLiteral(" "));
+    clean.remove(illegalRe);
+    clean.replace(wsRe, QStringLiteral(" "));
     clean = clean.trimmed();
     while (clean.startsWith(QLatin1Char('.')))
         clean.remove(0, 1);
@@ -204,6 +210,11 @@ QString Archiver::sanitizeSegment(const QString &text) {
 
 QString Archiver::formatFilename(const QString &templateStr, const QString &date,
                                  const QString &subject, const QString &sender) {
+    static const QRegularExpression multiUnderRe(QStringLiteral(R"re(_{2,})re"));
+    static const QRegularExpression multiDashRe(QStringLiteral(R"re((\s*-\s*){2,})re"));
+    static const QRegularExpression trimEdgeRe(QStringLiteral(R"re(^[\s_-]+|[\s_-]+$)re"));
+    static const QRegularExpression trimTailRe(QStringLiteral(R"re([\s_-]+$)re"));
+
     QString tpl = templateStr.trimmed();
     if (tpl.isEmpty())
         tpl = QStringLiteral("{date}_{subject}_{sender}");
@@ -222,9 +233,20 @@ QString Archiver::formatFilename(const QString &templateStr, const QString &date
     out.replace(QStringLiteral("{party}"), sSender);
 
     // Collapse separators left behind when optional placeholders are empty.
-    out.replace(QRegularExpression(QStringLiteral(R"re(_{2,})re")), QStringLiteral("_"));
-    out.replace(QRegularExpression(QStringLiteral(R"re((\s*-\s*){2,})re")), QStringLiteral(" - "));
-    out.replace(QRegularExpression(QStringLiteral(R"re(^[\s_-]+|[\s_-]+$)re")), QString());
+    out.replace(multiUnderRe, QStringLiteral("_"));
+    out.replace(multiDashRe, QStringLiteral(" - "));
+    out.replace(trimEdgeRe, QString());
+
+    // Keep total filename comfortably under NAME_MAX (255 bytes) even with collision suffixes.
+    constexpr int kMaxStemUtf8Bytes = 180;
+    if (out.toUtf8().size() > kMaxStemUtf8Bytes) {
+        while (!out.isEmpty() && out.toUtf8().size() > kMaxStemUtf8Bytes) {
+            out.chop(1);
+            while (!out.isEmpty() && out.at(out.size() - 1).isHighSurrogate())
+                out.chop(1);
+        }
+        out.replace(trimTailRe, QString());
+    }
 
     // If both subject and sender are blank and only date remains, give a clean fallback word.
     if (out.isEmpty()) {
@@ -512,6 +534,161 @@ bool Archiver::assemblePdf(const QList<PageItem> &pages, const QString &outputPa
     return true;
 }
 
+QString Archiver::preOcrCacheKey(const PageItem &page, const OcrOptions &opts) {
+    const QString lang = opts.language.trimmed().isEmpty() ? QStringLiteral("default") : opts.language.trimmed();
+    const int angleTenths = qRound(PageEnhancer::clampFineAngle(page.fineAngle) * 10.0);
+    const QString enh = PageEnhancer::normalizeEnhanceMode(page.enhanceMode);
+    const QString clean = opts.cleanMode.trimmed().toLower();
+    const QString cleanNorm = (clean == QStringLiteral("off") || clean == QStringLiteral("none") ||
+                               clean == QStringLiteral("false"))
+                                  ? QStringLiteral("off")
+                                  : ((clean == QStringLiteral("final") || clean == QStringLiteral("clean-final"))
+                                         ? QStringLiteral("final")
+                                         : QStringLiteral("ocr"));
+    return QStringLiteral("%1:%2:%3:%4:%5:%6:%7:%8:%9")
+        .arg(page.id)
+        .arg(page.rotation)
+        .arg(angleTenths)
+        .arg(enh, lang)
+        .arg(opts.autoRotate ? 1 : 0)
+        .arg(opts.deskew ? 1 : 0)
+        .arg(cleanNorm)
+        .arg(qBound(0, opts.optimizeLevel, 3));
+}
+
+bool Archiver::buildDocumentPdf(const QList<PageItem> &pages, const QString &directSourcePdf,
+                                bool doOcr, const OcrOptions &baseOcrOpts,
+                                const QHash<QString, QString> &preOcrCache,
+                                const QString &workPath, const QString &fileTag,
+                                const std::function<void(const QString &)> &reportProgress,
+                                QString *outPdfPath, bool *outIsOwnedTemp, QString *errorOut) {
+    if (pages.isEmpty()) {
+        if (errorOut)
+            *errorOut = QObject::tr("There are no pages to archive.");
+        return false;
+    }
+
+    auto notify = [&](const QString &msg) {
+        if (reportProgress)
+            reportProgress(msg);
+    };
+
+    const bool hasVisualEdits = std::any_of(pages.cbegin(), pages.cend(), [](const PageItem &p) {
+        return ((p.rotation % 360) + 360) % 360 != 0 ||
+               std::abs(PageEnhancer::clampFineAngle(p.fineAngle)) >= 0.05 ||
+               PageEnhancer::normalizeEnhanceMode(p.enhanceMode) != QStringLiteral("none");
+    });
+
+    if (!doOcr) {
+        if (!hasVisualEdits && !directSourcePdf.isEmpty() && QFileInfo::exists(directSourcePdf)) {
+            *outPdfPath = directSourcePdf;
+            *outIsOwnedTemp = false;
+            return true;
+        }
+        const QString rawPdf = workPath + QStringLiteral("/assembled_%1.pdf").arg(fileTag);
+        if (!assemblePdf(pages, rawPdf, errorOut))
+            return false;
+        *outPdfPath = rawPdf;
+        *outIsOwnedTemp = true;
+        return true;
+    }
+
+    QStringList pageOcrPdfs;
+    QList<int> missingIndices;
+    pageOcrPdfs.reserve(pages.size());
+    for (int i = 0; i < pages.size(); ++i) {
+        OcrOptions pageOpts = baseOcrOpts;
+        pageOpts.deskew = baseOcrOpts.deskew && (std::abs(PageEnhancer::clampFineAngle(pages.at(i).fineAngle)) < 0.05);
+        const QString key = preOcrCacheKey(pages.at(i), pageOpts);
+        const QString cached = preOcrCache.value(key);
+        if (!cached.isEmpty() && QFileInfo::exists(cached) && QFileInfo(cached).size() > 0) {
+            pageOcrPdfs.append(cached);
+        } else {
+            pageOcrPdfs.append(QString());
+            missingIndices.append(i);
+        }
+    }
+
+    if (missingIndices.isEmpty()) {
+        notify(QObject::tr("Merging pre-OCR pages..."));
+        const QString mergedPdf = workPath + QStringLiteral("/merged_%1.pdf").arg(fileTag);
+        if (!mergePdfs(pageOcrPdfs, mergedPdf, errorOut))
+            return false;
+        *outPdfPath = mergedPdf;
+        *outIsOwnedTemp = true;
+        return true;
+    }
+
+    if (missingIndices.size() < pages.size()) {
+        QStringList ownedSinglePdfs;
+        for (int idx : missingIndices) {
+            notify(QObject::tr("Running OCR..."));
+            const PageItem &pg = pages.at(idx);
+            const QString pRaw = workPath + QStringLiteral("/part_raw_%1_%2.pdf").arg(fileTag).arg(idx);
+            const QString pOcr = workPath + QStringLiteral("/part_ocr_%1_%2.pdf").arg(fileTag).arg(idx);
+            if (!assemblePdf({pg}, pRaw, errorOut)) {
+                for (const QString &tmp : ownedSinglePdfs)
+                    QFile::remove(tmp);
+                return false;
+            }
+            OcrOptions pageOpts = baseOcrOpts;
+            pageOpts.deskew = baseOcrOpts.deskew && (std::abs(PageEnhancer::clampFineAngle(pg.fineAngle)) < 0.05);
+            pageOpts.jobs = 0;
+            const bool ocrOk = runOcr(pRaw, pOcr, pageOpts, errorOut);
+            QFile::remove(pRaw);
+            if (!ocrOk) {
+                QFile::remove(pOcr);
+                for (const QString &tmp : ownedSinglePdfs)
+                    QFile::remove(tmp);
+                return false;
+            }
+            ownedSinglePdfs.append(pOcr);
+            pageOcrPdfs[idx] = pOcr;
+        }
+        notify(QObject::tr("Merging pre-OCR pages..."));
+        const QString mergedPdf = workPath + QStringLiteral("/merged_%1.pdf").arg(fileTag);
+        const bool merged = mergePdfs(pageOcrPdfs, mergedPdf, errorOut);
+        for (const QString &tmp : ownedSinglePdfs)
+            QFile::remove(tmp);
+        if (!merged)
+            return false;
+        *outPdfPath = mergedPdf;
+        *outIsOwnedTemp = true;
+        return true;
+    }
+
+    // 0% pre-OCR cache hit: standard whole-document assemblePdf + runOcr.
+    QString srcPdf;
+    bool deleteSrc = false;
+    if (!hasVisualEdits && !directSourcePdf.isEmpty() && QFileInfo::exists(directSourcePdf)) {
+        srcPdf = directSourcePdf;
+    } else {
+        srcPdf = workPath + QStringLiteral("/assembled_%1.pdf").arg(fileTag);
+        if (!assemblePdf(pages, srcPdf, errorOut))
+            return false;
+        deleteSrc = true;
+    }
+
+    notify(QObject::tr("Running OCR..."));
+    const QString ocrPdf = workPath + QStringLiteral("/ocr_%1.pdf").arg(fileTag);
+    OcrOptions docOpts = baseOcrOpts;
+    const bool anyFineAngle = std::any_of(pages.cbegin(), pages.cend(), [](const PageItem &p) {
+        return std::abs(PageEnhancer::clampFineAngle(p.fineAngle)) >= 0.05;
+    });
+    docOpts.deskew = baseOcrOpts.deskew && !anyFineAngle;
+    docOpts.jobs = 0;
+    const bool ocrOk = runOcr(srcPdf, ocrPdf, docOpts, errorOut);
+    if (deleteSrc)
+        QFile::remove(srcPdf);
+    if (!ocrOk) {
+        QFile::remove(ocrPdf);
+        return false;
+    }
+    *outPdfPath = ocrPdf;
+    *outIsOwnedTemp = true;
+    return true;
+}
+
 bool Archiver::mergePdfs(const QStringList &pdfPaths, const QString &outputPath, QString *errorOut) {
     if (pdfPaths.isEmpty()) {
         if (errorOut) *errorOut = QObject::tr("No PDF pages to merge.");
@@ -645,12 +822,14 @@ bool Archiver::runOcr(const QString &inputPdf, const QString &outputPdf, const O
 
     QString out, err;
     if (!runCommand(ocrmypdf, args, 300000, &out, &err, nullptr, opts.jobs == 1 ? &env : nullptr)) {
+        QFile::remove(outputPdf);
         if (errorOut)
             *errorOut = err.isEmpty() ? QObject::tr("OCR processing failed.") : err;
         return false;
     }
 
     if (QFileInfo(outputPdf).size() <= 0) {
+        QFile::remove(outputPdf);
         if (errorOut)
             *errorOut = QObject::tr("OCR output file is empty.");
         return false;
@@ -665,6 +844,56 @@ bool Archiver::runOcr(const QString &inputPdf, const QString &outputPdf, const Q
     opts.cleanMode = clean ? QStringLiteral("ocr") : QStringLiteral("off");
     opts.jobs = jobs;
     return runOcr(inputPdf, outputPdf, opts, errorOut);
+}
+
+bool Archiver::copyFileAtomically(const QString &srcPath, const QString &dstPath, bool overwrite,
+                                    QString *errorOut) {
+    const QFileInfo srcInfo(srcPath);
+    if (!srcInfo.exists() || srcInfo.size() <= 0) {
+        if (errorOut)
+            *errorOut = QObject::tr("Source PDF is missing or empty.");
+        return false;
+    }
+
+    if (!overwrite && QFileInfo::exists(dstPath)) {
+        if (errorOut)
+            *errorOut = QObject::tr("Target file already exists at %1").arg(dstPath);
+        return false;
+    }
+
+    const QFileInfo targetInfo(dstPath);
+    if (!QDir().mkpath(targetInfo.absolutePath())) {
+        if (errorOut)
+            *errorOut = QObject::tr("Failed to create folder %1").arg(targetInfo.absolutePath());
+        return false;
+    }
+
+    const QString tempTarget = targetInfo.dir().filePath(QStringLiteral(".folio.tmp.%1.part")
+                                                             .arg(QDateTime::currentMSecsSinceEpoch()));
+    QFile::remove(tempTarget);
+    if (!QFile::copy(srcPath, tempTarget)) {
+        if (errorOut)
+            *errorOut = QObject::tr("Failed to write file to %1").arg(targetInfo.absolutePath());
+        return false;
+    }
+
+    if (QFileInfo(tempTarget).size() != srcInfo.size()) {
+        QFile::remove(tempTarget);
+        if (errorOut)
+            *errorOut = QObject::tr("Copied file size mismatch at %1").arg(dstPath);
+        return false;
+    }
+
+    if (overwrite)
+        QFile::remove(dstPath);
+
+    if (!QFile::rename(tempTarget, dstPath)) {
+        QFile::remove(tempTarget);
+        if (errorOut)
+            *errorOut = QObject::tr("Unable to finalize file at %1").arg(dstPath);
+        return false;
+    }
+    return true;
 }
 
 bool Archiver::archiveFile(const QString &localPdfPath, const QString &destDir,
@@ -733,29 +962,8 @@ bool Archiver::archiveFile(const QString &localPdfPath, const QString &destDir,
         }
     }
 
-    const QFileInfo targetInfo(targetPath);
-    const QString tempTarget = targetInfo.dir().filePath(QStringLiteral(".folio.tmp.%1.pdf")
-                                                             .arg(QDateTime::currentMSecsSinceEpoch()));
-    QFile::remove(tempTarget);
-    if (!QFile::copy(localPdfPath, tempTarget)) {
-        if (errorOut)
-            *errorOut = QObject::tr("Failed to write file to %1").arg(targetInfo.absolutePath());
+    if (!copyFileAtomically(localPdfPath, targetPath, false, errorOut))
         return false;
-    }
-
-    if (QFileInfo(tempTarget).size() != srcInfo.size()) {
-        QFile::remove(tempTarget);
-        if (errorOut)
-            *errorOut = QObject::tr("Copied file size mismatch at %1").arg(targetPath);
-        return false;
-    }
-
-    if (!QFile::rename(tempTarget, targetPath)) {
-        QFile::remove(tempTarget);
-        if (errorOut)
-            *errorOut = QObject::tr("Unable to finalize file at %1").arg(targetPath);
-        return false;
-    }
 
     if (archivedLocationOut)
         *archivedLocationOut = targetPath;

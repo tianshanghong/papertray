@@ -13,8 +13,10 @@ HEADERS += \
     src/filepicker.h \
     src/portalfilepicker.h \
     src/scanner.h \
+    src/settings.h \
     src/theme.h \
-    src/translator.h
+    src/translator.h \
+    src/workspace.h
 
 SOURCES += \
     src/main.cpp \
@@ -25,7 +27,9 @@ SOURCES += \
     src/enhancer.cpp \
     src/portalfilepicker.cpp \
     src/scanner.cpp \
+    src/settings.cpp \
     src/theme.cpp \
-    src/translator.cpp
+    src/translator.cpp \
+    src/workspace.cpp
 
 RESOURCES += src/resources.qrc
