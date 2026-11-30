@@ -2,7 +2,7 @@
 
 ![Folio](screenshot.png)
 
-Scan, OCR, name, and archive letters and contracts on [Omarchy](https://omarchy.org/).
+A fast, lightweight Linux desktop app and CLI to scan, enhance, OCR, AI-name, split, and archive paper letters, bills, and contracts.
 
 ## Features
 
@@ -10,11 +10,11 @@ Scan, OCR, name, and archive letters and contracts on [Omarchy](https://omarchy.
 - **Guided 2-step manual duplex**: Switch to **2-Sided** for single-sided ADF feeders — scan front pages, flip the stack, and follow the on-screen prompt to scan backs and interleave pages automatically (with reversed or forward stack order).
 - **Page preparation**: Drag-and-drop or import existing PDFs and images, preview pages, rotate, reorder, delete, and undo/redo (`Ctrl+Z` / `Ctrl+Shift+Z`).
 - **Scan enhancements**: Automatic and manual **Deskew** (slight tilt straightening, `-10°..+10°` with live preview slider), **Whiten Paper** (neutralizes gray/yellowed paper while preserving color stamps and ink), **Crisp B&W**, and smart **Blank Page Removal** (both manual and auto-skip during ADF scans), plus fine-grained `ocrmypdf` controls (`--rotate-pages`, `--deskew`, `--clean` / `--clean-final`, and compression level `0..3`).
-- **Fast non-blocking AI auto-naming**: Runs fast downscaled local preview OCR first (or `pdftotext` for existing PDFs), then automatically fills **Date**, **Title**, and **From / Party** in a non-blocking background worker after scanning/importing (or on demand via **✦ AI** / `Ctrl+G`). Uses fast low-reasoning models automatically (`gemini-3.8-flash-low` for `agy`, `-c model_reasoning_effort="low"` for `codex`, `haiku --effort low` for `claude`) alongside Ollama/OpenAI APIs, following Omarchy's Agents order, default agent, and active accounts.
+- **Fast non-blocking AI auto-naming**: Runs fast downscaled local preview OCR first (or `pdftotext` for existing PDFs), then automatically fills **Date**, **Title**, and **From / Party** in a non-blocking background worker after scanning/importing (or on demand via **✦ AI** / `Ctrl+G`). Uses fast low-reasoning models automatically (`gemini-3.8-flash-low` for `agy`, `-c model_reasoning_effort="low"` for `codex`, `haiku --effort low` for `claude`) alongside Ollama/OpenAI APIs (`Auto (System / Local)` detects installed CLIs, optional Omarchy Agents config, and local Ollama).
 - **Batch multi-letter splitting**: Load a whole stack of different letters in the ADF at once, then split manually (`S` / `✂` button) or with **✦ Split** (`Ctrl+Shift+G` — parallel preview OCR + single AI call to split and pre-fill every document). Each split document holds independent naming metadata and subfolder, and can be archived individually (**This Only**) or all at once (**Archive All PDFs**).
 - **Searchable PDF/A OCR**: Automatically deskews, rotates, cleans, and embeds multi-language OCR text layers using `ocrmypdf` — pre-running per page in the background after scanning/importing so archiving merges ready PDFs nearly instantaneously via `qpdf` / `pdfunite`.
 - **Local & SMB archiving, Clipboard Copy, & Save As**: Archive directly to any local directory or `smb://server/share/folder` (auto-mounting via `gio` and desktop keyring credentials), copy the generated PDF file directly to your clipboard (**Copy PDF** / `Ctrl+Shift+C`) to paste into any file manager folder, or export a one-off copy via **Save As...** (`Ctrl+Shift+S`).
-- **Omarchy native**: Live theme accent, Hyprland corner rounding, live language switching across Omarchy locales, and native `xdg-desktop-portal` file dialogs.
+- **Linux & Omarchy integration**: Runs cleanly on any Qt 6 / Wayland or X11 Linux desktop with standard `xdg-desktop-portal` file dialogs, and automatically integrates live theme accents, Hyprland corner rounding, language switching, and Agents configuration when running on [Omarchy](https://omarchy.org/).
 
 ## Keyboard Shortcuts
 
@@ -49,8 +49,8 @@ Open **Settings** (`Ctrl+,`) to configure:
 - **Default Subfolder**: Optional subfolder automatically selected on startup.
 - **Filename Template**: Defaults to `{date}_{subject}_{sender}` (supports `{date}`, `{title}` / `{subject}`, `{party}` / `{sender}`).
 - **Scan Enhancements**: Configure automatic deskewing, blank-page skipping during scan, and default tone enhancement (`Original`, `Whiten Paper`, or `Crisp B&W`).
-- **OCR & PDF Output**: Toggle OCR (PDF/A), configure Tesseract languages (e.g., `chi_sim+eng`), orientation auto-rotate (`90°/180°`), OCR deskew, background cleanup (`Off`, `OCR pass only`, `Clean final PDF`), and compression optimization (`0`–`3`).
-- **AI Auto-Naming**: Choose `Auto (Omarchy / Local)` (follows Omarchy's Agents panel order, default agent, and active accounts, plus local Ollama), `Antigravity CLI (agy)`, `Claude CLI`, `Codex CLI`, or any `OpenAI / Ollama API` endpoint and model.
+- **OCR & PDF Output**: Toggle OCR (PDF/A), configure Tesseract languages (e.g., `eng`, `deu+eng`, `chi_sim+eng`), orientation auto-rotate (`90°/180°`), OCR deskew, background cleanup (`Off`, `OCR pass only`, `Clean final PDF`), and compression optimization (`0`–`3`).
+- **AI Auto-Naming**: Choose `Auto (System / Local)` (uses installed CLIs, optional Omarchy Agents config, and local Ollama), `Antigravity CLI (agy)`, `Claude CLI`, `Codex CLI`, or any `OpenAI / Ollama API` endpoint and model.
 
 ## Headless CLI
 
@@ -69,8 +69,15 @@ folio skill install
 ```sh
 ./bin/build
 ./bin/test
-./bin/install
+./bin/install   # Arch Linux (builds and installs PKGBUILD)
 ```
+
+For non-Arch distros, build with `qmake6` (`./bin/build`) and install the `build/folio` binary alongside `pkgbuild/folio.desktop` and `pkgbuild/folio.svg`.
+
+### Dependencies
+
+- **Build & Runtime**: Qt 6 (`qt6-base`, `qt6-declarative`, `qt6-svg`), `sane` (`scanimage`), `poppler` (`pdftoppm` / `pdftotext` / `pdfunite`), `glib2` (`gio`), `xdg-desktop-portal`
+- **Optional (Recommended)**: `sane-airscan` (driverless eSCL/WSD network scanners), `ocrmypdf` & `tesseract` (searchable PDF/A OCR), `qpdf` (fast merging of pre-OCR pages), `gvfs-smb` (SMB/CIFS share mounting)
 
 ## License
 

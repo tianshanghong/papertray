@@ -53,7 +53,7 @@ void printUsage() {
         "    --subfolder <name>                Archive subfolder\n"
         "    --dest <path|smb://...>           Override archive destination\n"
         "    --ocr / --no-ocr                  Enable or disable OCR\n"
-        "    --lang <codes>                    Tesseract OCR languages (e.g. chi_sim+eng)\n"
+        "    --lang <codes>                    Tesseract OCR languages (e.g. eng, deu+eng)\n"
         "    --enhance <none|document|bw>      Page tone enhancement mode\n"
         "    --deskew / --no-deskew            Enable or disable auto-deskew\n"
         "    --skip-blank / --no-skip-blank    Skip blank pages when scanning\n"

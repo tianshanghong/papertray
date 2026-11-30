@@ -19,7 +19,7 @@ int main(int argc, char *argv[]) {
 
     QGuiApplication app(argc, argv);
     app.setApplicationName(QStringLiteral("folio"));
-    app.setApplicationVersion(QStringLiteral("0.5.1"));
+    app.setApplicationVersion(QStringLiteral("0.5.2"));
 
     if (headless)
         return runHeadlessCli(app);

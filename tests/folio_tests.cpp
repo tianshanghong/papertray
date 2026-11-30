@@ -72,11 +72,11 @@ private slots:
 
     void smbUriParsingAndJoining()
     {
-        const QString uri = QStringLiteral("smb://fileserver.local/shared/999 - Archive - 存档");
+        const QString uri = QStringLiteral("smb://fileserver.local/shared/Archive - 存档");
         QCOMPARE(Archiver::isSmbDestination(uri), true);
         QCOMPARE(Archiver::smbShareRoot(uri), QStringLiteral("smb://fileserver.local/shared"));
         QCOMPARE(Archiver::joinDestination(uri, QStringLiteral("Mail & Bills"), QStringLiteral("2026-11-29_Bill_Co.pdf")),
-                 QStringLiteral("smb://fileserver.local/shared/999%20-%20Archive%20-%20%E5%AD%98%E6%A1%A3/Mail%20&%20Bills/2026-11-29_Bill_Co.pdf"));
+                 QStringLiteral("smb://fileserver.local/shared/Archive%20-%20%E5%AD%98%E6%A1%A3/Mail%20&%20Bills/2026-11-29_Bill_Co.pdf"));
         QCOMPARE(Archiver::isSmbDestination(QStringLiteral("/home/user/Archive")), false);
         QCOMPARE(Archiver::joinDestination(QStringLiteral("/tmp/archive"), QStringLiteral("Letters"), QStringLiteral("a.pdf")),
                  QStringLiteral("/tmp/archive/Letters/a.pdf"));
@@ -1530,6 +1530,34 @@ private slots:
         QVERIFY2(remaining.size() <= 13, qPrintable(QString::number(remaining.size())));
         QVERIFY(remaining.contains(QStringLiteral("2026-11-29_v2.1 Statement_U.S. Bank.pdf")));
         QVERIFY(!remaining.contains(QStringLiteral("old_00.pdf")));
+    }
+
+    void defaultOcrLangMatchesSystemLocale()
+    {
+        const QStringList chiAndEng{QStringLiteral("chi_sim"), QStringLiteral("eng")};
+        QCOMPARE(Archiver::detectDefaultOcrLangForLocale(QStringLiteral("en_US"), chiAndEng),
+                 QStringLiteral("eng"));
+        QCOMPARE(Archiver::detectDefaultOcrLangForLocale(QStringLiteral("zh_CN"), chiAndEng),
+                 QStringLiteral("chi_sim+eng"));
+        QCOMPARE(Archiver::detectDefaultOcrLangForLocale(QStringLiteral("zh-CN.UTF-8"), chiAndEng),
+                 QStringLiteral("chi_sim+eng"));
+        QCOMPARE(Archiver::detectDefaultOcrLangForLocale(QStringLiteral("zh_TW"),
+                                                        {QStringLiteral("chi_tra"), QStringLiteral("eng")}),
+                 QStringLiteral("chi_tra+eng"));
+        QCOMPARE(Archiver::detectDefaultOcrLangForLocale(QStringLiteral("ja_JP"),
+                                                        {QStringLiteral("jpn"), QStringLiteral("eng")}),
+                 QStringLiteral("jpn+eng"));
+        QCOMPARE(Archiver::detectDefaultOcrLangForLocale(QStringLiteral("de_DE"),
+                                                        {QStringLiteral("eng")}),
+                 QStringLiteral("eng"));
+        QCOMPARE(Archiver::detectDefaultOcrLangForLocale(QStringLiteral("fr_FR"),
+                                                        {QStringLiteral("fra")}),
+                 QStringLiteral("fra"));
+        QCOMPARE(Archiver::detectDefaultOcrLangForLocale(QStringLiteral("en_US"),
+                                                        {QStringLiteral("deu")}),
+                 QStringLiteral("deu"));
+        QCOMPARE(Archiver::detectDefaultOcrLangForLocale(QStringLiteral("en_US"), {}),
+                 QStringLiteral("eng"));
     }
 
 private:

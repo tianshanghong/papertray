@@ -1,5 +1,5 @@
 pkgname=folio
-pkgver=0.5.1
+pkgver=0.5.2
 pkgrel=1
 pkgdesc='Scan, OCR, name, and archive letters and contracts'
 arch=('x86_64' 'aarch64')
@@ -7,7 +7,9 @@ license=('MIT')
 depends=('qt6-base' 'qt6-declarative' 'qt6-svg' 'qt6-wayland' 'xdg-desktop-portal' 'sane' 'poppler' 'glib2')
 optdepends=(
   'sane-airscan: Driverless AirScan (eSCL/WSD) network scanning'
+  'ocrmypdf: Searchable PDF/A OCR generation'
   'tesseract: OCR engine used by ocrmypdf'
+  'qpdf: Fast merging of pre-OCR pages'
   'gvfs-smb: SMB/CIFS network share archiving via gio'
 )
 makedepends=('gcc' 'make')

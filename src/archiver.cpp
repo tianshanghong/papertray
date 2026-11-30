@@ -6,6 +6,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QImage>
+#include <QLocale>
 #include <QPageLayout>
 #include <QPageSize>
 #include <QPainter>
@@ -179,8 +180,8 @@ QProcessEnvironment Archiver::enrichedEnvironment() {
         QStringLiteral("/usr/share/omarchy/bin"),
     };
     const QString current = env.value(QStringLiteral("PATH"));
-    QStringList parts = extra;
-    for (const QString &p : current.split(QLatin1Char(':'), Qt::SkipEmptyParts)) {
+    QStringList parts = current.split(QLatin1Char(':'), Qt::SkipEmptyParts);
+    for (const QString &p : extra) {
         if (!parts.contains(p))
             parts.append(p);
     }
@@ -337,15 +338,65 @@ QStringList Archiver::availableOcrLangs() {
     return langs;
 }
 
-QString Archiver::detectDefaultOcrLang() {
-    const QStringList langs = availableOcrLangs();
-    if (langs.contains(QStringLiteral("chi_sim")) && langs.contains(QStringLiteral("eng")))
-        return QStringLiteral("chi_sim+eng");
-    if (langs.contains(QStringLiteral("eng")))
+QString Archiver::detectDefaultOcrLangForLocale(const QString &localeName,
+                                                const QStringList &installedLangs) {
+    if (installedLangs.isEmpty())
         return QStringLiteral("eng");
-    if (!langs.isEmpty())
-        return langs.first();
-    return QStringLiteral("eng");
+
+    QString norm = localeName.trimmed().toLower();
+    norm.replace(QLatin1Char('-'), QLatin1Char('_'));
+    const int dotIdx = norm.indexOf(QLatin1Char('.'));
+    if (dotIdx >= 0)
+        norm.truncate(dotIdx);
+    const int atIdx = norm.indexOf(QLatin1Char('@'));
+    if (atIdx >= 0)
+        norm.truncate(atIdx);
+
+    struct LocaleLangMap {
+        const char *prefix;
+        const char *tessLang;
+    };
+    static constexpr LocaleLangMap kLocaleMap[] = {
+        {"zh_hant", "chi_tra"},
+        {"zh_tw", "chi_tra"},
+        {"zh_hk", "chi_tra"},
+        {"zh_mo", "chi_tra"},
+        {"zh", "chi_sim"},
+        {"ja", "jpn"},
+        {"ko", "kor"},
+        {"de", "deu"},
+        {"fr", "fra"},
+        {"es", "spa"},
+        {"pt", "por"},
+        {"da", "dan"},
+        {"ar", "ara"},
+        {"it", "ita"},
+        {"nl", "nld"},
+        {"ru", "rus"},
+        {"pl", "pol"},
+    };
+
+    QString primary;
+    for (const auto &entry : kLocaleMap) {
+        const QString p = QString::fromLatin1(entry.prefix);
+        if (norm == p || norm.startsWith(p + QLatin1Char('_'))) {
+            primary = QString::fromLatin1(entry.tessLang);
+            break;
+        }
+    }
+
+    if (!primary.isEmpty() && installedLangs.contains(primary)) {
+        return installedLangs.contains(QStringLiteral("eng"))
+                   ? primary + QStringLiteral("+eng")
+                   : primary;
+    }
+    if (installedLangs.contains(QStringLiteral("eng")))
+        return QStringLiteral("eng");
+    return installedLangs.first();
+}
+
+QString Archiver::detectDefaultOcrLang() {
+    return detectDefaultOcrLangForLocale(QLocale::system().name(), availableOcrLangs());
 }
 
 bool Archiver::ensureDestinationReady(const QString &dest, QString *errorOut, bool *authNeededOut) {

@@ -45,6 +45,8 @@ public:
 
     static QStringList availableOcrLangs();
     static QString detectDefaultOcrLang();
+    static QString detectDefaultOcrLangForLocale(const QString &localeName,
+                                                 const QStringList &installedLangs);
 
     static bool ensureDestinationReady(const QString &dest, QString *errorOut,
                                        bool *authNeededOut = nullptr);

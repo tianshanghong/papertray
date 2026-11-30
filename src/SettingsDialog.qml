@@ -279,8 +279,8 @@ Dialog {
                 id: ocrLangField
                 Layout.fillWidth: true
                 inputEnabled: ocrSwitch.checked
-                label: qsTr("OCR Languages (e.g. chi_sim+eng)")
-                placeholderText: "chi_sim+eng"
+                label: qsTr("OCR Languages (e.g. eng, deu+eng)")
+                placeholderText: "eng"
             }
 
             Flow {
@@ -403,7 +403,7 @@ Dialog {
                         model: {
                             var _l = translator.language
                             return [
-                                qsTr("Auto (Omarchy / Local)"),
+                                qsTr("Auto (System / Local)"),
                                 "Antigravity CLI (agy)",
                                 "Claude CLI",
                                 "Codex CLI",
@@ -428,7 +428,7 @@ Dialog {
             Label {
                 Layout.fillWidth: true
                 visible: dialog.selectedAiProvider === "auto"
-                text: qsTr("Follows Omarchy's Agents order, default agent, and active accounts, with local Ollama fallback.")
+                text: qsTr("Automatically uses installed AI CLIs (and Omarchy Agents config if present), with local Ollama fallback.")
                 font.pixelSize: 11
                 color: "#8b8c98"
                 wrapMode: Text.WordWrap
