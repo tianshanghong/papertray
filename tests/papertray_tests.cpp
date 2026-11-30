@@ -496,6 +496,20 @@ private slots:
         }
 
         {
+            const QByteArray payload =
+                "{"
+                "\"status\":\"SUCCESS\","
+                "\"response\":\"```json\\n{\\\"date\\\": \\\"2026-11-30\\\", \\\"title\\\": \\\"Monthly Statement\\\", \\\"party\\\": \\\"Harbor Bank\\\"}\\n```\\n{\\\"date\\\":\\\"2026-11-30\\\",\\\"title\\\":\\\"Monthly Statement\\\",\\\"party\\\":\\\"Harbor Bank\\\"}\\n\""
+                "}";
+            AiSuggestion s;
+            QString err;
+            QVERIFY2(AiNamer::parseAgyEnvelope(QString::fromUtf8(payload), &s, &err), qPrintable(err));
+            QCOMPARE(s.date, QStringLiteral("2026-11-30"));
+            QCOMPARE(s.title, QStringLiteral("Monthly Statement"));
+            QCOMPARE(s.party, QStringLiteral("Harbor Bank"));
+        }
+
+        {
             const QByteArray payload = "{\"status\":\"ERROR\",\"error\":\"quota exceeded\"}";
             AiSuggestion s;
             QString err;
@@ -522,6 +536,14 @@ private slots:
             "gemini-3.8-flash-low           Gemini 3.8 Flash (Low)\n"
             "claude-opus-5-5-low            Claude Opus 5.5 (Low)\n");
         QCOMPARE(AiNamer::pickFastAgyModel(agyList), QStringLiteral("gemini-3.8-flash-low"));
+
+        // Non-TTY stdout from `agy models` separates model ID and display label with TABs.
+        const QString tsvList = QStringLiteral(
+            "gemini-4-neon-high\tGemini 4 Neon (High)\n"
+            "gemini-3.8-flash-high\tGemini 3.8 Flash (High)\n"
+            "gemini-3.8-flash-low\tGemini 3.8 Flash (Low)\n"
+            "claude-opus-5-5-low\tClaude Opus 5.5 (Low)\n");
+        QCOMPARE(AiNamer::pickFastAgyModel(tsvList), QStringLiteral("gemini-3.8-flash-low"));
 
         const QString noFlash = QStringLiteral(
             "gemini-4-neon-high             Gemini 4 Neon (High)\n"
