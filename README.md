@@ -27,11 +27,15 @@ Built in C++17 & Qt 6 to bridge the gap between minimal utilities like Simple Sc
 
 ### Arch Linux / Omarchy
 
+Install directly from the verified release [`aur/PKGBUILD`](aur/PKGBUILD) (`makepkg` resolves dependencies and downloads the tagged source tarball automatically):
+
 ```sh
-yay -S papertray
+mkdir -p /tmp/papertray-pkg && cd /tmp/papertray-pkg
+curl -fsSLO https://raw.githubusercontent.com/tianshanghong/papertray/main/aur/PKGBUILD
+makepkg -si
 ```
 
-Or build and install from source:
+Or clone and install from source (ready-to-publish `aur/PKGBUILD` & `aur/.SRCINFO` are also included in the repo):
 
 ```sh
 git clone https://github.com/tianshanghong/papertray.git
