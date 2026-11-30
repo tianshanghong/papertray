@@ -57,8 +57,92 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
+  build-arch-x86_64:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: Build Arch x86_64 package (.pkg.tar.zst)
+        run: |
+          TAG_NAME="${{ inputs.tag || github.ref_name }}"
+          VERSION="${TAG_NAME#v}"
+          mkdir -p "$PWD/dist"
+          docker run --rm \
+            -e VERSION="$VERSION" \
+            -v "$PWD:/src:ro" \
+            -v "$PWD/dist:/out" \
+            archlinux:base-devel \
+            bash -euo pipefail -c '
+              pacman -Syu --noconfirm --needed \
+                qt6-base qt6-declarative qt6-svg qt6-wayland xdg-desktop-portal \
+                sane poppler glib2 qpdf tesseract tesseract-data-eng ttf-dejavu
+              sed -i -E "s/(^|[^!])\bdebug\b/\1!debug/g" /etc/makepkg.conf
+              rm -rf /tmp/papertray && mkdir -p /tmp/papertray
+              cp -a /src/. /tmp/papertray/
+              sed -i "s/^pkgver=.*/pkgver=${VERSION}/" /tmp/papertray/pkgbuild/PKGBUILD
+              useradd -m builder
+              chown -R builder:builder /tmp/papertray
+              su - builder -c "cd /tmp/papertray && ./bin/build && ./bin/test && cd pkgbuild && PKGEXT=.pkg.tar.zst makepkg -f --noconfirm"
+              cp /tmp/papertray/pkgbuild/papertray-*.pkg.tar.zst /out/
+              chmod a+r /out/papertray-*.pkg.tar.zst
+              pacman -U --noconfirm /out/papertray-*.pkg.tar.zst
+              papertray --version
+            '
+
+      - name: Upload Arch x86_64 package
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-arch-x86_64
+          path: dist/*.pkg.tar.zst
+          if-no-files-found: error
+
+  build-arch-aarch64:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: Build Arch ARM64 package (.pkg.tar.zst)
+        uses: uraimo/run-on-arch-action@v3
+        with:
+          arch: aarch64
+          distro: archarm_latest
+          githubToken: ${{ github.token }}
+          install: |
+            pacman-key --init
+            pacman-key --populate archlinuxarm
+            pacman -Syu --noconfirm --needed \
+              base-devel qt6-base qt6-declarative qt6-svg qt6-wayland xdg-desktop-portal \
+              sane poppler glib2 qpdf tesseract tesseract-data-eng ttf-dejavu zstd
+          run: |
+            set -euo pipefail
+            TAG_NAME="${{ inputs.tag || github.ref_name }}"
+            VERSION="${TAG_NAME#v}"
+            mkdir -p "$PWD/dist"
+            sed -i -E 's/(^|[^!])\bdebug\b/\1!debug/g' /etc/makepkg.conf
+            rm -rf /tmp/papertray && mkdir -p /tmp/papertray
+            cp -a "$PWD/." /tmp/papertray/
+            sed -i "s/^pkgver=.*/pkgver=${VERSION}/" /tmp/papertray/pkgbuild/PKGBUILD
+            useradd -m builder
+            chown -R builder:builder /tmp/papertray
+            su - builder -c "cd /tmp/papertray && ./bin/build && ./bin/test && cd pkgbuild && PKGEXT=.pkg.tar.zst makepkg -f --noconfirm"
+            cp /tmp/papertray/pkgbuild/papertray-*.pkg.tar.zst "$PWD/dist/"
+            chmod a+r "$PWD/dist"/papertray-*.pkg.tar.zst
+            pacman -U --noconfirm "$PWD/dist"/papertray-*.pkg.tar.zst
+            papertray --version
+
+      - name: Upload Arch ARM64 package
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-arch-aarch64
+          path: dist/*.pkg.tar.zst
+          if-no-files-found: error
+
   publish:
-    needs: build
+    needs: [build, build-arch-x86_64, build-arch-aarch64]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
