@@ -1,0 +1,27 @@
+pkgbase = papertray
+	pkgdesc = Scan, OCR, AI-name, and archive letters and contracts
+	pkgver = 0.5.7
+	pkgrel = 1
+	url = https://github.com/tianshanghong/papertray
+	arch = x86_64
+	arch = aarch64
+	license = MIT
+	makedepends = gcc
+	makedepends = make
+	depends = qt6-base
+	depends = qt6-declarative
+	depends = qt6-svg
+	depends = qt6-wayland
+	depends = xdg-desktop-portal
+	depends = sane
+	depends = poppler
+	depends = glib2
+	optdepends = sane-airscan: Driverless AirScan (eSCL/WSD) network scanning
+	optdepends = ocrmypdf: Searchable PDF/A OCR generation
+	optdepends = tesseract: OCR engine used by ocrmypdf
+	optdepends = qpdf: Fast merging of pre-OCR pages
+	optdepends = gvfs-smb: SMB/CIFS network share archiving via gio
+	source = papertray-0.5.7.tar.gz::https://github.com/tianshanghong/papertray/archive/refs/tags/v0.5.7.tar.gz
+	sha256sums = a2b4fb32361a8be3343acf1d6e723b2ab4d7fdda5d78e87e950832c76ea26fb4
+
+pkgname = papertray

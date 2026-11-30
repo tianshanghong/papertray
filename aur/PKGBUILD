@@ -1,0 +1,38 @@
+# Maintainer: Wei Wang <me@wwang.tech>
+pkgname=papertray
+pkgver=0.5.7
+pkgrel=1
+pkgdesc='Scan, OCR, AI-name, and archive letters and contracts'
+arch=('x86_64' 'aarch64')
+url='https://github.com/tianshanghong/papertray'
+license=('MIT')
+depends=('qt6-base' 'qt6-declarative' 'qt6-svg' 'qt6-wayland' 'xdg-desktop-portal' 'sane' 'poppler' 'glib2')
+optdepends=(
+  'sane-airscan: Driverless AirScan (eSCL/WSD) network scanning'
+  'ocrmypdf: Searchable PDF/A OCR generation'
+  'tesseract: OCR engine used by ocrmypdf'
+  'qpdf: Fast merging of pre-OCR pages'
+  'gvfs-smb: SMB/CIFS network share archiving via gio'
+)
+makedepends=('gcc' 'make')
+source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
+sha256sums=('a2b4fb32361a8be3343acf1d6e723b2ab4d7fdda5d78e87e950832c76ea26fb4')
+
+build() {
+  cd "$pkgname-$pkgver"
+  ./bin/build
+}
+
+check() {
+  cd "$pkgname-$pkgver"
+  ./bin/test
+}
+
+package() {
+  cd "$pkgname-$pkgver"
+  install -Dm755 build/papertray "$pkgdir/usr/bin/papertray"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
+  install -Dm644 pkgbuild/papertray.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/papertray.svg"
+  install -Dm644 pkgbuild/papertray.desktop "$pkgdir/usr/share/applications/papertray.desktop"
+}
