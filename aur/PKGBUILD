@@ -1,6 +1,6 @@
 # Maintainer: Wei Wang <me@wwang.tech>
 pkgname=papertray
-pkgver=0.5.7
+pkgver=0.5.8
 pkgrel=1
 pkgdesc='Scan, OCR, AI-name, and archive letters and contracts'
 arch=('x86_64' 'aarch64')
@@ -16,7 +16,7 @@ optdepends=(
 )
 makedepends=('gcc' 'make')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('a2b4fb32361a8be3343acf1d6e723b2ab4d7fdda5d78e87e950832c76ea26fb4')
+sha256sums=('c6e8a5c1b6d5784794348b6807a38c6e8e89b308cc0a81f7d22514177305031e')
 
 build() {
   cd "$pkgname-$pkgver"
