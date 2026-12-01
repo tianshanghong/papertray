@@ -3,6 +3,7 @@
 #include <QHash>
 #include <QList>
 #include <QProcessEnvironment>
+#include <QRectF>
 #include <QString>
 #include <QStringList>
 #include <functional>
@@ -15,6 +16,7 @@ struct PageItem {
     bool startsNewDoc = false;
     double fineAngle = 0.0;
     QString enhanceMode; // "", "none", "document", "bw"
+    QRectF cropRect;     // normalized 0..1 post-rotation/deskew rect; null = full page
 };
 
 struct OcrLanguageInfo {

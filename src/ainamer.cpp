@@ -805,7 +805,13 @@ QString AiNamer::pageOcrCacheKey(const PageItem &page, const QString &ocrLang) {
     const QString lang = ocrLang.trimmed().isEmpty() ? QStringLiteral("default") : ocrLang.trimmed();
     const int angleTenths = qRound(PageEnhancer::clampFineAngle(page.fineAngle) * 10.0);
     const QString enh = PageEnhancer::normalizeEnhanceMode(page.enhanceMode);
-    return QStringLiteral("%1:%2:%3:%4:%5").arg(page.id).arg(page.rotation).arg(angleTenths).arg(enh, lang);
+    const QString cropQuery = PageEnhancer::formatCropQuery(page.cropRect);
+    const QString cropTag = cropQuery.isEmpty() ? QStringLiteral("full") : cropQuery;
+    return QStringLiteral("%1:%2:%3:%4:%5:%6")
+        .arg(page.id)
+        .arg(page.rotation)
+        .arg(angleTenths)
+        .arg(enh, lang, cropTag);
 }
 
 QString AiNamer::extractPageText(const PageItem &page, const QString &ocrLang, QString *errorOut) {
@@ -821,7 +827,7 @@ QString AiNamer::extractPageText(const PageItem &page, const QString &ocrLang, Q
         return {};
     }
 
-    img = PageEnhancer::applyEnhancements(img, page.rotation, page.fineAngle, page.enhanceMode);
+    img = PageEnhancer::applyEnhancements(img, page.rotation, page.fineAngle, page.enhanceMode, page.cropRect);
 
     // Downscale high-DPI archival scans to ~150 DPI and convert to grayscale in memory for fast preview OCR.
     if (qMax(img.width(), img.height()) > 1600)

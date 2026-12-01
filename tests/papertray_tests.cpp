@@ -173,8 +173,8 @@ private slots:
         const QString img2 = createSampleImage(imgDir.filePath("scan2.png"), "Signature");
 
         QList<PageItem> pages{
-            {1, img1, 0, 300, false, 0.0, {}},
-            {2, img2, 90, 300, false, 0.0, {}},
+            {1, img1, 0, 300, false, 0.0, {}, {}},
+            {2, img2, 90, 300, false, 0.0, {}, {}},
         };
         const QString assembledPdf = imgDir.filePath("assembled.pdf");
         QString err;
@@ -768,8 +768,8 @@ private slots:
         const QString pdf2 = dir.filePath(QStringLiteral("p2.pdf"));
 
         QString err;
-        QVERIFY2(Archiver::assemblePdf({{1, img1, 0, 300, false, 0.0, {}}}, pdf1, &err), qPrintable(err));
-        QVERIFY2(Archiver::assemblePdf({{2, img2, 0, 300, false, 0.0, {}}}, pdf2, &err), qPrintable(err));
+        QVERIFY2(Archiver::assemblePdf({{1, img1, 0, 300, false, 0.0, {}, {}}}, pdf1, &err), qPrintable(err));
+        QVERIFY2(Archiver::assemblePdf({{2, img2, 0, 300, false, 0.0, {}, {}}}, pdf2, &err), qPrintable(err));
 
         const QString singleMerged = dir.filePath(QStringLiteral("single_out.pdf"));
         QVERIFY2(Archiver::mergePdfs({pdf1}, singleMerged, &err), qPrintable(err));
@@ -787,7 +787,7 @@ private slots:
 
     void preOcrCacheKeyInvalidation()
     {
-        PageItem p{7, QStringLiteral("/tmp/p.png"), 0, 300, false, 0.0, {}};
+        PageItem p{7, QStringLiteral("/tmp/p.png"), 0, 300, false, 0.0, {}, {}};
         const QString base = Backend::preOcrCacheKey(p, QStringLiteral("eng"), true);
 
         PageItem rotated = p;
@@ -843,8 +843,8 @@ private slots:
         const QString cachedPdf1 = preOcrDir.filePath(QStringLiteral("c1.pdf"));
         const QString cachedPdf2 = preOcrDir.filePath(QStringLiteral("c2.pdf"));
         QString err;
-        QVERIFY2(Archiver::assemblePdf({{id1, img1, 0, 300, false, 0.0, {}}}, cachedPdf1, &err), qPrintable(err));
-        QVERIFY2(Archiver::assemblePdf({{id2, img2, 0, 300, false, 0.0, {}}}, cachedPdf2, &err), qPrintable(err));
+        QVERIFY2(Archiver::assemblePdf({{id1, img1, 0, 300, false, 0.0, {}, {}}}, cachedPdf1, &err), qPrintable(err));
+        QVERIFY2(Archiver::assemblePdf({{id2, img2, 0, 300, false, 0.0, {}, {}}}, cachedPdf2, &err), qPrintable(err));
 
         backend.setPreOcrPdfForTesting(id1, cachedPdf1);
         QCOMPARE(backend.preOcrReadyCount(), 1);
@@ -1065,7 +1065,7 @@ private slots:
         QCOMPARE(reloaded.ocrClean(), true);
         QCOMPARE(reloaded.ocrOptimize(), 2);
 
-        PageItem p{9, QStringLiteral("/tmp/p9.png"), 0, 300, false, 0.0, QStringLiteral("none")};
+        PageItem p{9, QStringLiteral("/tmp/p9.png"), 0, 300, false, 0.0, QStringLiteral("none"), {}};
         OcrOptions opts;
         opts.language = QStringLiteral("eng");
         opts.autoRotate = true;
@@ -1434,8 +1434,8 @@ private slots:
         if (!Archiver::findExecutable(QStringLiteral("ocrmypdf")).isEmpty()) {
             const QString pA = createSampleImage(imgDir.filePath(QStringLiteral("preA.png")), QStringLiteral("Cached Page A"));
             const QString pB = createSampleImage(imgDir.filePath(QStringLiteral("preB.png")), QStringLiteral("Uncached Page B"));
-            PageItem itemA{101, pA, 0, 300, false, 0.0, QStringLiteral("none")};
-            PageItem itemB{102, pB, 0, 300, false, 0.0, QStringLiteral("none")};
+            PageItem itemA{101, pA, 0, 300, false, 0.0, QStringLiteral("none"), {}};
+            PageItem itemB{102, pB, 0, 300, false, 0.0, QStringLiteral("none"), {}};
 
             OcrOptions opts;
             opts.language = QStringLiteral("eng");
@@ -1482,8 +1482,8 @@ private slots:
         }
 
         if (!Archiver::findExecutable(QStringLiteral("pdftotext")).isEmpty()) {
-            PageItem pg1{1, QString(), 0, 150, false, 0.0, QString()};
-            PageItem pg2{2, QString(), 0, 150, false, 0.0, QString()};
+            PageItem pg1{1, QString(), 0, 150, false, 0.0, QString(), {}};
+            PageItem pg2{2, QString(), 0, 150, false, 0.0, QString(), {}};
             const QStringList texts = AiNamer::extractPagesTextParallel({pg1, pg2}, pdfPath, QStringLiteral("eng"));
             QCOMPARE(texts.size(), 2);
             QVERIFY(texts.at(0).contains(QStringLiteral("PAGE_ALPHA_01")));
@@ -1710,6 +1710,400 @@ private slots:
                  QStringLiteral("~/Documents/Archive"));
         QCOMPARE(Archiver::displayDestination(QStringLiteral("/srv/archive")),
                  QStringLiteral("/srv/archive"));
+    }
+
+    void cropRectNormalizationAndRotation()
+    {
+        QVERIFY(!PageEnhancer::hasCrop(QRectF()));
+        QVERIFY(!PageEnhancer::hasCrop(QRectF(0.0, 0.0, 1.0, 1.0)));
+        QVERIFY(!PageEnhancer::hasCrop(QRectF(0.001, 0.001, 0.998, 0.998)));
+        QVERIFY(!PageEnhancer::hasCrop(QRectF(0.2, 0.2, 0.0, 0.5)));
+
+        const QRectF clamped = PageEnhancer::normalizeCropRect(QRectF(-0.2, -0.1, 0.5, 0.5));
+        QCOMPARE(clamped, QRectF(0.0, 0.0, 0.3, 0.4));
+
+        const QRectF minSpan = PageEnhancer::normalizeCropRect(QRectF(0.99, 0.5, 0.005, 0.01));
+        QVERIFY(PageEnhancer::hasCrop(minSpan));
+        QVERIFY(minSpan.width() >= 0.0299);
+        QVERIFY(minSpan.height() >= 0.0299);
+        QVERIFY(minSpan.right() <= 1.0001);
+
+        const QString encoded = PageEnhancer::formatCropQuery(QRectF(0.125, 0.25, 0.5, 0.375));
+        QCOMPARE(encoded, QStringLiteral("0.1250,0.2500,0.5000,0.3750"));
+        QCOMPARE(PageEnhancer::parseCropQuery(encoded), QRectF(0.125, 0.25, 0.5, 0.375));
+        QVERIFY(PageEnhancer::parseCropQuery(QStringLiteral("none")).isNull());
+        QVERIFY(PageEnhancer::parseCropQuery(QStringLiteral("bad")).isNull());
+
+        const QRectF orig(0.1, 0.2, 0.5, 0.3);
+        const QRectF cw = PageEnhancer::rotateCropRect(orig, 90);
+        QVERIFY(std::abs(cw.x() - 0.5) < 0.001);
+        QVERIFY(std::abs(cw.y() - 0.1) < 0.001);
+        QVERIFY(std::abs(cw.width() - 0.3) < 0.001);
+        QVERIFY(std::abs(cw.height() - 0.5) < 0.001);
+
+        const QRectF roundTrip = PageEnhancer::rotateCropRect(cw, -90);
+        QVERIFY(std::abs(roundTrip.x() - orig.x()) < 0.001);
+        QVERIFY(std::abs(roundTrip.y() - orig.y()) < 0.001);
+        QVERIFY(std::abs(roundTrip.width() - orig.width()) < 0.001);
+        QVERIFY(std::abs(roundTrip.height() - orig.height()) < 0.001);
+
+        const QRectF rot180 = PageEnhancer::rotateCropRect(orig, 180);
+        QVERIFY(std::abs(rot180.x() - 0.4) < 0.001);
+        QVERIFY(std::abs(rot180.y() - 0.5) < 0.001);
+        QCOMPARE(rot180.width(), 0.5);
+        QCOMPARE(rot180.height(), 0.3);
+    }
+
+    void autoCropDarkAndWhiteBedAndFullPageGuard()
+    {
+        // Case 1: Envelope placed in top-left corner on a dark scanner lid.
+        {
+            QImage img(850, 1100, QImage::Format_RGB32);
+            img.fill(QColor(38, 38, 38));
+            QPainter p(&img);
+            p.fillRect(0, 0, 450, 220, QColor(255, 252, 248));
+            p.setPen(QColor(30, 30, 30));
+            p.fillRect(140, 80, 180, 12, QColor(25, 25, 25));
+            p.fillRect(140, 105, 140, 12, QColor(25, 25, 25));
+            p.end();
+
+            const QRectF crop = PageEnhancer::detectAutoCropRect(img, 0, 0.0, 100);
+            QVERIFY2(!crop.isNull(), "Expected dark-bed envelope crop");
+            QVERIFY(crop.x() <= 0.02);
+            QVERIFY(crop.y() <= 0.02);
+            QVERIFY2(crop.width() >= 0.50 && crop.width() <= 0.60, qPrintable(QString::number(crop.width())));
+            QVERIFY2(crop.height() >= 0.19 && crop.height() <= 0.28, qPrintable(QString::number(crop.height())));
+        }
+
+        // Case 2a: Manila envelope on a bright white flatbed lid.
+        {
+            QImage img(850, 1100, QImage::Format_RGB32);
+            img.fill(QColor(252, 252, 252));
+            QPainter p(&img);
+            p.fillRect(40, 50, 420, 230, QColor(232, 212, 172));
+            p.fillRect(160, 130, 180, 14, QColor(30, 30, 30));
+            p.end();
+
+            const QRectF crop = PageEnhancer::detectAutoCropRect(img, 0, 0.0, 100);
+            QVERIFY2(!crop.isNull(), "Expected white-bed manila envelope crop");
+            QVERIFY(crop.x() <= 0.06);
+            QVERIFY(crop.y() <= 0.06);
+            QVERIFY(crop.right() <= 0.65);
+            QVERIFY(crop.bottom() <= 0.40);
+        }
+
+        // Case 2b: White envelope with faint seam shadow + address on white flatbed lid.
+        {
+            QImage img(850, 1100, QImage::Format_RGB32);
+            img.fill(QColor(252, 252, 252));
+            QPainter p(&img);
+            p.setPen(QPen(QColor(208, 208, 208), 4));
+            p.drawRect(0, 0, 420, 200);
+            p.fillRect(120, 75, 190, 12, QColor(25, 25, 25));
+            p.fillRect(120, 98, 160, 12, QColor(25, 25, 25));
+            p.end();
+
+            const QRectF crop = PageEnhancer::detectAutoCropRect(img, 0, 0.0, 100);
+            QVERIFY2(!crop.isNull(), "Expected white-bed seamed envelope crop");
+            QVERIFY(crop.width() < 0.70);
+            QVERIFY(crop.height() < 0.35);
+        }
+
+        // Case 2c: Colored envelope flush top-left on white flatbed with 2mm gray bezel & right-margin dust.
+        {
+            QImage img(850, 1169, QImage::Format_RGB32);
+            img.fill(QColor(254, 254, 254));
+            QPainter p(&img);
+            p.fillRect(0, 0, 850, 8, QColor(136, 136, 136));
+            p.fillRect(842, 0, 8, 1169, QColor(136, 136, 136));
+            p.fillRect(0, 0, 630, 430, QColor(130, 184, 108));
+            p.fillRect(520, 40, 70, 80, Qt::white);
+            p.fillRect(180, 180, 220, 16, QColor(30, 30, 30));
+            p.fillRect(740, 200, 4, 4, QColor(220, 220, 220));
+            p.fillRect(780, 320, 4, 4, QColor(210, 210, 210));
+            p.end();
+
+            const QRectF crop = PageEnhancer::detectAutoCropRect(img, 0, 0.0, 100);
+            QVERIFY2(!crop.isNull(), "Expected tight crop on colored envelope with bezel/dust");
+            QVERIFY2(crop.x() <= 0.005 && crop.y() <= 0.005,
+                     qPrintable(QString("Top-left flush broken: %1,%2").arg(crop.x()).arg(crop.y())));
+            QVERIFY2(crop.width() >= 0.73 && crop.width() <= 0.79,
+                     qPrintable(QString("Width wrong: %1").arg(crop.width())));
+            QVERIFY2(crop.height() >= 0.36 && crop.height() <= 0.41,
+                     qPrintable(QString("Height wrong: %1").arg(crop.height())));
+        }
+
+        // Case 3: Standard full-page Letter document with 1-inch margins must NOT over-crop.
+        {
+            QImage img(850, 1100, QImage::Format_RGB32);
+            img.fill(QColor(252, 252, 252));
+            QPainter p(&img);
+            for (int y = 100; y <= 980; y += 36)
+                p.fillRect(100, y, 650, 12, QColor(28, 28, 28));
+            p.end();
+
+            const QRectF crop = PageEnhancer::detectAutoCropRect(img, 0, 0.0, 100);
+            QVERIFY2(crop.isNull(), qPrintable(QStringLiteral("Full page unexpectedly cropped: %1").arg(PageEnhancer::formatCropQuery(crop))));
+        }
+    }
+
+    void cropPipelineEnhancementPdfSizeAndUndo()
+    {
+        QTemporaryDir cfgDir;
+        QTemporaryDir workDir;
+
+        // 1. Yellowed envelope on a dark scanner lid: crop before whitening must produce crisp white background.
+        QImage darkLidScan(1000, 1200, QImage::Format_RGB32);
+        darkLidScan.fill(QColor(20, 20, 20));
+        {
+            QPainter p(&darkLidScan);
+            p.fillRect(0, 0, 500, 300, QColor(222, 215, 197));
+            p.fillRect(120, 110, 200, 24, QColor(30, 30, 30));
+            p.end();
+        }
+        const QRectF crop(0.0, 0.0, 0.5, 0.25);
+        const QImage processed = PageEnhancer::applyEnhancements(darkLidScan, 0, 0.0, QStringLiteral("document"), crop);
+        QCOMPARE(processed.size(), QSize(500, 300));
+        const QColor bgPx = processed.pixelColor(20, 20);
+        QVERIFY2(bgPx.red() >= 245 && bgPx.green() >= 245 && bgPx.blue() >= 245,
+                 qPrintable(QString("Cropped whitened bg too dark: %1,%2,%3").arg(bgPx.red()).arg(bgPx.green()).arg(bgPx.blue())));
+
+        // 2. Landscape #10 Envelope crop produces exact landscape PDF MediaBox (9.5 x 4.125 in -> 684 x 297 pt).
+        const QString envSourcePath = workDir.filePath(QStringLiteral("env_bed.png"));
+        QImage bed200dpi(2200, 2400, QImage::Format_RGB32);
+        bed200dpi.fill(Qt::white);
+        bed200dpi.save(envSourcePath, "PNG");
+
+        PageItem envItem;
+        envItem.id = 42;
+        envItem.imagePath = envSourcePath;
+        envItem.dpi = 200;
+        envItem.cropRect = QRectF(0.0, 0.0, 1900.0 / 2200.0, 825.0 / 2400.0);
+
+        const QString envPdfPath = workDir.filePath(QStringLiteral("envelope.pdf"));
+        QString err;
+        QVERIFY2(Archiver::assemblePdf({envItem}, envPdfPath, &err), qPrintable(err));
+
+        QFile pdfFile(envPdfPath);
+        QVERIFY(pdfFile.open(QIODevice::ReadOnly));
+        const QString pdfAscii = QString::fromLatin1(pdfFile.readAll());
+        const QRegularExpression mbRe(QStringLiteral(R"(/MediaBox\s*\[\s*0\s+0\s+([0-9.]+)\s+([0-9.]+)\s*\])"));
+        const QRegularExpressionMatch mbMatch = mbRe.match(pdfAscii);
+        QVERIFY2(mbMatch.hasMatch(), "MediaBox not found in generated PDF");
+        const double ptW = mbMatch.captured(1).toDouble();
+        const double ptH = mbMatch.captured(2).toDouble();
+        QVERIFY2(ptW > ptH && std::abs(ptW - 684.0) < 3.0 && std::abs(ptH - 297.0) < 3.0,
+                 qPrintable(QString("Unexpected MediaBox: %1 x %2").arg(ptW).arg(ptH)));
+
+        // 3. buildDocumentPdf must NOT bypass cropping when directSourcePdf is present.
+        const QString sourcePdf = workDir.filePath(QStringLiteral("src_letter.pdf"));
+        {
+            QPdfWriter writer(sourcePdf);
+            writer.setPageSize(QPageSize(QPageSize::Letter));
+            QPainter sp(&writer);
+            sp.drawText(100, 100, QStringLiteral("Source Letter PDF"));
+            sp.end();
+        }
+        QString builtPdf;
+        bool isOwnedTemp = false;
+        QVERIFY2(Archiver::buildDocumentPdf({envItem}, sourcePdf, false, OcrOptions{}, {}, workDir.path(),
+                                            QStringLiteral("cropped"), nullptr, &builtPdf, &isOwnedTemp, &err),
+                 qPrintable(err));
+        QVERIFY(builtPdf != sourcePdf);
+        QVERIFY(isOwnedTemp);
+
+        // 4. Backend workflow: dimensions, crop, rotate+crop, undo/redo, active-doc crop, cache keys, settings.
+        FakeFilePicker picker;
+        Backend backend(cfgDir.path(), &picker);
+
+        const QString p1 = workDir.filePath(QStringLiteral("p1.png"));
+        const QString p2 = workDir.filePath(QStringLiteral("p2.png"));
+        const QString p3 = workDir.filePath(QStringLiteral("p3.png"));
+        QImage letter200(1700, 2200, QImage::Format_RGB32);
+        letter200.fill(QColor(35, 35, 35));
+        {
+            QPainter lp(&letter200);
+            lp.fillRect(0, 0, 850, 440, Qt::white);
+            lp.fillRect(160, 160, 400, 24, Qt::black);
+            lp.end();
+        }
+        letter200.save(p1, "PNG");
+        letter200.save(p2, "PNG");
+        letter200.save(p3, "PNG");
+
+        backend.addPageImagesForTesting({p1, p2, p3}, 200);
+        backend.toggleSplitAtPage(2); // Doc 1 = pages 0..1, Doc 2 = page 2
+        QCOMPARE(backend.documentCount(), 2);
+        QCOMPARE(backend.activeDocPageCount(), 2);
+
+        QVERIFY(std::abs(backend.selectedPageWidthMm() - 215.9) < 0.2);
+        QVERIFY(std::abs(backend.selectedPageHeightMm() - 279.4) < 0.2);
+
+        backend.setPageCropRect(0, 0.0, 0.0, 0.5, 0.25);
+        QVERIFY(backend.selectedPageHasCrop());
+        QCOMPARE(backend.selectedPageCropRect(), QRectF(0.0, 0.0, 0.5, 0.25));
+        QVERIFY(backend.selectedPreviewUrl().contains(QStringLiteral("crop=0.0000,0.0000,0.5000,0.2500")));
+        QVERIFY(backend.selectedUncroppedPreviewUrl().contains(QStringLiteral("crop=none")));
+
+        backend.rotatePage(0, 90);
+        const QRectF rotatedCrop = backend.selectedPageCropRect();
+        QVERIFY(std::abs(rotatedCrop.x() - 0.75) < 0.001);
+        QVERIFY(std::abs(rotatedCrop.width() - 0.25) < 0.001);
+        QVERIFY(std::abs(rotatedCrop.height() - 0.5) < 0.001);
+
+        backend.undo();
+        QCOMPARE(backend.selectedPageRotation(), 0);
+        QCOMPARE(backend.selectedPageCropRect(), QRectF(0.0, 0.0, 0.5, 0.25));
+
+        backend.applyCropRectToActiveDoc(0.1, 0.1, 0.5, 0.4);
+        QCOMPARE(backend.pagesModel().at(0).toMap().value(QStringLiteral("hasCrop")).toBool(), true);
+        QCOMPARE(backend.pagesModel().at(1).toMap().value(QStringLiteral("hasCrop")).toBool(), true);
+        QCOMPARE(backend.pagesModel().at(2).toMap().value(QStringLiteral("hasCrop")).toBool(), false);
+
+        backend.applyCropRectToAll(0.1, 0.2, 0.6, 0.3);
+        QCOMPARE(backend.pagesModel().at(2).toMap().value(QStringLiteral("hasCrop")).toBool(), true);
+
+        backend.resetPageCrop(0);
+        QVERIFY(!backend.selectedPageHasCrop());
+        backend.undo();
+        QCOMPARE(backend.selectedPageCropRect(), QRectF(0.1, 0.2, 0.6, 0.3));
+        backend.redo();
+        QVERIFY(!backend.selectedPageHasCrop());
+
+        // Async autoCropPage & autoCropAllPages
+        backend.autoCropPage(0);
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy(), 5000);
+        QVERIFY(backend.selectedPageHasCrop());
+        QVERIFY(backend.selectedPageCropRect().width() < 0.60);
+
+        backend.resetPageCrop(0);
+        backend.resetPageCrop(1);
+        backend.resetPageCrop(2);
+        backend.autoCropAllPages();
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy(), 5000);
+        QCOMPARE(backend.pagesModel().at(0).toMap().value(QStringLiteral("hasCrop")).toBool(), true);
+        QCOMPARE(backend.pagesModel().at(1).toMap().value(QStringLiteral("hasCrop")).toBool(), true);
+        QCOMPARE(backend.pagesModel().at(2).toMap().value(QStringLiteral("hasCrop")).toBool(), true);
+
+        // Cache key invalidation
+        PageItem uncropped{7, p1, 0, 200, false, 0.0, QStringLiteral("none"), {}};
+        PageItem cropped = uncropped;
+        cropped.cropRect = QRectF(0.1, 0.1, 0.5, 0.5);
+        OcrOptions opts;
+        opts.language = QStringLiteral("eng");
+        QVERIFY(Backend::preOcrCacheKey(uncropped, opts) != Backend::preOcrCacheKey(cropped, opts));
+        QVERIFY(AiNamer::pageOcrCacheKey(uncropped, QStringLiteral("eng")) !=
+                AiNamer::pageOcrCacheKey(cropped, QStringLiteral("eng")));
+
+        // Settings persistence for autoCrop & cropUnit
+        backend.setCropUnit(QStringLiteral("in"));
+        QVariantMap settingsMap;
+        settingsMap.insert(QStringLiteral("archiveDestination"), workDir.path());
+        settingsMap.insert(QStringLiteral("autoCrop"), true);
+        backend.saveAllSettings(settingsMap);
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy(), 5000);
+
+        Backend reloaded(cfgDir.path(), &picker);
+        QCOMPARE(reloaded.autoCrop(), true);
+        QCOMPARE(reloaded.cropUnit(), QStringLiteral("in"));
+    }
+
+    void tiltedEnvelopeAutoStraightenAndZeroBorderCrop()
+    {
+        // 1. Tilted +2.2 deg green envelope on bright white flatbed -> straightens and crops with 0 white wedges.
+        QImage greenScan(1000, 1300, QImage::Format_RGB32);
+        greenScan.fill(QColor(253, 253, 253));
+        {
+            QPainter p(&greenScan);
+            p.setRenderHint(QPainter::Antialiasing, true);
+            p.translate(440, 320);
+            p.rotate(2.2);
+            p.fillRect(-310, -180, 620, 360, QColor(130, 184, 108));
+            p.fillRect(210, -155, 70, 85, Qt::white);
+            p.fillRect(-140, -10, 260, 18, QColor(32, 32, 32));
+            p.fillRect(-140, 22, 210, 18, QColor(32, 32, 32));
+            p.end();
+        }
+
+        const double greenCorr = PageEnhancer::detectPaperEdgeSkewAngle(greenScan, 0, 120);
+        QVERIFY2(std::abs(greenCorr - (-2.2)) <= 0.5,
+                 qPrintable(QString("Expected near -2.2 deg, got %1").arg(greenCorr)));
+
+        const QRectF greenCrop = PageEnhancer::detectAutoCropRect(greenScan, 0, greenCorr, 120);
+        QVERIFY2(!greenCrop.isNull(), "Expected crop rect for tilted green envelope");
+
+        const QImage greenOut =
+            PageEnhancer::applyEnhancements(greenScan, 0, greenCorr, QStringLiteral("none"), greenCrop);
+        QVERIFY(greenOut.width() > 500 && greenOut.height() > 280);
+        int greenPixels = 0;
+        const int totalGreenSampled = (greenOut.width() / 2) * (greenOut.height() / 2);
+        for (int y = 0; y < greenOut.height() - 1; y += 2) {
+            for (int x = 0; x < greenOut.width() - 1; x += 2) {
+                const QColor c = greenOut.pixelColor(x, y);
+                if (c.green() > c.red() + 20 && c.green() > c.blue() + 20)
+                    ++greenPixels;
+            }
+        }
+        const double greenCoverage = static_cast<double>(greenPixels) / qMax(1, totalGreenSampled);
+        QVERIFY2(greenCoverage >= 0.93,
+                 qPrintable(QString("White borders left in cropped envelope (green coverage=%1)").arg(greenCoverage)));
+
+        // Corners inset by 2px must be inside the green envelope (no white corner wedges).
+        for (const QPoint &pt : {QPoint(2, 2), QPoint(greenOut.width() - 3, 2),
+                                 QPoint(2, greenOut.height() - 3),
+                                 QPoint(greenOut.width() - 3, greenOut.height() - 3)}) {
+            const QColor c = greenOut.pixelColor(pt);
+            QVERIFY2(c.green() > c.red() + 15,
+                     qPrintable(QString("White corner residue at (%1,%2): rgb=%3,%4,%5")
+                                    .arg(pt.x()).arg(pt.y()).arg(c.red()).arg(c.green()).arg(c.blue())));
+        }
+
+        // 2. Tilted -1.8 deg white envelope on dark flatbed -> straightens +1.8 deg and crops cleanly.
+        QImage darkScan(1000, 1300, QImage::Format_RGB32);
+        darkScan.fill(QColor(34, 34, 38));
+        {
+            QPainter p(&darkScan);
+            p.setRenderHint(QPainter::Antialiasing, true);
+            p.translate(480, 420);
+            p.rotate(-1.8);
+            p.fillRect(-300, -170, 600, 340, QColor(252, 251, 248));
+            p.fillRect(-120, -10, 220, 16, QColor(30, 30, 30));
+            p.end();
+        }
+        const double darkCorr = PageEnhancer::detectPaperEdgeSkewAngle(darkScan, 0, 120);
+        QVERIFY2(std::abs(darkCorr - 1.8) <= 0.5,
+                 qPrintable(QString("Expected near +1.8 deg, got %1").arg(darkCorr)));
+        const QRectF darkCrop = PageEnhancer::detectAutoCropRect(darkScan, 0, darkCorr, 120);
+        QVERIFY(!darkCrop.isNull());
+        const QImage darkOut =
+            PageEnhancer::applyEnhancements(darkScan, 0, darkCorr, QStringLiteral("none"), darkCrop);
+        for (const QPoint &pt : {QPoint(3, 3), QPoint(darkOut.width() - 4, 3),
+                                 QPoint(3, darkOut.height() - 4),
+                                 QPoint(darkOut.width() - 4, darkOut.height() - 4)}) {
+            const QColor c = darkOut.pixelColor(pt);
+            QVERIFY2(c.red() >= 210 && c.green() >= 210 && c.blue() >= 210,
+                     qPrintable(QString("Dark corner residue at (%1,%2): rgb=%3,%4,%5")
+                                    .arg(pt.x()).arg(pt.y()).arg(c.red()).arg(c.green()).arg(c.blue())));
+        }
+
+        // 3. Backend::autoCropPage atomically applies crop + straighten angle and reverts both on single undo.
+        QTemporaryDir cfgDir;
+        QTemporaryDir imgDir;
+        FakeFilePicker picker;
+        Backend backend(cfgDir.path(), &picker);
+        const QString envPath = imgDir.filePath(QStringLiteral("tilted_env.png"));
+        QVERIFY(greenScan.save(envPath, "PNG"));
+        backend.addPageImagesForTesting({envPath}, 120);
+        backend.autoCropPage(0);
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy(), 5000);
+        QVERIFY(backend.selectedPageHasCrop());
+        QVERIFY2(std::abs(backend.selectedPageFineAngle() - (-2.2)) <= 0.5,
+                 qPrintable(QString::number(backend.selectedPageFineAngle())));
+
+        QVERIFY(backend.canUndo());
+        backend.undo();
+        QVERIFY(!backend.selectedPageHasCrop());
+        QCOMPARE(backend.selectedPageFineAngle(), 0.0);
     }
 
 private:

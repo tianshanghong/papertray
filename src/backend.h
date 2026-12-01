@@ -13,7 +13,9 @@
 #include <QObject>
 #include <QPointer>
 #include <QQuickImageProvider>
+#include <QRectF>
 #include <QSet>
+#include <QSize>
 #include <QTemporaryDir>
 #include <QThread>
 #include <QVariantList>
@@ -60,10 +62,15 @@ class Backend : public QObject {
     Q_PROPERTY(int pageCount READ pageCount NOTIFY pagesChanged)
     Q_PROPERTY(int selectedPageIndex READ selectedPageIndex WRITE selectPage NOTIFY selectedPageChanged)
     Q_PROPERTY(QString selectedPreviewUrl READ selectedPreviewUrl NOTIFY selectedPageChanged)
+    Q_PROPERTY(QString selectedUncroppedPreviewUrl READ selectedUncroppedPreviewUrl NOTIFY selectedPageChanged)
     Q_PROPERTY(int selectedPageRotation READ selectedPageRotation NOTIFY selectedPageChanged)
     Q_PROPERTY(double selectedPageFineAngle READ selectedPageFineAngle NOTIFY selectedPageChanged)
     Q_PROPERTY(QString selectedPageEnhanceMode READ selectedPageEnhanceMode NOTIFY selectedPageChanged)
     Q_PROPERTY(bool selectedPageHasEnhancement READ selectedPageHasEnhancement NOTIFY selectedPageChanged)
+    Q_PROPERTY(QRectF selectedPageCropRect READ selectedPageCropRect NOTIFY selectedPageChanged)
+    Q_PROPERTY(bool selectedPageHasCrop READ selectedPageHasCrop NOTIFY selectedPageChanged)
+    Q_PROPERTY(double selectedPageWidthMm READ selectedPageWidthMm NOTIFY selectedPageChanged)
+    Q_PROPERTY(double selectedPageHeightMm READ selectedPageHeightMm NOTIFY selectedPageChanged)
     Q_PROPERTY(bool canCombineSides READ canCombineSides NOTIFY pagesChanged)
     Q_PROPERTY(bool canUndo READ canUndo NOTIFY historyChanged)
     Q_PROPERTY(bool canRedo READ canRedo NOTIFY historyChanged)
@@ -71,6 +78,7 @@ class Backend : public QObject {
 
     Q_PROPERTY(int documentCount READ documentCount NOTIFY documentsChanged)
     Q_PROPERTY(int activeDocumentIndex READ activeDocumentIndex NOTIFY documentsChanged)
+    Q_PROPERTY(int activeDocPageCount READ activeDocPageCount NOTIFY documentsChanged)
     Q_PROPERTY(QVariantList documentsModel READ documentsModel NOTIFY documentsChanged)
     Q_PROPERTY(bool canSplitAtSelected READ canSplitAtSelected NOTIFY documentsChanged)
     Q_PROPERTY(bool selectedStartsNewDoc READ selectedStartsNewDoc NOTIFY documentsChanged)
@@ -86,6 +94,8 @@ class Backend : public QObject {
     Q_PROPERTY(QString defaultSubfolder READ defaultSubfolder NOTIFY settingsChanged)
     Q_PROPERTY(QString namingTemplate READ namingTemplate NOTIFY settingsChanged)
     Q_PROPERTY(bool autoDeskew READ autoDeskew NOTIFY settingsChanged)
+    Q_PROPERTY(bool autoCrop READ autoCrop NOTIFY settingsChanged)
+    Q_PROPERTY(QString cropUnit READ cropUnit WRITE setCropUnit NOTIFY settingsChanged)
     Q_PROPERTY(QString defaultEnhanceMode READ defaultEnhanceMode NOTIFY settingsChanged)
     Q_PROPERTY(bool skipBlankPages READ skipBlankPages NOTIFY settingsChanged)
     Q_PROPERTY(bool ocrEnabled READ ocrEnabled WRITE setOcrEnabled NOTIFY settingsChanged)
@@ -161,10 +171,15 @@ public:
     int pageCount() const { return m_workspace.pageCount(); }
     int selectedPageIndex() const { return m_workspace.selectedPageIndex(); }
     QString selectedPreviewUrl() const;
+    QString selectedUncroppedPreviewUrl() const;
     int selectedPageRotation() const;
     double selectedPageFineAngle() const;
     QString selectedPageEnhanceMode() const;
     bool selectedPageHasEnhancement() const;
+    QRectF selectedPageCropRect() const;
+    bool selectedPageHasCrop() const;
+    double selectedPageWidthMm() const;
+    double selectedPageHeightMm() const;
     bool canCombineSides() const { return m_workspace.pageCount() >= 2 && (m_workspace.pageCount() % 2) == 0; }
     bool canUndo() const { return m_workspace.canUndo(); }
     bool canRedo() const { return m_workspace.canRedo(); }
@@ -172,6 +187,7 @@ public:
 
     int documentCount() const { return m_workspace.documentCount(); }
     int activeDocumentIndex() const { return m_workspace.activeDocumentIndex(); }
+    int activeDocPageCount() const;
     QVariantList documentsModel() const { return m_workspace.documentsModel(m_settings.namingTemplate); }
     bool canSplitAtSelected() const;
     bool selectedStartsNewDoc() const;
@@ -190,6 +206,9 @@ public:
     QString defaultSubfolder() const { return m_settings.defaultSubfolder; }
     QString namingTemplate() const { return m_settings.namingTemplate; }
     bool autoDeskew() const { return m_settings.autoDeskew; }
+    bool autoCrop() const { return m_settings.autoCrop; }
+    QString cropUnit() const { return AppSettings::normalizeCropUnit(m_settings.cropUnit); }
+    void setCropUnit(const QString &unit);
     QString defaultEnhanceMode() const { return m_settings.defaultEnhanceMode; }
     bool skipBlankPages() const { return m_settings.skipBlankPages; }
     bool ocrEnabled() const { return m_settings.ocrEnabled; }
@@ -249,6 +268,12 @@ public:
     Q_INVOKABLE void resetPageEnhancements(int index);
     Q_INVOKABLE void autoDeskewPage(int index);
     Q_INVOKABLE void autoDeskewAllPages();
+    Q_INVOKABLE void setPageCropRect(int index, double x, double y, double width, double height);
+    Q_INVOKABLE void resetPageCrop(int index);
+    Q_INVOKABLE void applyCropRectToActiveDoc(double x, double y, double width, double height);
+    Q_INVOKABLE void applyCropRectToAll(double x, double y, double width, double height);
+    Q_INVOKABLE void autoCropPage(int index);
+    Q_INVOKABLE void autoCropAllPages();
     Q_INVOKABLE void removeBlankPages();
     Q_INVOKABLE void movePage(int fromIndex, int toIndex);
     Q_INVOKABLE void deletePage(int index);
@@ -373,11 +398,14 @@ private:
         PageItem page;
         bool checkSkew = false;
         bool checkBlank = false;
+        bool checkCrop = false;
     };
 
     void persistSettings();
     void finalizeSettingsUpdate();
     void notifyWorkspaceChanged(int flags);
+    void finishCropUpdate(const QList<int> &changedIndices);
+    QSize orientedPagePixelSize(const PageItem &page) const;
     void syncImageProvider();
     void addImportedImagePaths(const QStringList &imagePaths, int dpi, const QString &sourcePdfPath,
                                const QString &enhanceMode = {});
@@ -470,6 +498,7 @@ private:
     QSet<QString> m_preOcrInFlight;
     int m_preOcrRunning = 0;
     QHash<QString, QString> m_pagePreOcrPdfCache;
+    mutable QHash<int, QSize> m_pagePixelSizeCache;
     QList<QPointer<QThread>> m_bgOcrThreads;
 
     QString m_errorMessage;

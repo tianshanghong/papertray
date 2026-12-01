@@ -49,5 +49,9 @@
   "Removed %n blank pages.": {
     "one": "Removed %n blank page.",
     "other": "Removed %n blank pages."
+  },
+  "Auto-cropped %n pages.": {
+    "one": "Auto-cropped %n page.",
+    "other": "Auto-cropped %n pages."
   }
 }

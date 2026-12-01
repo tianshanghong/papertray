@@ -56,6 +56,7 @@ void printUsage() {
         "    --lang <codes>                    Tesseract OCR languages (e.g. eng, deu+eng)\n"
         "    --enhance <none|document|bw>      Page tone enhancement mode\n"
         "    --deskew / --no-deskew            Enable or disable auto-deskew\n"
+        "    --auto-crop / --no-auto-crop      Enable or disable auto-crop\n"
         "    --skip-blank / --no-skip-blank    Skip blank pages when scanning\n"
         "    --optimize <0-3>                  OCR PDF compression level\n"
         "  archive <pdf> [options] [--json]    OCR and archive an existing PDF\n"
@@ -85,6 +86,8 @@ struct CliOptions {
     QString enhanceMode;
     bool deskewSet = false;
     bool deskewEnabled = true;
+    bool autoCropSet = false;
+    bool autoCropEnabled = false;
     bool skipBlankSet = false;
     bool skipBlankEnabled = false;
     int optimizeLevel = -1;
@@ -196,6 +199,12 @@ bool parseCliArgs(const QStringList &args, CliOptions *out, QString *errorOut) {
         } else if (arg == QStringLiteral("--no-deskew")) {
             out->deskewSet = true;
             out->deskewEnabled = false;
+        } else if (arg == QStringLiteral("--auto-crop")) {
+            out->autoCropSet = true;
+            out->autoCropEnabled = true;
+        } else if (arg == QStringLiteral("--no-auto-crop")) {
+            out->autoCropSet = true;
+            out->autoCropEnabled = false;
         } else if (arg == QStringLiteral("--skip-blank")) {
             out->skipBlankSet = true;
             out->skipBlankEnabled = true;
@@ -296,6 +305,7 @@ int cmdStatus(const CliOptions &opts) {
         root.insert(QStringLiteral("defaultSubfolder"), settings.defaultSubfolder);
         root.insert(QStringLiteral("namingTemplate"), settings.namingTemplate);
         root.insert(QStringLiteral("autoDeskew"), settings.autoDeskew);
+        root.insert(QStringLiteral("autoCrop"), settings.autoCrop);
         root.insert(QStringLiteral("defaultEnhanceMode"), settings.defaultEnhanceMode);
         root.insert(QStringLiteral("skipBlankPages"), settings.skipBlankPages);
         root.insert(QStringLiteral("ocrEnabled"), settings.ocrEnabled);
@@ -475,6 +485,7 @@ int cmdScan(const CliOptions &opts) {
                                     ? PageEnhancer::normalizeEnhanceMode(settings.defaultEnhanceMode)
                                     : opts.enhanceMode;
     const bool doAutoDeskew = opts.deskewSet ? opts.deskewEnabled : settings.autoDeskew;
+    const bool doAutoCrop = opts.autoCropSet ? opts.autoCropEnabled : settings.autoCrop;
     const bool doSkipBlank = opts.skipBlankSet ? opts.skipBlankEnabled : settings.skipBlankPages;
 
     QList<PageItem> pages;
@@ -486,14 +497,17 @@ int cmdScan(const CliOptions &opts) {
         item.rotation = 0;
         item.dpi = dpi;
         item.enhanceMode = enhanceMode;
-        if (doAutoDeskew || doSkipBlank) {
-            const PageAnalysisResult res = PageEnhancer::analyzePageFile(item.imagePath, 0, doAutoDeskew, doSkipBlank);
+        if (doAutoDeskew || doSkipBlank || doAutoCrop) {
+            const PageAnalysisResult res =
+                PageEnhancer::analyzePageFile(item.imagePath, 0, doAutoDeskew, doSkipBlank, doAutoCrop, 0.0, dpi);
             if (doSkipBlank && res.isBlank) {
                 ++skippedBlanks;
                 continue;
             }
-            if (doAutoDeskew)
+            if (doAutoDeskew || (doAutoCrop && PageEnhancer::hasCrop(res.cropRect) && std::abs(res.skewAngle) >= 0.2))
                 item.fineAngle = res.skewAngle;
+            if (doAutoCrop && PageEnhancer::hasCrop(res.cropRect))
+                item.cropRect = PageEnhancer::normalizeCropRect(res.cropRect);
         }
         pages.append(item);
     }

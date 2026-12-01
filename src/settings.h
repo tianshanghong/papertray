@@ -14,6 +14,8 @@ struct AppSettings {
     QString namingTemplate = QStringLiteral("{date}_{subject}_{sender}");
 
     bool autoDeskew = true;
+    bool autoCrop = false;
+    QString cropUnit = QStringLiteral("mm");
     QString defaultEnhanceMode = QStringLiteral("none");
     bool skipBlankPages = false;
 
@@ -55,4 +57,5 @@ struct AppSettings {
     static QString defaultConfigDirectory();
     static QString defaultArchivePath();
     static QString normalizeCleanMode(const QString &mode);
+    static QString normalizeCropUnit(const QString &unit);
 };

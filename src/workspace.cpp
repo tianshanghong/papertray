@@ -281,6 +281,7 @@ bool Workspace::rotatePage(int index, int deltaDegrees) {
         return false;
     pushUndoSnapshot();
     m_pages[index].rotation = ((m_pages[index].rotation + deltaDegrees) % 360 + 360) % 360;
+    m_pages[index].cropRect = PageEnhancer::rotateCropRect(m_pages[index].cropRect, deltaDegrees);
     ++m_revision;
     m_archivedCleanly = false;
     m_unmodifiedSourcePdf.clear();
@@ -315,6 +316,43 @@ bool Workspace::setPageEnhanceMode(int index, const QString &mode) {
     return true;
 }
 
+bool Workspace::setPageCropRect(int index, const QRectF &cropRect) {
+    if (index < 0 || index >= m_pages.size())
+        return false;
+    const QRectF norm = PageEnhancer::normalizeCropRect(cropRect);
+    if (PageEnhancer::formatCropQuery(m_pages.at(index).cropRect) == PageEnhancer::formatCropQuery(norm))
+        return false;
+    pushUndoSnapshot();
+    m_pages[index].cropRect = norm;
+    ++m_revision;
+    m_archivedCleanly = false;
+    m_unmodifiedSourcePdf.clear();
+    return true;
+}
+
+bool Workspace::setPageCropAndAngle(int index, const QRectF &cropRect, double fineAngle) {
+    if (index < 0 || index >= m_pages.size())
+        return false;
+    const QRectF normCrop = PageEnhancer::normalizeCropRect(cropRect);
+    const double clampedAngle = PageEnhancer::clampFineAngle(fineAngle);
+    const bool cropChanged =
+        PageEnhancer::formatCropQuery(m_pages.at(index).cropRect) != PageEnhancer::formatCropQuery(normCrop);
+    const bool angleChanged = std::abs(m_pages.at(index).fineAngle - clampedAngle) >= 0.05;
+    if (!cropChanged && !angleChanged)
+        return false;
+    pushUndoSnapshot();
+    m_pages[index].cropRect = normCrop;
+    m_pages[index].fineAngle = clampedAngle;
+    ++m_revision;
+    m_archivedCleanly = false;
+    m_unmodifiedSourcePdf.clear();
+    return true;
+}
+
+bool Workspace::resetPageCrop(int index) {
+    return setPageCropRect(index, QRectF());
+}
+
 QList<int> Workspace::applyFineAngles(const QHash<int, double> &anglesById) {
     QList<int> changedIndices;
     for (int i = 0; i < m_pages.size(); ++i) {
@@ -331,6 +369,92 @@ QList<int> Workspace::applyFineAngles(const QHash<int, double> &anglesById) {
     pushUndoSnapshot();
     for (int idx : changedIndices)
         m_pages[idx].fineAngle = PageEnhancer::clampFineAngle(anglesById.value(m_pages.at(idx).id));
+    ++m_revision;
+    m_archivedCleanly = false;
+    m_unmodifiedSourcePdf.clear();
+    return changedIndices;
+}
+
+QList<int> Workspace::applyCropRectToDocument(int docIndex, const QRectF &cropRect) {
+    const QList<DocRange> ranges = computeDocumentRanges();
+    if (docIndex < 0 || docIndex >= ranges.size())
+        return {};
+    const DocRange &range = ranges.at(docIndex);
+    const QRectF norm = PageEnhancer::normalizeCropRect(cropRect);
+    const QString targetQuery = PageEnhancer::formatCropQuery(norm);
+
+    QList<int> changedIndices;
+    for (int i = range.startPage; i <= range.endPage && i < m_pages.size(); ++i) {
+        if (PageEnhancer::formatCropQuery(m_pages.at(i).cropRect) != targetQuery)
+            changedIndices.append(i);
+    }
+    if (changedIndices.isEmpty())
+        return changedIndices;
+
+    pushUndoSnapshot();
+    for (int idx : changedIndices)
+        m_pages[idx].cropRect = norm;
+    ++m_revision;
+    m_archivedCleanly = false;
+    m_unmodifiedSourcePdf.clear();
+    return changedIndices;
+}
+
+QList<int> Workspace::applyCropRectToAll(const QRectF &cropRect) {
+    const QRectF norm = PageEnhancer::normalizeCropRect(cropRect);
+    const QString targetQuery = PageEnhancer::formatCropQuery(norm);
+
+    QList<int> changedIndices;
+    for (int i = 0; i < m_pages.size(); ++i) {
+        if (PageEnhancer::formatCropQuery(m_pages.at(i).cropRect) != targetQuery)
+            changedIndices.append(i);
+    }
+    if (changedIndices.isEmpty())
+        return changedIndices;
+
+    pushUndoSnapshot();
+    for (int idx : changedIndices)
+        m_pages[idx].cropRect = norm;
+    ++m_revision;
+    m_archivedCleanly = false;
+    m_unmodifiedSourcePdf.clear();
+    return changedIndices;
+}
+
+QList<int> Workspace::applyCropRects(const QHash<int, QRectF> &cropsById) {
+    return applyCropAndAngles(cropsById, {});
+}
+
+QList<int> Workspace::applyCropAndAngles(const QHash<int, QRectF> &cropsById,
+                                         const QHash<int, double> &anglesById) {
+    QList<int> changedIndices;
+    for (int i = 0; i < m_pages.size(); ++i) {
+        const PageItem &page = m_pages.at(i);
+        bool changed = false;
+        if (cropsById.contains(page.id)) {
+            const QRectF norm = PageEnhancer::normalizeCropRect(cropsById.value(page.id));
+            if (PageEnhancer::formatCropQuery(page.cropRect) != PageEnhancer::formatCropQuery(norm))
+                changed = true;
+        }
+        if (anglesById.contains(page.id)) {
+            const double clamped = PageEnhancer::clampFineAngle(anglesById.value(page.id));
+            if (std::abs(page.fineAngle - clamped) >= 0.05)
+                changed = true;
+        }
+        if (changed)
+            changedIndices.append(i);
+    }
+    if (changedIndices.isEmpty())
+        return changedIndices;
+
+    pushUndoSnapshot();
+    for (int idx : changedIndices) {
+        PageItem &page = m_pages[idx];
+        if (cropsById.contains(page.id))
+            page.cropRect = PageEnhancer::normalizeCropRect(cropsById.value(page.id));
+        if (anglesById.contains(page.id))
+            page.fineAngle = PageEnhancer::clampFineAngle(anglesById.value(page.id));
+    }
     ++m_revision;
     m_archivedCleanly = false;
     m_unmodifiedSourcePdf.clear();
@@ -548,31 +672,36 @@ QVariantList Workspace::pagesModel() const {
         const DocRange &r = ranges.at(curDocIdx);
         const double angle = PageEnhancer::clampFineAngle(item.fineAngle);
         const QString enh = PageEnhancer::normalizeEnhanceMode(item.enhanceMode);
+        const QString cropQuery = PageEnhancer::formatCropQuery(item.cropRect);
+        const QString cropParam = cropQuery.isEmpty() ? QStringLiteral("none") : cropQuery;
         QVariantMap map;
         map.insert(QStringLiteral("id"), item.id);
         map.insert(QStringLiteral("pageNumber"), i + 1);
         map.insert(QStringLiteral("rotation"), item.rotation);
         map.insert(QStringLiteral("fineAngle"), angle);
         map.insert(QStringLiteral("enhanceMode"), enh);
+        map.insert(QStringLiteral("hasCrop"), !cropQuery.isEmpty());
         map.insert(QStringLiteral("dpi"), item.dpi);
         map.insert(QStringLiteral("startsNewDoc"), i > 0 && item.startsNewDoc);
         map.insert(QStringLiteral("docIndex"), r.docIndex);
         map.insert(QStringLiteral("docNumber"), r.docIndex + 1);
         map.insert(QStringLiteral("pageInDoc"), i - r.startPage + 1);
         map.insert(QStringLiteral("thumbUrl"),
-                   QStringLiteral("image://page/%1?rot=%2&angle=%3&enh=%4&thumb=1&v=%5")
+                   QStringLiteral("image://page/%1?rot=%2&angle=%3&enh=%4&thumb=1&v=%5&crop=%6")
                        .arg(item.id)
                        .arg(item.rotation)
                        .arg(QString::number(angle, 'f', 1))
                        .arg(enh)
-                       .arg(m_revision));
+                       .arg(m_revision)
+                       .arg(cropParam));
         map.insert(QStringLiteral("imageUrl"),
-                   QStringLiteral("image://page/%1?rot=%2&angle=%3&enh=%4&thumb=0&v=%5")
+                   QStringLiteral("image://page/%1?rot=%2&angle=%3&enh=%4&thumb=0&v=%5&crop=%6")
                        .arg(item.id)
                        .arg(item.rotation)
                        .arg(QString::number(angle, 'f', 1))
                        .arg(enh)
-                       .arg(m_revision));
+                       .arg(m_revision)
+                       .arg(cropParam));
         list.append(map);
     }
     return list;

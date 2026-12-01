@@ -208,6 +208,7 @@ Dialog {
         templateField.text = backend.namingTemplate
 
         autoDeskewSwitch.checked = backend.autoDeskew
+        autoCropSwitch.checked = backend.autoCrop
         skipBlankSwitch.checked = backend.skipBlankPages
         selectedEnhanceMode = backend.defaultEnhanceMode.length > 0 ? backend.defaultEnhanceMode : "none"
         var eIdx = enhanceModeKeys.indexOf(selectedEnhanceMode)
@@ -395,6 +396,11 @@ Dialog {
                 }
 
                 AppSwitch {
+                    id: autoCropSwitch
+                    text: qsTr("Auto-crop scanned pages")
+                }
+
+                AppSwitch {
                     id: skipBlankSwitch
                     text: qsTr("Skip blank pages on scan")
                 }
@@ -402,7 +408,7 @@ Dialog {
 
             Label {
                 Layout.fillWidth: true
-                text: qsTr("Automatically straightens slightly tilted pages in preview and removes blank backs.")
+                text: qsTr("Automatically straightens tilted pages, trims non-standard items (envelopes, receipts), and removes blank backs.")
                 font.pixelSize: 11
                 color: "#8b8c98"
                 wrapMode: Text.WordWrap
@@ -917,6 +923,7 @@ Dialog {
             defaultSubfolder: defaultSubfolderField.text,
             namingTemplate: templateField.text,
             autoDeskew: autoDeskewSwitch.checked,
+            autoCrop: autoCropSwitch.checked,
             defaultEnhanceMode: dialog.selectedEnhanceMode,
             skipBlankPages: skipBlankSwitch.checked,
             ocrEnabled: ocrSwitch.checked,

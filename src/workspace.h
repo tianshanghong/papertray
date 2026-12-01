@@ -88,7 +88,15 @@ public:
     bool rotatePage(int index, int deltaDegrees);
     bool setPageFineAngle(int index, double degrees);
     bool setPageEnhanceMode(int index, const QString &mode);
+    bool setPageCropRect(int index, const QRectF &cropRect);
+    bool setPageCropAndAngle(int index, const QRectF &cropRect, double fineAngle);
+    bool resetPageCrop(int index);
     QList<int> applyFineAngles(const QHash<int, double> &anglesById);
+    QList<int> applyCropRectToDocument(int docIndex, const QRectF &cropRect);
+    QList<int> applyCropRectToAll(const QRectF &cropRect);
+    QList<int> applyCropRects(const QHash<int, QRectF> &cropsById);
+    QList<int> applyCropAndAngles(const QHash<int, QRectF> &cropsById,
+                                  const QHash<int, double> &anglesById);
     bool applyEnhanceModeToAll(const QString &mode);
     bool resetPageEnhancements(int index);
 

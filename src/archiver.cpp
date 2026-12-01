@@ -922,7 +922,7 @@ bool Archiver::assemblePdf(const QList<PageItem> &pages, const QString &outputPa
             return false;
         }
 
-        img = PageEnhancer::applyEnhancements(img, page.rotation, page.fineAngle, page.enhanceMode);
+        img = PageEnhancer::applyEnhancements(img, page.rotation, page.fineAngle, page.enhanceMode, page.cropRect);
 
         const int dpi = page.dpi > 0 ? page.dpi : 300;
         const QSizeF pts(img.width() * 72.0 / dpi, img.height() * 72.0 / dpi);
@@ -979,6 +979,8 @@ QString Archiver::preOcrCacheKey(const PageItem &page, const OcrOptions &opts) {
     const QString lang = opts.language.trimmed().isEmpty() ? QStringLiteral("default") : opts.language.trimmed();
     const int angleTenths = qRound(PageEnhancer::clampFineAngle(page.fineAngle) * 10.0);
     const QString enh = PageEnhancer::normalizeEnhanceMode(page.enhanceMode);
+    const QString cropQuery = PageEnhancer::formatCropQuery(page.cropRect);
+    const QString cropTag = cropQuery.isEmpty() ? QStringLiteral("full") : cropQuery;
     const QString clean = opts.cleanMode.trimmed().toLower();
     const QString cleanNorm = (clean == QStringLiteral("off") || clean == QStringLiteral("none") ||
                                clean == QStringLiteral("false"))
@@ -986,7 +988,7 @@ QString Archiver::preOcrCacheKey(const PageItem &page, const OcrOptions &opts) {
                                   : ((clean == QStringLiteral("final") || clean == QStringLiteral("clean-final"))
                                          ? QStringLiteral("final")
                                          : QStringLiteral("ocr"));
-    return QStringLiteral("%1:%2:%3:%4:%5:%6:%7:%8:%9")
+    return QStringLiteral("%1:%2:%3:%4:%5:%6:%7:%8:%9:%10")
         .arg(page.id)
         .arg(page.rotation)
         .arg(angleTenths)
@@ -994,7 +996,8 @@ QString Archiver::preOcrCacheKey(const PageItem &page, const OcrOptions &opts) {
         .arg(opts.autoRotate ? 1 : 0)
         .arg(opts.deskew ? 1 : 0)
         .arg(cleanNorm)
-        .arg(qBound(0, opts.optimizeLevel, 3));
+        .arg(qBound(0, opts.optimizeLevel, 3))
+        .arg(cropTag);
 }
 
 bool Archiver::buildDocumentPdf(const QList<PageItem> &pages, const QString &directSourcePdf,
@@ -1017,7 +1020,8 @@ bool Archiver::buildDocumentPdf(const QList<PageItem> &pages, const QString &dir
     const bool hasVisualEdits = std::any_of(pages.cbegin(), pages.cend(), [](const PageItem &p) {
         return ((p.rotation % 360) + 360) % 360 != 0 ||
                std::abs(PageEnhancer::clampFineAngle(p.fineAngle)) >= 0.05 ||
-               PageEnhancer::normalizeEnhanceMode(p.enhanceMode) != QStringLiteral("none");
+               PageEnhancer::normalizeEnhanceMode(p.enhanceMode) != QStringLiteral("none") ||
+               PageEnhancer::hasCrop(p.cropRect);
     });
 
     if (!doOcr) {

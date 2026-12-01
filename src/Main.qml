@@ -157,6 +157,12 @@ ApplicationWindow {
         onActivated: pagePreview.toggleEnhanceBar()
     }
     Shortcut {
+        sequence: "C"
+        context: Qt.ApplicationShortcut
+        enabled: !win.textInputActive && !settingsDialog.opened && !confirmDialog.opened && !win.helpVisible && backend.pageCount > 0
+        onActivated: pagePreview.toggleCropMode()
+    }
+    Shortcut {
         sequences: [StandardKey.Delete, "Backspace"]
         context: Qt.ApplicationShortcut
         enabled: !backend.busy && !win.textInputActive && !settingsDialog.opened && !confirmDialog.opened
@@ -187,11 +193,19 @@ ApplicationWindow {
         onActivated: backend.selectPage(backend.selectedPageIndex + 1)
     }
     Shortcut {
+        sequences: ["Return", "Enter"]
+        context: Qt.ApplicationShortcut
+        enabled: pagePreview.cropMode && !win.textInputActive && !settingsDialog.opened && !confirmDialog.opened && !win.helpVisible
+        onActivated: pagePreview.cropMode = false
+    }
+    Shortcut {
         sequence: "Escape"
         context: Qt.ApplicationShortcut
         onActivated: {
             if (win.helpVisible) {
                 win.helpVisible = false
+            } else if (pagePreview.cropMode) {
+                pagePreview.cropMode = false
             } else if (backend.scanning) {
                 backend.cancelOperation()
             }

@@ -71,6 +71,7 @@ Rectangle {
                             { key: "S", desc: qsTr("Split / merge document at page") },
                             { key: "D", desc: qsTr("Auto-deskew selected page") },
                             { key: "E", desc: qsTr("Toggle scan enhance toolbar") },
+                            { key: "C", desc: qsTr("Toggle crop mode") },
                             { key: "[ / ]", desc: qsTr("Rotate selected page left / right") },
                             { key: "Up / Down", desc: qsTr("Select previous / next page") },
                             { key: "I", desc: qsTr("Combine front & back sides") },

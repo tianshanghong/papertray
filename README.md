@@ -74,7 +74,7 @@ Then install `build/papertray`, `pkgbuild/papertray.desktop`, and `pkgbuild/pape
 
 - **Direct SANE scanning & streaming pipeline**: Discovers USB and driverless network (`sane-airscan` / eSCL / WSD) scanners with Flatbed, ADF batch scanning, Color/Gray mode, DPI, and Page Size (`Auto`, `Letter`, `A4`, `A5`, `Legal`) selection. Each ADF page appears immediately while background workers extract preview text, run early AI naming on Page 1, and pre-OCR pages into searchable PDFs.
 - **Guided 2-step manual duplex**: Switch to **2-Sided** for single-sided ADF feeders — scan front pages, flip the stack, and follow the on-screen prompt to scan backs and interleave pages automatically (reversed or forward order).
-- **Page preparation & scan enhancements**: Drag-and-drop or import existing PDFs and images; rotate, reorder, delete, and undo/redo (`Ctrl+Z` / `Ctrl+Shift+Z`). Automatic and manual **Deskew** (`-10°..+10°` live slider), **Whiten Paper** (neutralizes gray/yellowed paper while preserving color stamps and ink), **Crisp B&W**, and smart **Blank Page Removal** (manual or auto-skip during ADF scans).
+- **Page preparation, cropping, & scan enhancements**: Drag-and-drop or import existing PDFs and images; rotate, reorder, delete, and undo/redo (`Ctrl+Z` / `Ctrl+Shift+Z`). Toggle non-destructive **Crop** mode (`C`) for 8-handle interactive selection, auto-crop with paper-edge straightening (zero-border envelopes, checks, receipts), physical presets (`#10 Envelope`, `DL Envelope`, `Check`, `4×6" Photo`, `A5`, custom `mm`/`in` `W × H`), integrated live `0.1°` tilt grid, and batch apply (`Apply to Doc` / `Apply All`) outputting exact physical PDF page sizes. Includes automatic/manual **Deskew** (`-10°..+10°`), **Whiten Paper**, **Crisp B&W**, and smart **Blank Page Removal**.
 - **Searchable PDF/A OCR & in-app language manager**: Uses `ocrmypdf` with auto-rotation, OCR tilt fix, configurable **Dust & Shadow Cleanup** (`Off`, `Hidden OCR copy only`, `Apply to saved PDF pages too`), and compression presets (`0..3`). Toggle languages with readable chips or download extra `tessdata_fast` languages in one click inside Settings without root; merges pre-OCR'd pages nearly instantaneously via `qpdf` / `pdfunite`.
 - **Fast non-blocking AI auto-naming**: Runs downscaled local preview OCR (or `pdftotext` for imported PDFs), then fills **Date**, **Title**, and **From / Party** in the background after scanning/importing (or on demand via **✦ AI** / `Ctrl+G`). Supports `Auto (System / Local)` (installed AI CLIs, optional Omarchy Agents config, and local Ollama), `Antigravity CLI (agy)`, `Claude CLI`, `Codex CLI`, and any `OpenAI / Ollama API`.
 - **Batch multi-letter splitting**: Feed a mixed stack of letters at once, then split manually (`S` / `✂`) or with **✦ Split** (`Ctrl+Shift+G` — parallel preview OCR + single AI call to split and pre-fill every document). Each document holds independent metadata and subfolder, archived one at a time (**This Only**) or together (**Archive All PDFs**).
@@ -107,6 +107,7 @@ Confirmed Papertray works with your scanner (or hit a quirk)? [Submit a Scanner 
 | `S` | Split / merge document at selected page |
 | `D` | Auto-deskew selected page |
 | `E` | Toggle scan enhance toolbar |
+| `C` | Toggle crop mode (interactive drag, presets, auto-crop & straighten) |
 | `[` / `]` | Rotate selected page left / right |
 | `Up` / `Down` | Select previous / next page |
 | `I` | Combine front & back sides |
@@ -123,7 +124,7 @@ Settings are stored in `~/.config/papertray/settings.json` (default destination:
 Open **Settings** (`Ctrl+,`) to configure:
 - **Destination & Default Subfolder**: Local path (`~/...`) or SMB URI (`smb://server/share/folder`), plus an optional default subfolder pre-selected on startup.
 - **Filename Template**: Defaults to `{date}_{subject}_{sender}` with live preview and presets (`{date}`, `{title}` / `{subject}`, `{party}` / `{sender}`).
-- **Scan Enhancements**: Auto-deskew, blank-page skipping during scan, and default tone (`Original`, `Whiten Paper`, or `Crisp B&W`).
+- **Scan Enhancements**: Auto-deskew, auto-crop scanned pages (non-standard envelopes/receipts), blank-page skipping during scan, and default tone (`Original`, `Whiten Paper`, or `Crisp B&W`).
 - **OCR & PDF Output**: PDF/A OCR toggle, readable language chips + in-app `tessdata_fast` installer, sideways auto-rotation, OCR tilt fix, dust & shadow cleanup (`Off`, `Hidden OCR copy only`, `Apply to saved PDF pages too`), and PDF compression (`No compression`, `Lossless`, `Balanced`, `Compact`).
 - **AI Auto-Naming**: Provider (`Auto (System / Local)`, `Antigravity CLI (agy)`, `Claude CLI`, `Codex CLI`, or `OpenAI / Ollama API`), optional model, auto-fill on scan, and endpoint/key.
 
@@ -134,7 +135,7 @@ Papertray exposes scriptable CLI commands without opening a window, including an
 ```sh
 papertray scanners --json
 papertray status --json
-papertray scan --source ADF --size Letter --enhance document --deskew --skip-blank --subject "Lease Agreement" --sender "Northwind Properties" --json
+papertray scan --source ADF --size Letter --enhance document --deskew --auto-crop --skip-blank --subject "Lease Agreement" --sender "Northwind Properties" --json
 papertray archive ./scan.pdf --date 2026-11-29 --subject "Invoice" --sender "City Water" --optimize 2 --json
 papertray skill install
 ```

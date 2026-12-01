@@ -2,6 +2,14 @@
 
 All notable changes to Papertray are documented in this file.
 
+## [0.5.8] - 2026-12-01
+
+### Added
+- Interactive **Crop** mode (`C` shortcut) with 8-handle bounding-box editing, drag-to-move, drag-outside-to-draw, live physical dimension badge (`mm` / `in`), and exact cropped physical PDF page sizes.
+- Physical size presets (`Free`, `#10 Envelope`, `DL Envelope`, `Check`, `4×6" Photo`, `A5`, `Custom`), manual `W × H` dimension inputs with `⇄` orientation swap, persisted `mm` / `in` unit toggle, and batch `Apply to Doc` / `Apply All` with full Undo/Redo and rotation synchronization.
+- Smart **Auto-Crop** (`Auto-Crop`, `Auto-Crop All`, opt-in **Auto-crop scanned pages** setting, and `--auto-crop` / `--no-auto-crop` CLI flags) supporting dark-lid and white-bed flatbeds, bezel/dust filtering, zero-white-border solid-sheet trimming, and full-page Letter/A4 guard.
+- Paper-edge auto-straightening (`PageEnhancer::detectPaperEdgeSkewAngle`) integrated into `Auto-Crop` (single atomic Undo) and `Deskew`, plus an integrated live tilt slider (`0.1°` step with `6×6` alignment grid) directly inside Crop mode.
+
 ## [0.5.7] - 2026-11-30
 
 ### Added

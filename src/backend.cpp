@@ -66,6 +66,10 @@ QImage PageImageProvider::requestImage(const QString &id, QSize *size, const QSi
     const int rotation = query.queryItemValue(QStringLiteral("rot")).toInt();
     const double fineAngle = query.queryItemValue(QStringLiteral("angle")).toDouble();
     const QString enhanceMode = query.queryItemValue(QStringLiteral("enh"));
+    const QString cropStr = query.queryItemValue(QStringLiteral("crop"));
+    const QRectF cropRect = (cropStr.isEmpty() || cropStr == QStringLiteral("none"))
+                                ? QRectF()
+                                : PageEnhancer::parseCropQuery(cropStr);
     const bool isThumb = query.queryItemValue(QStringLiteral("thumb")) == QStringLiteral("1");
 
     QImageReader reader(filePath);
@@ -74,10 +78,16 @@ QImage PageImageProvider::requestImage(const QString &id, QSize *size, const QSi
     const QSize naturalSize = reader.size();
     if (naturalSize.isValid()) {
         int maxDim = 0;
-        if (requestedSize.isValid() && (requestedSize.width() > 0 || requestedSize.height() > 0))
+        if (requestedSize.isValid() && (requestedSize.width() > 0 || requestedSize.height() > 0)) {
             maxDim = qMax(requestedSize.width(), requestedSize.height());
-        else if (isThumb)
-            maxDim = 360;
+        } else if (isThumb) {
+            if (PageEnhancer::hasCrop(cropRect)) {
+                const double minSpan = qMax(0.2, qMin(cropRect.width(), cropRect.height()));
+                maxDim = qMin(1400, static_cast<int>(std::ceil(360.0 / minSpan)));
+            } else {
+                maxDim = 360;
+            }
+        }
 
         if (maxDim > 0 && (naturalSize.width() > maxDim || naturalSize.height() > maxDim))
             reader.setScaledSize(naturalSize.scaled(maxDim, maxDim, Qt::KeepAspectRatio));
@@ -87,7 +97,9 @@ QImage PageImageProvider::requestImage(const QString &id, QSize *size, const QSi
     if (img.isNull())
         return {};
 
-    img = PageEnhancer::applyEnhancements(img, rotation, fineAngle, enhanceMode);
+    img = PageEnhancer::applyEnhancements(img, rotation, fineAngle, enhanceMode, cropRect);
+    if (isThumb && PageEnhancer::hasCrop(cropRect) && (img.width() > 360 || img.height() > 360))
+        img = img.scaled(360, 360, Qt::KeepAspectRatio, Qt::SmoothTransformation);
 
     if (size)
         *size = img.size();
@@ -731,12 +743,29 @@ QString Backend::selectedPreviewUrl() const {
     const PageItem &item = m_workspace.pages().at(idx);
     const double angle = PageEnhancer::clampFineAngle(item.fineAngle);
     const QString enh = PageEnhancer::normalizeEnhanceMode(item.enhanceMode);
-    return QStringLiteral("image://page/%1?rot=%2&angle=%3&enh=%4&thumb=0&v=%5")
+    const QString cropQuery = PageEnhancer::formatCropQuery(item.cropRect);
+    const QString cropParam = cropQuery.isEmpty() ? QStringLiteral("none") : cropQuery;
+    return QStringLiteral("image://page/%1?rot=%2&angle=%3&enh=%4&thumb=0&v=%5&crop=%6")
         .arg(item.id)
         .arg(item.rotation)
         .arg(QString::number(angle, 'f', 1))
         .arg(enh)
-        .arg(m_workspace.revision());
+        .arg(m_workspace.revision())
+        .arg(cropParam);
+}
+
+QString Backend::selectedUncroppedPreviewUrl() const {
+    const int idx = m_workspace.selectedPageIndex();
+    if (idx < 0 || idx >= m_workspace.pageCount())
+        return {};
+    const PageItem &item = m_workspace.pages().at(idx);
+    const double angle = PageEnhancer::clampFineAngle(item.fineAngle);
+    const QString enh = PageEnhancer::normalizeEnhanceMode(item.enhanceMode);
+    return QStringLiteral("image://page/%1?rot=%2&angle=%3&enh=%4&thumb=0&crop=none")
+        .arg(item.id)
+        .arg(item.rotation)
+        .arg(QString::number(angle, 'f', 1))
+        .arg(enh);
 }
 
 int Backend::selectedPageRotation() const {
@@ -763,6 +792,69 @@ QString Backend::selectedPageEnhanceMode() const {
 bool Backend::selectedPageHasEnhancement() const {
     return std::abs(selectedPageFineAngle()) >= 0.05 ||
            selectedPageEnhanceMode() != QStringLiteral("none");
+}
+
+QRectF Backend::selectedPageCropRect() const {
+    const int idx = m_workspace.selectedPageIndex();
+    if (idx < 0 || idx >= m_workspace.pageCount())
+        return QRectF(0.0, 0.0, 1.0, 1.0);
+    const QRectF r = PageEnhancer::normalizeCropRect(m_workspace.pages().at(idx).cropRect);
+    return r.isNull() ? QRectF(0.0, 0.0, 1.0, 1.0) : r;
+}
+
+bool Backend::selectedPageHasCrop() const {
+    const int idx = m_workspace.selectedPageIndex();
+    if (idx < 0 || idx >= m_workspace.pageCount())
+        return false;
+    return PageEnhancer::hasCrop(m_workspace.pages().at(idx).cropRect);
+}
+
+QSize Backend::orientedPagePixelSize(const PageItem &page) const {
+    QSize nat = m_pagePixelSizeCache.value(page.id);
+    if (!nat.isValid() && !page.imagePath.isEmpty()) {
+        QImageReader reader(page.imagePath);
+        reader.setAutoTransform(true);
+        nat = reader.size();
+        if (nat.isValid())
+            m_pagePixelSizeCache.insert(page.id, nat);
+    }
+    if (!nat.isValid())
+        return {};
+    const int rotMod180 = ((page.rotation % 180) + 180) % 180;
+    return (rotMod180 == 90) ? QSize(nat.height(), nat.width()) : nat;
+}
+
+double Backend::selectedPageWidthMm() const {
+    const int idx = m_workspace.selectedPageIndex();
+    if (idx < 0 || idx >= m_workspace.pageCount())
+        return 210.0;
+    const PageItem &page = m_workspace.pages().at(idx);
+    const QSize px = orientedPagePixelSize(page);
+    if (!px.isValid())
+        return 210.0;
+    const int dpi = page.dpi > 0 ? page.dpi : 300;
+    return px.width() * 25.4 / dpi;
+}
+
+double Backend::selectedPageHeightMm() const {
+    const int idx = m_workspace.selectedPageIndex();
+    if (idx < 0 || idx >= m_workspace.pageCount())
+        return 297.0;
+    const PageItem &page = m_workspace.pages().at(idx);
+    const QSize px = orientedPagePixelSize(page);
+    if (!px.isValid())
+        return 297.0;
+    const int dpi = page.dpi > 0 ? page.dpi : 300;
+    return px.height() * 25.4 / dpi;
+}
+
+int Backend::activeDocPageCount() const {
+    const QList<DocRange> ranges = m_workspace.computeDocumentRanges();
+    const int docIdx = m_workspace.activeDocumentIndex();
+    if (docIdx < 0 || docIdx >= ranges.size())
+        return 0;
+    const DocRange &r = ranges.at(docIdx);
+    return r.endPage - r.startPage + 1;
 }
 
 void Backend::selectPage(int index) {
@@ -928,6 +1020,125 @@ void Backend::autoDeskewAllPages() {
     });
 }
 
+void Backend::finishCropUpdate(const QList<int> &changedIndices) {
+    if (changedIndices.isEmpty())
+        return;
+    notifyWorkspaceChanged(NotifyPages | NotifySelected | NotifyHistory | NotifyState | NotifyPreOcr | SyncProvider);
+    if (m_pipelineArmed) {
+        const auto &pages = m_workspace.pages();
+        for (int idx : changedIndices)
+            enqueueBackgroundWorkForPage(pages.at(idx));
+    }
+}
+
+void Backend::setPageCropRect(int index, double x, double y, double width, double height) {
+    if (!m_workspace.setPageCropRect(index, QRectF(x, y, width, height)))
+        return;
+    finishCropUpdate({index});
+}
+
+void Backend::resetPageCrop(int index) {
+    if (!m_workspace.resetPageCrop(index))
+        return;
+    finishCropUpdate({index});
+}
+
+void Backend::applyCropRectToActiveDoc(double x, double y, double width, double height) {
+    if (m_workspace.isEmpty())
+        return;
+    const QList<int> changedIndices =
+        m_workspace.applyCropRectToDocument(m_workspace.activeDocumentIndex(), QRectF(x, y, width, height));
+    if (changedIndices.isEmpty())
+        return;
+    finishCropUpdate(changedIndices);
+    setStatus(tr("Applied crop to current document."));
+}
+
+void Backend::applyCropRectToAll(double x, double y, double width, double height) {
+    if (m_workspace.isEmpty())
+        return;
+    const QList<int> changedIndices = m_workspace.applyCropRectToAll(QRectF(x, y, width, height));
+    if (changedIndices.isEmpty())
+        return;
+    finishCropUpdate(changedIndices);
+    setStatus(tr("Applied crop to all pages."));
+}
+
+void Backend::autoCropPage(int index) {
+    if (m_busy || index < 0 || index >= m_workspace.pageCount())
+        return;
+    clearMessages();
+    const PageItem target = m_workspace.pages().at(index);
+    const int pageNumber = index + 1;
+    const int wsGen = m_workspaceGeneration.load();
+
+    startWorker(tr("Auto-cropping page..."), [this, target, pageNumber, wsGen]() {
+        const PageAnalysisResult res =
+            PageEnhancer::analyzePageFile(target.imagePath, target.rotation, false, false, true, target.fineAngle,
+                                          target.dpi);
+        const QRectF detected = PageEnhancer::normalizeCropRect(res.cropRect);
+        const double detectedAngle = PageEnhancer::clampFineAngle(res.skewAngle);
+
+        QMetaObject::invokeMethod(this, [this, targetId = target.id, pageNumber, detected, detectedAngle, wsGen]() {
+            setBusyState(false);
+            if (m_shuttingDown.load() || wsGen != m_workspaceGeneration.load())
+                return;
+            const int curIdx = m_workspace.indexOfPageId(targetId);
+            if (curIdx < 0)
+                return;
+            if (!PageEnhancer::hasCrop(detected)) {
+                setStatus(tr("No smaller document edges detected on page %1.").arg(pageNumber));
+                return;
+            }
+            const double curAngle = m_workspace.pages().at(curIdx).fineAngle;
+            const double targetAngle = (std::abs(curAngle) < 0.05 && std::abs(detectedAngle) >= 0.2)
+                                           ? detectedAngle
+                                           : curAngle;
+            if (m_workspace.setPageCropAndAngle(curIdx, detected, targetAngle))
+                finishCropUpdate({curIdx});
+            setStatus(tr("Auto-cropped page %1.").arg(pageNumber));
+        }, Qt::QueuedConnection);
+    });
+}
+
+void Backend::autoCropAllPages() {
+    if (m_busy || m_workspace.isEmpty())
+        return;
+    clearMessages();
+    const QList<PageItem> snapshot = m_workspace.pages();
+    const int wsGen = m_workspaceGeneration.load();
+
+    startWorker(tr("Auto-cropping pages..."), [this, snapshot, wsGen]() {
+        QHash<int, QRectF> crops;
+        QHash<int, double> angles;
+        for (const PageItem &p : snapshot) {
+            if (m_shuttingDown.load())
+                return;
+            const PageAnalysisResult res =
+                PageEnhancer::analyzePageFile(p.imagePath, p.rotation, false, false, true, p.fineAngle, p.dpi);
+            if (PageEnhancer::hasCrop(res.cropRect)) {
+                crops.insert(p.id, res.cropRect);
+                const double detectedAngle = PageEnhancer::clampFineAngle(res.skewAngle);
+                if (std::abs(p.fineAngle) < 0.05 && std::abs(detectedAngle) >= 0.2)
+                    angles.insert(p.id, detectedAngle);
+            }
+        }
+
+        QMetaObject::invokeMethod(this, [this, crops, angles, wsGen]() {
+            setBusyState(false);
+            if (m_shuttingDown.load() || wsGen != m_workspaceGeneration.load())
+                return;
+            const QList<int> changedIndices = m_workspace.applyCropAndAngles(crops, angles);
+            if (changedIndices.isEmpty()) {
+                setStatus(tr("No smaller document edges detected."));
+                return;
+            }
+            finishCropUpdate(changedIndices);
+            setStatus(tr("Auto-cropped %n pages.", "", changedIndices.size()));
+        }, Qt::QueuedConnection);
+    });
+}
+
 void Backend::removeBlankPages() {
     if (m_busy || m_workspace.isEmpty())
         return;
@@ -1029,6 +1240,7 @@ void Backend::clearDocument() {
     m_workspace.clear();
     m_pageOcrCache.clear();
     m_pagePreOcrPdfCache.clear();
+    m_pagePixelSizeCache.clear();
     if (m_awaitingBackSides) {
         m_awaitingBackSides = false;
         m_duplexFrontCount = 0;
@@ -1093,6 +1305,15 @@ void Backend::setOcrEnabled(bool enabled) {
     else if (m_pipelineArmed && !m_workspace.isEmpty())
         enqueueBackgroundWorkForAllPages();
     emit preOcrChanged();
+}
+
+void Backend::setCropUnit(const QString &unit) {
+    const QString norm = AppSettings::normalizeCropUnit(unit);
+    if (m_settings.cropUnit == norm)
+        return;
+    m_settings.cropUnit = norm;
+    persistSettings();
+    emit settingsChanged();
 }
 
 QString Backend::selectedSubfolder() const {
@@ -1467,7 +1688,7 @@ void Backend::handleStreamedPage(const QString &path, int dpi, bool enqueueBackg
 void Backend::enqueueAnalysisOrBackgroundForPage(const PageItem &page, bool checkBlank) {
     if (m_shuttingDown.load())
         return;
-    if (!m_settings.autoDeskew && !checkBlank) {
+    if (!m_settings.autoDeskew && !checkBlank && !m_settings.autoCrop) {
         enqueueBackgroundWorkForPage(page);
         return;
     }
@@ -1476,7 +1697,7 @@ void Backend::enqueueAnalysisOrBackgroundForPage(const PageItem &page, bool chec
     if (m_analyzeInFlight.contains(page.id) || alreadyQueued)
         return;
 
-    m_analyzeQueue.append(AnalyzeTask{page, m_settings.autoDeskew, checkBlank});
+    m_analyzeQueue.append(AnalyzeTask{page, m_settings.autoDeskew, checkBlank, m_settings.autoCrop});
     pumpAnalyzeQueue();
 }
 
@@ -1497,12 +1718,12 @@ void Backend::pumpAnalyzeQueue() {
             if (m_shuttingDown.load())
                 return;
 
-            const PageAnalysisResult res = (wsGen == m_workspaceGeneration.load())
-                                               ? PageEnhancer::analyzePageFile(task.page.imagePath,
-                                                                               task.page.rotation,
-                                                                               task.checkSkew,
-                                                                               task.checkBlank)
-                                               : PageAnalysisResult{};
+            const PageAnalysisResult res =
+                (wsGen == m_workspaceGeneration.load())
+                    ? PageEnhancer::analyzePageFile(task.page.imagePath, task.page.rotation,
+                                                    task.checkSkew, task.checkBlank,
+                                                    task.checkCrop, task.page.fineAngle, task.page.dpi)
+                    : PageAnalysisResult{};
 
             QMetaObject::invokeMethod(this, [this, task, wsGen, res]() {
                 m_analyzeInFlight.remove(task.page.id);
@@ -1531,9 +1752,19 @@ void Backend::pumpAnalyzeQueue() {
                             return;
                         }
 
-                        if (task.checkSkew && std::abs(res.skewAngle) >= 0.3 &&
+                        bool modified = false;
+                        const double minSkew = task.checkCrop ? 0.2 : 0.3;
+                        if ((task.checkSkew || task.checkCrop) && std::abs(res.skewAngle) >= minSkew &&
                             std::abs(m_workspace.pages().at(idx).fineAngle) < 0.05) {
                             m_workspace.pagesMutable()[idx].fineAngle = PageEnhancer::clampFineAngle(res.skewAngle);
+                            modified = true;
+                        }
+                        if (task.checkCrop && PageEnhancer::hasCrop(res.cropRect) &&
+                            !PageEnhancer::hasCrop(m_workspace.pages().at(idx).cropRect)) {
+                            m_workspace.pagesMutable()[idx].cropRect = PageEnhancer::normalizeCropRect(res.cropRect);
+                            modified = true;
+                        }
+                        if (modified) {
                             m_workspace.bumpRevision();
                             int flags = NotifyPages | SyncProvider;
                             if (idx == m_workspace.selectedPageIndex())

@@ -33,12 +33,21 @@ QString AppSettings::normalizeCleanMode(const QString &mode) {
     return QStringLiteral("ocr");
 }
 
+QString AppSettings::normalizeCropUnit(const QString &unit) {
+    const QString u = unit.trimmed().toLower();
+    if (u == QStringLiteral("in") || u == QStringLiteral("inch") || u == QStringLiteral("inches"))
+        return QStringLiteral("in");
+    return QStringLiteral("mm");
+}
+
 void AppSettings::resetToDefaults() {
     archiveDestination = defaultArchivePath();
     defaultSubfolder.clear();
     namingTemplate = QStringLiteral("{date}_{subject}_{sender}");
 
     autoDeskew = true;
+    autoCrop = false;
+    cropUnit = QStringLiteral("mm");
     defaultEnhanceMode = QStringLiteral("none");
     skipBlankPages = false;
 
@@ -90,6 +99,10 @@ bool AppSettings::loadFromFile(const QString &filePath) {
 
     if (obj.contains(QStringLiteral("autoDeskew")))
         autoDeskew = obj.value(QStringLiteral("autoDeskew")).toBool(true);
+    if (obj.contains(QStringLiteral("autoCrop")))
+        autoCrop = obj.value(QStringLiteral("autoCrop")).toBool(false);
+    if (obj.contains(QStringLiteral("cropUnit")))
+        cropUnit = normalizeCropUnit(obj.value(QStringLiteral("cropUnit")).toString());
     if (obj.contains(QStringLiteral("defaultEnhanceMode")))
         defaultEnhanceMode = PageEnhancer::normalizeEnhanceMode(obj.value(QStringLiteral("defaultEnhanceMode")).toString());
     if (obj.contains(QStringLiteral("skipBlankPages")))
@@ -159,6 +172,8 @@ bool AppSettings::saveToFile(const QString &filePath) const {
     obj.insert(QStringLiteral("defaultSubfolder"), defaultSubfolder);
     obj.insert(QStringLiteral("namingTemplate"), namingTemplate);
     obj.insert(QStringLiteral("autoDeskew"), autoDeskew);
+    obj.insert(QStringLiteral("autoCrop"), autoCrop);
+    obj.insert(QStringLiteral("cropUnit"), normalizeCropUnit(cropUnit));
     obj.insert(QStringLiteral("defaultEnhanceMode"), PageEnhancer::normalizeEnhanceMode(defaultEnhanceMode));
     obj.insert(QStringLiteral("skipBlankPages"), skipBlankPages);
     obj.insert(QStringLiteral("ocrEnabled"), ocrEnabled);
@@ -217,6 +232,10 @@ void AppSettings::applyVariantMap(const QVariantMap &map) {
 
     if (map.contains(QStringLiteral("autoDeskew")))
         autoDeskew = map.value(QStringLiteral("autoDeskew")).toBool();
+    if (map.contains(QStringLiteral("autoCrop")))
+        autoCrop = map.value(QStringLiteral("autoCrop")).toBool();
+    if (map.contains(QStringLiteral("cropUnit")))
+        cropUnit = normalizeCropUnit(map.value(QStringLiteral("cropUnit")).toString());
     if (map.contains(QStringLiteral("defaultEnhanceMode")))
         defaultEnhanceMode = PageEnhancer::normalizeEnhanceMode(map.value(QStringLiteral("defaultEnhanceMode")).toString());
     if (map.contains(QStringLiteral("skipBlankPages")))
