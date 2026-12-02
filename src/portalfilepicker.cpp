@@ -97,14 +97,30 @@ void PortalFilePicker::pickFolder(const QString &title) {
 
 void PortalFilePicker::pickSaveFile(const QString &title, const QString &suggestedName) {
     QVariantMap options;
-    options.insert(QStringLiteral("current_name"),
-                   suggestedName.trimmed().isEmpty() ? QStringLiteral("Document.pdf") : suggestedName.trimmed());
-    const QList<PortalFilter> filters{
-        {tr("PDF documents"),
-         {{0, QStringLiteral("*.pdf")},
-          {0, QStringLiteral("*.PDF")}}},
-        {tr("All files"), {{0, QStringLiteral("*")}}}
-    };
+    const QString clean = suggestedName.trimmed().isEmpty() ? QStringLiteral("Document.pdf") : suggestedName.trimmed();
+    options.insert(QStringLiteral("current_name"), clean);
+    const QString lower = clean.toLower();
+    QList<PortalFilter> filters;
+    if (lower.endsWith(QStringLiteral(".png"))) {
+        filters = {
+            {tr("PNG images"), {{0, QStringLiteral("*.png")}, {0, QStringLiteral("*.PNG")}}},
+            {tr("JPEG images"), {{0, QStringLiteral("*.jpg")}, {0, QStringLiteral("*.jpeg")},
+                                 {0, QStringLiteral("*.JPG")}, {0, QStringLiteral("*.JPEG")}}},
+            {tr("All files"), {{0, QStringLiteral("*")}}}
+        };
+    } else if (lower.endsWith(QStringLiteral(".jpg")) || lower.endsWith(QStringLiteral(".jpeg"))) {
+        filters = {
+            {tr("JPEG images"), {{0, QStringLiteral("*.jpg")}, {0, QStringLiteral("*.jpeg")},
+                                 {0, QStringLiteral("*.JPG")}, {0, QStringLiteral("*.JPEG")}}},
+            {tr("PNG images"), {{0, QStringLiteral("*.png")}, {0, QStringLiteral("*.PNG")}}},
+            {tr("All files"), {{0, QStringLiteral("*")}}}
+        };
+    } else {
+        filters = {
+            {tr("PDF documents"), {{0, QStringLiteral("*.pdf")}, {0, QStringLiteral("*.PDF")}}},
+            {tr("All files"), {{0, QStringLiteral("*")}}}
+        };
+    }
     options.insert(QStringLiteral("filters"), QVariant::fromValue(filters));
     sendPortalRequest(RequestKind::SaveFile, QStringLiteral("SaveFile"), title, options);
 }

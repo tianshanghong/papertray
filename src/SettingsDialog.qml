@@ -675,6 +675,15 @@ Dialog {
                 }
             }
 
+            Label {
+                Layout.fillWidth: true
+                text: qsTr("Applied only during PDF OCR export (not shown in preview). Leave off to keep exported PDFs identical to preview.")
+                font.pixelSize: 11
+                color: "#8b8c98"
+                wrapMode: Text.WordWrap
+                opacity: ocrSwitch.checked ? 1.0 : 0.6
+            }
+
             RowLayout {
                 Layout.fillWidth: true
                 spacing: 10

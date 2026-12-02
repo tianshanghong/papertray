@@ -7,6 +7,22 @@
 #include <QStringList>
 #include <QVariantMap>
 
+// Named scan workflow preset combining scanner capture and page prep options.
+struct ScanProfile {
+    QString id;
+    QString name;
+    bool builtIn = false;
+    QString scanSource;        // "" = keep current, "Flatbed", "ADF"
+    QString scanMode;          // "" = keep current, "Color", "Gray"
+    int scanDpi = 0;           // 0 = keep current
+    QString pageSize;          // "" = keep current, "Auto", "Letter", "A4", "A5", "Legal"
+    int duplexMode = -1;       // -1 = keep current, 0 = 1-Sided, 1 = 2-Sided
+    int autoDeskew = -1;       // -1 = keep current, 0 = off, 1 = on
+    int autoCrop = -1;         // -1 = keep current, 0 = off, 1 = on
+    int skipBlankPages = -1;   // -1 = keep current, 0 = off, 1 = on
+    QString enhanceMode;       // "" = keep current, "none", "document", "bw"
+};
+
 // Persistent Papertray configuration, normalization, and OCR option builder.
 struct AppSettings {
     QString archiveDestination;
@@ -21,8 +37,8 @@ struct AppSettings {
 
     bool ocrEnabled = true;
     QString ocrLanguage;
-    bool ocrAutoRotate = true;
-    bool ocrDeskew = true;
+    bool ocrAutoRotate = false;
+    bool ocrDeskew = false;
     QString ocrCleanMode = QStringLiteral("ocr");
     int ocrOptimize = 1;
 
@@ -40,15 +56,24 @@ struct AppSettings {
     QString aiApiKey;
     bool aiAutoFillOnScan = true;
 
+    static constexpr int kMaxRecentSenders = 20;
+
     QStringList recentSenders;
+    QList<ScanProfile> customScanProfiles;
+    QString activeScanProfileId;
 
     bool ocrClean() const { return ocrCleanMode != QStringLiteral("off"); }
+
+    static QList<ScanProfile> builtInScanProfiles();
+    QList<ScanProfile> allScanProfiles() const;
 
     void resetToDefaults();
     bool loadFromFile(const QString &filePath);
     bool saveToFile(const QString &filePath) const;
     void applyVariantMap(const QVariantMap &map);
     void recordRecentSender(const QString &senderName);
+    bool removeRecentSender(const QString &senderName);
+    bool clearRecentSenders();
 
     OcrOptions baseOcrOptions(int jobs = 0) const;
     OcrOptions ocrOptionsForPage(const PageItem &page, int jobs = 0) const;

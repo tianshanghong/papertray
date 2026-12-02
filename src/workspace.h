@@ -2,8 +2,10 @@
 
 #include "ainamer.h"
 #include "archiver.h"
+#include "enhancer.h"
 
 #include <QHash>
+#include <QJsonObject>
 #include <QList>
 #include <QSet>
 #include <QString>
@@ -99,6 +101,19 @@ public:
                                   const QHash<int, double> &anglesById);
     bool applyEnhanceModeToAll(const QString &mode);
     bool resetPageEnhancements(int index);
+
+    bool addPageRedaction(int index, const QRectF &rect);
+    bool removePageRedaction(int index, int redactIndex);
+    bool clearPageRedactions(int index);
+    bool setPageRedactions(int index, const QList<QRectF> &rects);
+
+    bool replacePagesWithMerged(int firstIndex, int secondIndex, const QString &mergedImagePath, int dpi);
+    bool splitPageIntoCroppedItems(int index, const QList<MultiItemDetection> &items);
+
+    QJsonObject toSessionJson(const QHash<int, QString> &relativeFilesByPageId,
+                              const QString &selectedSubfolder) const;
+    bool loadFromSessionJson(const QJsonObject &root, const QString &pagesDir,
+                             QString *selectedSubfolderOut = nullptr);
 
     bool movePage(int fromIndex, int toIndex);
     void removePageAtInternal(int index);

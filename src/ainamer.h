@@ -25,6 +25,7 @@ struct AiSuggestion {
     QString date;
     QString title;
     QString party;
+    QString subfolder;
     QString usedProvider;
 };
 
@@ -33,6 +34,7 @@ struct AiDocSplit {
     QString date;
     QString title;
     QString party;
+    QString subfolder;
 };
 
 // Extracts document text (pdftotext or fast downscaled Tesseract) and infers filename / split metadata via AI.
@@ -56,6 +58,18 @@ public:
 
     static QString shortenPartyName(const QString &raw);
 
+    static QString matchKnownParty(const QString &candidate, const QStringList &knownParties);
+
+    static QString matchSubfolder(const QString &candidate, const QStringList &availableSubfolders);
+
+    static QString buildMetadataPrompt(const QString &docText,
+                                       const QStringList &availableSubfolders = {},
+                                       const QStringList &knownParties = {});
+
+    static QString buildSplitPrompt(const QStringList &pageTexts,
+                                    const QStringList &availableSubfolders = {},
+                                    const QStringList &knownParties = {});
+
     static bool parseAiJson(const QString &raw, AiSuggestion *out);
 
     static bool parseAgyEnvelope(const QString &raw, AiSuggestion *out, QString *errorOut = nullptr);
@@ -73,8 +87,12 @@ public:
     static QStringList autoProviderOrder(const AiConfig &cfg, const OmarchyAgentContext &ctx);
 
     static bool suggestMetadata(const QString &docText, const AiConfig &cfg,
-                                AiSuggestion *out, QString *errorOut);
+                                AiSuggestion *out, QString *errorOut,
+                                const QStringList &availableSubfolders = {},
+                                const QStringList &knownParties = {});
 
     static bool suggestDocumentSplits(const QStringList &pageTexts, const AiConfig &cfg,
-                                      QList<AiDocSplit> *out, QString *usedProviderOut, QString *errorOut);
+                                      QList<AiDocSplit> *out, QString *usedProviderOut, QString *errorOut,
+                                      const QStringList &availableSubfolders = {},
+                                      const QStringList &knownParties = {});
 };

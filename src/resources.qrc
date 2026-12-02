@@ -4,6 +4,7 @@
         <file alias="PageStrip.qml">PageStrip.qml</file>
         <file alias="PagePreview.qml">PagePreview.qml</file>
         <file alias="ArchivePanel.qml">ArchivePanel.qml</file>
+        <file alias="PresetEditorDialog.qml">PresetEditorDialog.qml</file>
         <file alias="SettingsDialog.qml">SettingsDialog.qml</file>
         <file alias="HelpOverlay.qml">HelpOverlay.qml</file>
         <file alias="AppButton.qml">AppButton.qml</file>

@@ -11,6 +11,7 @@ ColumnLayout {
     property alias text: input.text
     property alias inputEnabled: input.enabled
     property alias readOnly: input.readOnly
+    property alias echoMode: input.echoMode
     property bool compact: false
     property string trailingText: ""
     property bool trailingEnabled: true
@@ -18,6 +19,8 @@ ColumnLayout {
     signal textEdited(string newText)
     signal accepted()
     signal trailingClicked()
+
+    function focusInput() { input.forceActiveFocus() }
 
     Label {
         visible: field.label.length > 0

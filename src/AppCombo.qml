@@ -5,6 +5,7 @@ ComboBox {
     id: control
 
     property bool compact: false
+    property real popupMinWidth: 160
 
     hoverEnabled: true
     implicitHeight: compact ? 28 : 34
@@ -57,7 +58,7 @@ ComboBox {
 
     popup: Popup {
         y: control.height + 2
-        width: Math.max(control.width, 160)
+        width: Math.max(control.width, control.popupMinWidth)
         implicitHeight: Math.min(contentItem.implicitHeight + 2, 260)
         padding: 1
 

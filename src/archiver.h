@@ -17,6 +17,22 @@ struct PageItem {
     double fineAngle = 0.0;
     QString enhanceMode; // "", "none", "document", "bw"
     QRectF cropRect;     // normalized 0..1 post-rotation/deskew rect; null = full page
+    QList<QRectF> redactions; // normalized 0..1 pre-crop rects burned pure black before export & OCR
+    bool autoDeskewChecked = false;
+};
+
+struct PdfMetadata {
+    QString title;
+    QString author;
+    QString subject;
+    QString creationDate; // YYYY-MM-DD
+
+    bool isEmpty() const {
+        return title.trimmed().isEmpty() &&
+               author.trimmed().isEmpty() &&
+               subject.trimmed().isEmpty() &&
+               creationDate.trimmed().isEmpty();
+    }
 };
 
 struct OcrLanguageInfo {
@@ -27,8 +43,8 @@ struct OcrLanguageInfo {
 
 struct OcrOptions {
     QString language;
-    bool autoRotate = true;
-    bool deskew = true;
+    bool autoRotate = false;
+    bool deskew = false;
     QString cleanMode = QStringLiteral("ocr"); // "off", "ocr", "final"
     int optimizeLevel = 1;                     // 0..3
     int jobs = 0;
@@ -41,6 +57,7 @@ public:
     static QString findExecutable(const QString &name);
 
     static QString sanitizeSegment(const QString &text);
+    static QString sanitizeSubfolderPath(const QString &rawPath);
     static QString formatFilename(const QString &templateStr, const QString &date,
                                   const QString &subject, const QString &sender);
 
@@ -73,27 +90,34 @@ public:
     static bool ensureDestinationReady(const QString &dest, QString *errorOut,
                                        bool *authNeededOut = nullptr);
     static QStringList listSubfolders(const QString &dest, QString *errorOut,
-                                      bool *authNeededOut = nullptr);
+                                      bool *authNeededOut = nullptr,
+                                      int maxDepth = 4, int maxFolders = 200);
     static bool createSubfolder(const QString &dest, const QString &name, QString *errorOut,
                                 bool *authNeededOut = nullptr);
 
     static bool assemblePdf(const QList<PageItem> &pages, const QString &outputPath,
-                            QString *errorOut);
+                            QString *errorOut, const PdfMetadata &meta = {});
     static bool buildDocumentPdf(const QList<PageItem> &pages, const QString &directSourcePdf,
                                  bool doOcr, const OcrOptions &baseOcrOpts,
                                  const QHash<QString, QString> &preOcrCache,
                                  const QString &workPath, const QString &fileTag,
                                  const std::function<void(const QString &)> &reportProgress,
-                                 QString *outPdfPath, bool *outIsOwnedTemp, QString *errorOut);
+                                 QString *outPdfPath, bool *outIsOwnedTemp, QString *errorOut,
+                                 const PdfMetadata &meta = {}, const QString &pdfPassword = {});
     static QString preOcrCacheKey(const PageItem &page, const OcrOptions &opts);
     static bool mergePdfs(const QStringList &pdfPaths, const QString &outputPath,
                           QString *errorOut);
     static bool renderPdfPages(const QString &pdfPath, const QString &outputDir, int dpi,
                                QStringList *imagePathsOut, QString *errorOut);
     static bool runOcr(const QString &inputPdf, const QString &outputPdf, const OcrOptions &opts,
-                       QString *errorOut);
+                       QString *errorOut, const PdfMetadata &meta = {});
     static bool runOcr(const QString &inputPdf, const QString &outputPdf, const QString &lang,
                        bool clean, QString *errorOut, int jobs = 0);
+    static bool applyPdfMetadata(const QString &inputPdf, const QString &outputPdf,
+                                 const PdfMetadata &meta, QString *errorOut);
+    static bool encryptPdf(const QString &inputPdf, const QString &outputPdf,
+                           const QString &userPassword, QString *errorOut);
+    static bool exportPageImage(const PageItem &page, const QString &outputPath, QString *errorOut);
 
     static bool copyFileAtomically(const QString &srcPath, const QString &dstPath, bool overwrite,
                                    QString *errorOut);
@@ -101,4 +125,7 @@ public:
                             const QString &desiredFilename, QString *archivedLocationOut,
                             QString *errorOut, bool *authNeededOut = nullptr);
     static bool openLocation(const QString &location, QString *errorOut);
+    static QStringList fileManagerRevealUris(const QStringList &locations,
+                                             QString *fallbackFolderOut = nullptr);
+    static bool revealInFileManager(const QStringList &locations, QString *errorOut);
 };

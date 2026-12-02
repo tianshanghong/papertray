@@ -7,6 +7,8 @@
 #include <QPainter>
 #include <QPdfWriter>
 #include <QSignalSpy>
+#include <QTcpServer>
+#include <QTcpSocket>
 #include <QTemporaryDir>
 #include <QtTest>
 
@@ -29,6 +31,7 @@ public:
     QStringList nextFiles;
     QString nextFolder;
     QString nextSaveFile;
+    int saveFileCallCount = 0;
 
     void pickImportFiles(const QString &) override {
         if (nextFiles.isEmpty())
@@ -45,6 +48,7 @@ public:
     }
 
     void pickSaveFile(const QString &, const QString &) override {
+        ++saveFileCallCount;
         if (nextSaveFile.isEmpty())
             emit cancelled();
         else
@@ -173,8 +177,8 @@ private slots:
         const QString img2 = createSampleImage(imgDir.filePath("scan2.png"), "Signature");
 
         QList<PageItem> pages{
-            {1, img1, 0, 300, false, 0.0, {}, {}},
-            {2, img2, 90, 300, false, 0.0, {}, {}},
+            {1, img1, 0, 300, false, 0.0, {}, {}, {}},
+            {2, img2, 90, 300, false, 0.0, {}, {}, {}},
         };
         const QString assembledPdf = imgDir.filePath("assembled.pdf");
         QString err;
@@ -693,9 +697,9 @@ private slots:
 
         backend.addPageImagesForTesting(imgs, 300);
         QList<AiDocSplit> splits{
-            {1, QStringLiteral("2026-11-01"), QStringLiteral("Tax Return"), QStringLiteral("IRS")},
-            {3, QStringLiteral("2026-11-15"), QStringLiteral("Water Bill"), QStringLiteral("City Water")},
-            {4, QStringLiteral("2026-11-20"), QStringLiteral("NDA"), QStringLiteral("Acme")},
+            {1, QStringLiteral("2026-11-01"), QStringLiteral("Tax Return"), QStringLiteral("IRS"), {}},
+            {3, QStringLiteral("2026-11-15"), QStringLiteral("Water Bill"), QStringLiteral("City Water"), {}},
+            {4, QStringLiteral("2026-11-20"), QStringLiteral("NDA"), QStringLiteral("Acme"), {}},
         };
         backend.applySplitsForTesting(splits);
         QCOMPARE(backend.documentCount(), 3);
@@ -768,8 +772,8 @@ private slots:
         const QString pdf2 = dir.filePath(QStringLiteral("p2.pdf"));
 
         QString err;
-        QVERIFY2(Archiver::assemblePdf({{1, img1, 0, 300, false, 0.0, {}, {}}}, pdf1, &err), qPrintable(err));
-        QVERIFY2(Archiver::assemblePdf({{2, img2, 0, 300, false, 0.0, {}, {}}}, pdf2, &err), qPrintable(err));
+        QVERIFY2(Archiver::assemblePdf({{1, img1, 0, 300, false, 0.0, {}, {}, {}}}, pdf1, &err), qPrintable(err));
+        QVERIFY2(Archiver::assemblePdf({{2, img2, 0, 300, false, 0.0, {}, {}, {}}}, pdf2, &err), qPrintable(err));
 
         const QString singleMerged = dir.filePath(QStringLiteral("single_out.pdf"));
         QVERIFY2(Archiver::mergePdfs({pdf1}, singleMerged, &err), qPrintable(err));
@@ -787,7 +791,7 @@ private slots:
 
     void preOcrCacheKeyInvalidation()
     {
-        PageItem p{7, QStringLiteral("/tmp/p.png"), 0, 300, false, 0.0, {}, {}};
+        PageItem p{7, QStringLiteral("/tmp/p.png"), 0, 300, false, 0.0, {}, {}, {}};
         const QString base = Backend::preOcrCacheKey(p, QStringLiteral("eng"), true);
 
         PageItem rotated = p;
@@ -843,8 +847,8 @@ private slots:
         const QString cachedPdf1 = preOcrDir.filePath(QStringLiteral("c1.pdf"));
         const QString cachedPdf2 = preOcrDir.filePath(QStringLiteral("c2.pdf"));
         QString err;
-        QVERIFY2(Archiver::assemblePdf({{id1, img1, 0, 300, false, 0.0, {}, {}}}, cachedPdf1, &err), qPrintable(err));
-        QVERIFY2(Archiver::assemblePdf({{id2, img2, 0, 300, false, 0.0, {}, {}}}, cachedPdf2, &err), qPrintable(err));
+        QVERIFY2(Archiver::assemblePdf({{id1, img1, 0, 300, false, 0.0, {}, {}, {}}}, cachedPdf1, &err), qPrintable(err));
+        QVERIFY2(Archiver::assemblePdf({{id2, img2, 0, 300, false, 0.0, {}, {}, {}}}, cachedPdf2, &err), qPrintable(err));
 
         backend.setPreOcrPdfForTesting(id1, cachedPdf1);
         QCOMPARE(backend.preOcrReadyCount(), 1);
@@ -1039,6 +1043,9 @@ private slots:
         QCOMPARE(backend.selectedPageFineAngle(), 0.0);
         QCOMPARE(backend.selectedPageEnhanceMode(), QStringLiteral("none"));
 
+        QCOMPARE(backend.ocrAutoRotate(), false);
+        QCOMPARE(backend.ocrDeskew(), false);
+
         QVariantMap s;
         s.insert(QStringLiteral("archiveDestination"), imgDir.path());
         s.insert(QStringLiteral("defaultSubfolder"), QStringLiteral("Enhanced"));
@@ -1048,8 +1055,8 @@ private slots:
         s.insert(QStringLiteral("skipBlankPages"), true);
         s.insert(QStringLiteral("ocrEnabled"), true);
         s.insert(QStringLiteral("ocrLanguage"), QStringLiteral("eng"));
-        s.insert(QStringLiteral("ocrAutoRotate"), false);
-        s.insert(QStringLiteral("ocrDeskew"), false);
+        s.insert(QStringLiteral("ocrAutoRotate"), true);
+        s.insert(QStringLiteral("ocrDeskew"), true);
         s.insert(QStringLiteral("ocrCleanMode"), QStringLiteral("final"));
         s.insert(QStringLiteral("ocrOptimize"), 2);
         backend.saveAllSettings(s);
@@ -1059,13 +1066,13 @@ private slots:
         QCOMPARE(reloaded.autoDeskew(), false);
         QCOMPARE(reloaded.defaultEnhanceMode(), QStringLiteral("document"));
         QCOMPARE(reloaded.skipBlankPages(), true);
-        QCOMPARE(reloaded.ocrAutoRotate(), false);
-        QCOMPARE(reloaded.ocrDeskew(), false);
+        QCOMPARE(reloaded.ocrAutoRotate(), true);
+        QCOMPARE(reloaded.ocrDeskew(), true);
         QCOMPARE(reloaded.ocrCleanMode(), QStringLiteral("final"));
         QCOMPARE(reloaded.ocrClean(), true);
         QCOMPARE(reloaded.ocrOptimize(), 2);
 
-        PageItem p{9, QStringLiteral("/tmp/p9.png"), 0, 300, false, 0.0, QStringLiteral("none"), {}};
+        PageItem p{9, QStringLiteral("/tmp/p9.png"), 0, 300, false, 0.0, QStringLiteral("none"), {}, {}};
         OcrOptions opts;
         opts.language = QStringLiteral("eng");
         opts.autoRotate = true;
@@ -1210,14 +1217,17 @@ private slots:
         QCOMPARE(s.ocrOptimize, 0);
         QCOMPARE(s.defaultEnhanceMode, QStringLiteral("none"));
 
-        // Recent senders deduplicate, promote to front, and stay capped at 12.
-        for (int i = 1; i <= 15; ++i)
+        // Recent senders deduplicate, promote to front, and stay capped at 20.
+        for (int i = 1; i <= 24; ++i)
             s.recordRecentSender(QStringLiteral("Vendor %1").arg(i));
-        QCOMPARE(s.recentSenders.size(), 12);
-        QCOMPARE(s.recentSenders.first(), QStringLiteral("Vendor 15"));
+        QCOMPARE(s.recentSenders.size(), 20);
+        QCOMPARE(s.recentSenders.first(), QStringLiteral("Vendor 24"));
         s.recordRecentSender(QStringLiteral("  Vendor 10  "));
-        QCOMPARE(s.recentSenders.size(), 12);
+        QCOMPARE(s.recentSenders.size(), 20);
         QCOMPARE(s.recentSenders.first(), QStringLiteral("Vendor 10"));
+        QVERIFY(s.removeRecentSender(QStringLiteral("Vendor 24")));
+        QVERIFY(!s.recentSenders.contains(QStringLiteral("Vendor 24")));
+        QCOMPARE(s.recentSenders.size(), 19);
 
         // Atomic save leaves no temporary residue and round-trips cleanly.
         s.ocrCleanMode = QStringLiteral("final");
@@ -1227,6 +1237,43 @@ private slots:
         QVERIFY(reloaded.loadFromFile(path));
         QCOMPARE(reloaded.ocrCleanMode, QStringLiteral("final"));
         QCOMPARE(reloaded.recentSenders, s.recentSenders);
+
+        QVERIFY(reloaded.clearRecentSenders());
+        QVERIFY(reloaded.recentSenders.isEmpty());
+        QVERIFY(!reloaded.clearRecentSenders());
+
+        // Backend::removeRecentSender and clearRecentSenders persist across reloads.
+        QTemporaryDir senderCfgDir;
+        FakeFilePicker senderPicker;
+        {
+            Backend sb(senderCfgDir.path(), &senderPicker);
+            const QString img = createSampleImage(dir.filePath(QStringLiteral("s1.png")), QStringLiteral("Sender"));
+            sb.addPageImagesForTesting({img}, 300);
+            sb.setSender(QStringLiteral("Northwind Bank"));
+            QVariantMap sm;
+            sm.insert(QStringLiteral("archiveDestination"), dir.path());
+            sm.insert(QStringLiteral("ocrEnabled"), false);
+            sb.saveAllSettings(sm);
+            QTRY_VERIFY_WITH_TIMEOUT(!sb.busy(), 5000);
+            sb.archiveDocument();
+            QTRY_VERIFY_WITH_TIMEOUT(!sb.busy(), 10000);
+            sb.setSender(QStringLiteral("Pacific Health"));
+            sb.archiveDocument();
+            QTRY_VERIFY_WITH_TIMEOUT(!sb.busy(), 10000);
+            QCOMPARE(sb.recentSenders().size(), 2);
+            sb.removeRecentSender(QStringLiteral("Northwind Bank"));
+            QCOMPARE(sb.recentSenders(), QStringList{QStringLiteral("Pacific Health")});
+        }
+        {
+            Backend sb2(senderCfgDir.path(), &senderPicker);
+            QCOMPARE(sb2.recentSenders(), QStringList{QStringLiteral("Pacific Health")});
+            sb2.clearRecentSenders();
+            QVERIFY(sb2.recentSenders().isEmpty());
+        }
+        {
+            Backend sb3(senderCfgDir.path(), &senderPicker);
+            QVERIFY(sb3.recentSenders().isEmpty());
+        }
     }
 
     void workspaceAnchorDeletionMoveAndClearUndo()
@@ -1434,8 +1481,8 @@ private slots:
         if (!Archiver::findExecutable(QStringLiteral("ocrmypdf")).isEmpty()) {
             const QString pA = createSampleImage(imgDir.filePath(QStringLiteral("preA.png")), QStringLiteral("Cached Page A"));
             const QString pB = createSampleImage(imgDir.filePath(QStringLiteral("preB.png")), QStringLiteral("Uncached Page B"));
-            PageItem itemA{101, pA, 0, 300, false, 0.0, QStringLiteral("none"), {}};
-            PageItem itemB{102, pB, 0, 300, false, 0.0, QStringLiteral("none"), {}};
+            PageItem itemA{101, pA, 0, 300, false, 0.0, QStringLiteral("none"), {}, {}};
+            PageItem itemB{102, pB, 0, 300, false, 0.0, QStringLiteral("none"), {}, {}};
 
             OcrOptions opts;
             opts.language = QStringLiteral("eng");
@@ -1482,8 +1529,8 @@ private slots:
         }
 
         if (!Archiver::findExecutable(QStringLiteral("pdftotext")).isEmpty()) {
-            PageItem pg1{1, QString(), 0, 150, false, 0.0, QString(), {}};
-            PageItem pg2{2, QString(), 0, 150, false, 0.0, QString(), {}};
+            PageItem pg1{1, QString(), 0, 150, false, 0.0, QString(), {}, {}};
+            PageItem pg2{2, QString(), 0, 150, false, 0.0, QString(), {}, {}};
             const QStringList texts = AiNamer::extractPagesTextParallel({pg1, pg2}, pdfPath, QStringLiteral("eng"));
             QCOMPARE(texts.size(), 2);
             QVERIFY(texts.at(0).contains(QStringLiteral("PAGE_ALPHA_01")));
@@ -1986,7 +2033,7 @@ private slots:
         QCOMPARE(backend.pagesModel().at(2).toMap().value(QStringLiteral("hasCrop")).toBool(), true);
 
         // Cache key invalidation
-        PageItem uncropped{7, p1, 0, 200, false, 0.0, QStringLiteral("none"), {}};
+        PageItem uncropped{7, p1, 0, 200, false, 0.0, QStringLiteral("none"), {}, {}};
         PageItem cropped = uncropped;
         cropped.cropRect = QRectF(0.1, 0.1, 0.5, 0.5);
         OcrOptions opts;
@@ -2104,6 +2151,1010 @@ private slots:
         backend.undo();
         QVERIFY(!backend.selectedPageHasCrop());
         QCOMPARE(backend.selectedPageFineAngle(), 0.0);
+    }
+
+    void standardSizePresetsAndHardwareDuplexParsing()
+    {
+        const QList<CropSizePreset> presets = PageEnhancer::standardCropPresets();
+        QVERIFY(presets.size() >= 20);
+
+        const CropSizePreset id1 = PageEnhancer::findCropPreset(QStringLiteral("id1"));
+        QCOMPARE(id1.category, QStringLiteral("cards"));
+        QCOMPARE(id1.widthMm, 85.6);
+        QCOMPARE(id1.heightMm, 54.0);
+        QCOMPARE(id1.standard, QStringLiteral("ISO/IEC 7810 ID-1"));
+
+        const CropSizePreset passport = PageEnhancer::findCropPreset(QStringLiteral("passport_page"));
+        QCOMPARE(passport.category, QStringLiteral("passports"));
+        QCOMPARE(passport.widthMm, 125.0);
+        QCOMPARE(passport.heightMm, 88.0);
+
+        const CropSizePreset dl = PageEnhancer::findCropPreset(QStringLiteral("dl"));
+        QCOMPARE(dl.widthMm, 220.0);
+        QCOMPARE(dl.heightMm, 110.0);
+
+        const CropSizePreset letter = PageEnhancer::findCropPreset(QStringLiteral("letter"));
+        QCOMPARE(letter.category, QStringLiteral("paper"));
+        QCOMPARE(letter.widthMm, 215.9);
+        QCOMPARE(letter.heightMm, 279.4);
+        QCOMPARE(PageEnhancer::findCropPreset(QStringLiteral("us-letter")).key, QStringLiteral("letter"));
+        QCOMPARE(PageEnhancer::findCropPreset(QStringLiteral("us_letter")).key, QStringLiteral("letter"));
+
+        const CropSizePreset a4 = PageEnhancer::findCropPreset(QStringLiteral("a4"));
+        QCOMPARE(a4.widthMm, 210.0);
+        QCOMPARE(a4.heightMm, 297.0);
+
+        const CropSizePreset legal = PageEnhancer::findCropPreset(QStringLiteral("legal"));
+        QCOMPARE(legal.widthMm, 215.9);
+        QCOMPARE(legal.heightMm, 355.6);
+        QCOMPARE(PageEnhancer::findCropPreset(QStringLiteral("us-legal")).key, QStringLiteral("legal"));
+
+        QCOMPARE(PageEnhancer::findCropPreset(QStringLiteral("check")).key, QStringLiteral("check_personal"));
+        QVERIFY(PageEnhancer::findCropPreset(QStringLiteral("unknown_key")).key.isEmpty());
+
+        // File manager reveal URI building (single local w/ spaces & Unicode, directory fallback, SMB, multi-folder batch)
+        QTemporaryDir revealDir;
+        const QString folderA = revealDir.filePath(QStringLiteral("Folder A"));
+        const QString folderB = revealDir.filePath(QStringLiteral("Folder B"));
+        QDir().mkpath(folderA);
+        QDir().mkpath(folderB);
+        const QString fileSpaced = QDir(folderA).filePath(QStringLiteral("2026-12-01_发票 & Receipt.pdf"));
+        write(fileSpaced, "%PDF-1.4\n");
+        const QString fileB1 = QDir(folderB).filePath(QStringLiteral("One.pdf"));
+        const QString fileB2 = QDir(folderB).filePath(QStringLiteral("Two.pdf"));
+        write(fileB1, "%PDF-1.4\n");
+        write(fileB2, "%PDF-1.4\n");
+
+        QString fallbackDir;
+        const QStringList singleUris = Archiver::fileManagerRevealUris({fileSpaced}, &fallbackDir);
+        QCOMPARE(QDir::cleanPath(fallbackDir), QDir::cleanPath(folderA));
+        QCOMPARE(singleUris, QStringList{QUrl::fromLocalFile(QFileInfo(fileSpaced).absoluteFilePath()).toString()});
+
+        const QStringList dirOnlyUris = Archiver::fileManagerRevealUris({folderA}, &fallbackDir);
+        QCOMPARE(QDir::cleanPath(fallbackDir), QDir::cleanPath(folderA));
+        QVERIFY(dirOnlyUris.isEmpty());
+
+        const QString smbFile = QStringLiteral("smb://files.local/Scans/Invoices/My Receipt.pdf");
+        const QStringList smbUris = Archiver::fileManagerRevealUris({smbFile}, &fallbackDir);
+        QCOMPARE(fallbackDir, QStringLiteral("smb://files.local/Scans/Invoices"));
+        QCOMPARE(smbUris, QStringList{QStringLiteral("smb://files.local/Scans/Invoices/My%20Receipt.pdf")});
+
+        const QStringList batchUris = Archiver::fileManagerRevealUris({fileSpaced, fileB1, fileB2, fileB1}, &fallbackDir);
+        QCOMPARE(QDir::cleanPath(fallbackDir), QDir::cleanPath(folderB));
+        QCOMPARE(batchUris.size(), 2);
+        QVERIFY(batchUris.contains(QUrl::fromLocalFile(QFileInfo(fileB1).absoluteFilePath()).toString()));
+        QVERIFY(batchUris.contains(QUrl::fromLocalFile(QFileInfo(fileB2).absoluteFilePath()).toString()));
+
+        QTemporaryDir cfgDir;
+        FakeFilePicker picker;
+        Backend backend(cfgDir.path(), &picker);
+        QCOMPARE(backend.cropSizePresets().size(), presets.size());
+
+        const QString duplexHelp = QStringLiteral(
+            "All options specific to device `mock:dev':\n"
+            "  Scan mode:\n"
+            "    --mode Color|Gray [Color]\n"
+            "    --resolution 150|300|600dpi [300]\n"
+            "    --source Flatbed|ADF Front|ADF Duplex [Flatbed]\n");
+        const ScannerOptions dupOpts = Scanner::parseDeviceOptions(duplexHelp);
+        QVERIFY(dupOpts.hasFlatbed);
+        QVERIFY(dupOpts.hasAdf);
+        QVERIFY(dupOpts.hasHardwareDuplex);
+        QCOMPARE(dupOpts.adfOption, QStringLiteral("ADF Front"));
+        QCOMPARE(dupOpts.adfDuplexOption, QStringLiteral("ADF Duplex"));
+
+        const QString simplexHelp = QStringLiteral(
+            "  Scan mode:\n"
+            "    --source Flatbed|ADF [Flatbed]\n");
+        const ScannerOptions simOpts = Scanner::parseDeviceOptions(simplexHelp);
+        QVERIFY(simOpts.hasAdf);
+        QVERIFY(!simOpts.hasHardwareDuplex);
+        QVERIFY(simOpts.adfDuplexOption.isEmpty());
+    }
+
+    void redactionPixelBurningCropRotationAndCache()
+    {
+        QTemporaryDir cfgDir;
+        QTemporaryDir imgDir;
+
+        // 1. Redactions burn pure black AFTER whitening and map accurately inside crop.
+        QImage sheet(1000, 1200, QImage::Format_RGB32);
+        sheet.fill(QColor(232, 226, 210));
+        {
+            QPainter p(&sheet);
+            p.fillRect(100, 100, 800, 1000, QColor(240, 236, 225));
+            p.fillRect(300, 400, 220, 40, QColor(25, 25, 25)); // sensitive line at x=0.3..0.52, y=0.333..0.366
+            p.end();
+        }
+        const QRectF redactRect(0.28, 0.32, 0.26, 0.06);
+        const QRectF cropRect(0.20, 0.20, 0.50, 0.50); // x: 200..700 (500w), y: 240..840 (600h)
+
+        const QImage rendered = PageEnhancer::applyEnhancements(
+            sheet, 0, 0.0, QStringLiteral("document"), cropRect, {redactRect});
+        QCOMPARE(rendered.size(), QSize(500, 600));
+
+        // Center of redaction inside cropped image: (0.41*1000 - 200, 0.35*1200 - 240) = (210, 180)
+        const QColor redactedPx = rendered.pixelColor(210, 180);
+        QCOMPARE(redactedPx.red(), 0);
+        QCOMPARE(redactedPx.green(), 0);
+        QCOMPARE(redactedPx.blue(), 0);
+
+        // Background outside redaction must be whitened.
+        const QColor paperPx = rendered.pixelColor(20, 20);
+        QVERIFY(paperPx.red() >= 245 && paperPx.green() >= 245 && paperPx.blue() >= 245);
+
+        // 2. Rotation transforms redactions identically to crop boxes.
+        const QList<QRectF> rot90 = PageEnhancer::rotateRedactions({QRectF(0.1, 0.2, 0.3, 0.1)}, 90);
+        QCOMPARE(rot90.size(), 1);
+        QVERIFY(std::abs(rot90.first().x() - 0.7) < 0.001);
+        QVERIFY(std::abs(rot90.first().y() - 0.1) < 0.001);
+        QVERIFY(std::abs(rot90.first().width() - 0.1) < 0.001);
+        QVERIFY(std::abs(rot90.first().height() - 0.3) < 0.001);
+
+        // 3. Pre-OCR & preview OCR cache keys invalidate when redactions change.
+        const QString imgPath = imgDir.filePath(QStringLiteral("red.png"));
+        QVERIFY(sheet.save(imgPath, "PNG"));
+        PageItem pClean{5, imgPath, 0, 300, false, 0.0, QStringLiteral("document"), {}, {}};
+        PageItem pRed = pClean;
+        pRed.redactions = {redactRect};
+        OcrOptions ocrOpts;
+        ocrOpts.language = QStringLiteral("eng");
+        QVERIFY(Archiver::preOcrCacheKey(pClean, ocrOpts) != Archiver::preOcrCacheKey(pRed, ocrOpts));
+        QVERIFY(AiNamer::pageOcrCacheKey(pClean, QStringLiteral("eng")) !=
+                AiNamer::pageOcrCacheKey(pRed, QStringLiteral("eng")));
+
+        // 4. buildDocumentPdf must NOT bypass rasterization when redactions exist on imported PDF.
+        const QString directPdf = imgDir.filePath(QStringLiteral("direct.pdf"));
+        {
+            QPdfWriter w(directPdf);
+            w.setPageSize(QPageSize(QPageSize::Letter));
+            QPainter sp(&w);
+            sp.drawText(100, 100, QStringLiteral("Top Secret 123-45-6789"));
+            sp.end();
+        }
+        QString builtPdf;
+        bool isTemp = false;
+        QString err;
+        QVERIFY2(Archiver::buildDocumentPdf({pRed}, directPdf, false, OcrOptions{}, {},
+                                            imgDir.path(), QStringLiteral("red"), nullptr,
+                                            &builtPdf, &isTemp, &err),
+                 qPrintable(err));
+        QVERIFY(builtPdf != directPdf);
+        QVERIFY(isTemp);
+
+        // 5. Backend redaction workflow + Undo/Redo.
+        FakeFilePicker picker;
+        Backend backend(cfgDir.path(), &picker);
+        backend.addPageImagesForTesting({imgPath}, 300);
+        backend.addPageRedaction(0, 0.28, 0.32, 0.26, 0.06);
+        QVERIFY(backend.selectedPageHasRedactions());
+        QCOMPARE(backend.selectedPageRedactions().size(), 1);
+        QVERIFY(backend.selectedPreviewUrl().contains(QStringLiteral("redact=0.2800,0.3200,0.2600,0.0600")));
+        QVERIFY(backend.selectedUnredactedPreviewUrl().contains(QStringLiteral("redact=none")));
+
+        backend.undo();
+        QVERIFY(!backend.selectedPageHasRedactions());
+        backend.redo();
+        QCOMPARE(backend.selectedPageRedactions().size(), 1);
+        backend.clearPageRedactions(0);
+        QVERIFY(!backend.selectedPageHasRedactions());
+    }
+
+    void twoUpIdCardMergeAndUndo()
+    {
+        QImage front(1011, 638, QImage::Format_RGB32); // 85.6 x 54 mm @ 300 DPI
+        front.fill(QColor(210, 230, 245));
+        QImage back(1011, 638, QImage::Format_RGB32);
+        back.fill(QColor(235, 225, 200));
+
+        const QImage a4Merged = PageEnhancer::mergePagesTwoUp(front, 300, back, 300, 300, false);
+        QCOMPARE(a4Merged.width(), static_cast<int>(std::lround(210.0 * 300.0 / 25.4)));
+        QCOMPARE(a4Merged.height(), static_cast<int>(std::lround(297.0 * 300.0 / 25.4)));
+        QCOMPARE(a4Merged.pixelColor(a4Merged.width() / 2, a4Merged.height() / 2), QColor(Qt::white));
+        const QColor topMid = a4Merged.pixelColor(a4Merged.width() / 2, a4Merged.height() / 4);
+        const QColor botMid = a4Merged.pixelColor(a4Merged.width() / 2, (a4Merged.height() * 3) / 4);
+        QVERIFY(topMid.blue() > topMid.red() + 15);
+        QVERIFY(botMid.red() > botMid.blue() + 15);
+
+        const QImage letterMerged = PageEnhancer::mergePagesTwoUp(front, 300, back, 300, 200, true);
+        QCOMPARE(letterMerged.width(), static_cast<int>(std::lround(215.9 * 200.0 / 25.4)));
+        QCOMPARE(letterMerged.height(), static_cast<int>(std::lround(279.4 * 200.0 / 25.4)));
+
+        QTemporaryDir cfgDir;
+        QTemporaryDir imgDir;
+        FakeFilePicker picker;
+        Backend backend(cfgDir.path(), &picker);
+        const QString fPath = imgDir.filePath(QStringLiteral("id_front.png"));
+        const QString bPath = imgDir.filePath(QStringLiteral("id_back.png"));
+        const QString ePath = imgDir.filePath(QStringLiteral("extra.png"));
+        QVERIFY(front.save(fPath, "PNG"));
+        QVERIFY(back.save(bPath, "PNG"));
+        QVERIFY(back.save(ePath, "PNG"));
+
+        backend.addPageImagesForTesting({fPath, bPath, ePath}, 300);
+        QVERIFY(backend.canMergeTwoUp());
+        backend.selectPage(0);
+        backend.mergeSelectedWithAdjacentTwoUp();
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy(), 5000);
+        QCOMPARE(backend.pageCount(), 2);
+
+        backend.undo();
+        QCOMPARE(backend.pageCount(), 3);
+    }
+
+    void multiItemFlatbedSplitWhiteAndDarkBed()
+    {
+        // 1. White flatbed with 3 cards in two visual rows (top-left, top-right, bottom-left)
+        QImage whiteBed(1200, 1680, QImage::Format_RGB32); // ~A4 @ ~145 DPI
+        whiteBed.fill(QColor(253, 253, 253));
+        {
+            QPainter p(&whiteBed);
+            p.fillRect(100, 110, 420, 280, QColor(175, 212, 180)); // top-left
+            p.fillRect(670, 130, 420, 280, QColor(185, 198, 224)); // top-right
+            p.fillRect(140, 760, 440, 300, QColor(225, 200, 175)); // bottom-left
+            p.fillRect(1020, 1520, 10, 10, QColor(120, 120, 120));  // tiny speck must be ignored
+            p.end();
+        }
+        const QList<MultiItemDetection> whiteItems = PageEnhancer::detectMultiItemCropRects(whiteBed, 0, 145);
+        QCOMPARE(whiteItems.size(), 3);
+        QVERIFY(whiteItems.at(0).cropRect.left() < whiteItems.at(1).cropRect.left());
+        QVERIFY(whiteItems.at(0).cropRect.top() < 0.30);
+        QVERIFY(whiteItems.at(1).cropRect.top() < 0.30);
+        QVERIFY(whiteItems.at(2).cropRect.top() > 0.40);
+
+        // 2. Dark scanner lid with 2 bright cards
+        QImage darkBed(1200, 1680, QImage::Format_RGB32);
+        darkBed.fill(QColor(28, 28, 32));
+        {
+            QPainter p(&darkBed);
+            p.fillRect(130, 140, 450, 290, QColor(248, 246, 240));
+            p.fillRect(130, 820, 450, 290, QColor(246, 248, 250));
+            p.end();
+        }
+        const QList<MultiItemDetection> darkItems = PageEnhancer::detectMultiItemCropRects(darkBed, 0, 145);
+        QCOMPARE(darkItems.size(), 2);
+        QVERIFY(darkItems.at(0).cropRect.top() < darkItems.at(1).cropRect.top());
+
+        // 3. Single item returns empty (< 2)
+        QImage singleItem(1200, 1680, QImage::Format_RGB32);
+        singleItem.fill(QColor(252, 252, 252));
+        {
+            QPainter p(&singleItem);
+            p.fillRect(180, 200, 500, 320, QColor(160, 200, 170));
+            p.end();
+        }
+        QVERIFY(PageEnhancer::detectMultiItemCropRects(singleItem, 0, 145).isEmpty());
+
+        // 4. Backend async split + Undo
+        QTemporaryDir cfgDir;
+        QTemporaryDir imgDir;
+        FakeFilePicker picker;
+        Backend backend(cfgDir.path(), &picker);
+        const QString multiPath = imgDir.filePath(QStringLiteral("multi.png"));
+        QVERIFY(whiteBed.save(multiPath, "PNG"));
+        backend.addPageImagesForTesting({multiPath}, 145);
+        backend.setSubject(QStringLiteral("Receipts"));
+
+        backend.splitMultiItemsOnPage(0);
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy(), 5000);
+        QCOMPARE(backend.pageCount(), 3);
+        QCOMPARE(backend.subject(), QStringLiteral("Receipts"));
+        QVERIFY(backend.pagesModel().at(0).toMap().value(QStringLiteral("hasCrop")).toBool());
+        QVERIFY(backend.pagesModel().at(1).toMap().value(QStringLiteral("hasCrop")).toBool());
+        QVERIFY(backend.pagesModel().at(2).toMap().value(QStringLiteral("hasCrop")).toBool());
+
+        backend.undo();
+        QCOMPARE(backend.pageCount(), 1);
+        QCOMPARE(backend.subject(), QStringLiteral("Receipts"));
+    }
+
+    void pdfMetadataAndAes256Encryption()
+    {
+        if (Archiver::findExecutable(QStringLiteral("qpdf")).isEmpty())
+            QSKIP("qpdf is not installed in this environment.");
+
+        QTemporaryDir dir;
+        const QString imgPath = createSampleImage(dir.filePath(QStringLiteral("doc.png")), QStringLiteral("Statement 2026"));
+        PageItem page{1, imgPath, 0, 150, false, 0.0, {}, {}, {}};
+
+        PdfMetadata meta;
+        meta.title = QStringLiteral("Monthly Statement 中文");
+        meta.author = QStringLiteral("Northwind Bank");
+        meta.subject = QStringLiteral("Monthly Statement 中文");
+        meta.creationDate = QStringLiteral("2026-11-28");
+
+        QString builtPdf;
+        bool isTemp = false;
+        QString err;
+        QVERIFY2(Archiver::buildDocumentPdf({page}, {}, false, OcrOptions{}, {},
+                                            dir.path(), QStringLiteral("meta_test"), nullptr,
+                                            &builtPdf, &isTemp, &err, meta, QString()),
+                 qPrintable(err));
+
+        if (!Archiver::findExecutable(QStringLiteral("pdfinfo")).isEmpty()) {
+            QProcess pi;
+            pi.start(QStringLiteral("pdfinfo"), {builtPdf});
+            QVERIFY(pi.waitForFinished(5000));
+            QCOMPARE(pi.exitCode(), 0);
+            const QString infoOut = QString::fromUtf8(pi.readAllStandardOutput());
+            QVERIFY2(infoOut.contains(QStringLiteral("Monthly Statement")), qPrintable(infoOut));
+            QVERIFY2(infoOut.contains(QStringLiteral("Northwind Bank")), qPrintable(infoOut));
+            QVERIFY2(infoOut.contains(QStringLiteral("Papertray")), qPrintable(infoOut));
+            QVERIFY2(infoOut.contains(QStringLiteral("2026")), qPrintable(infoOut));
+        }
+
+        // Encrypt PDF with AES-256 and verify qpdf password enforcement
+        QString encPdf;
+        bool encTemp = false;
+        QVERIFY2(Archiver::buildDocumentPdf({page}, {}, false, OcrOptions{}, {},
+                                            dir.path(), QStringLiteral("enc_test"), nullptr,
+                                            &encPdf, &encTemp, &err, meta, QStringLiteral("S3cret#2026")),
+                 qPrintable(err));
+
+        QProcess qEnc;
+        qEnc.start(QStringLiteral("qpdf"), {QStringLiteral("--show-encryption"), QStringLiteral("--password=S3cret#2026"), encPdf});
+        QVERIFY(qEnc.waitForFinished(5000));
+        const QString qEncOut = QString::fromUtf8(qEnc.readAllStandardOutput() + qEnc.readAllStandardError());
+        QVERIFY2(qEnc.exitCode() == 0 || qEnc.exitCode() == 3, qPrintable(qEncOut));
+        QVERIFY2(qEncOut.contains(QStringLiteral("AESv3")) && qEncOut.contains(QStringLiteral("R = 6")),
+                 qPrintable(qEncOut));
+
+        const QString decGoodPdf = dir.filePath(QStringLiteral("dec_good.pdf"));
+        const QString decBadPdf = dir.filePath(QStringLiteral("dec_bad.pdf"));
+
+        QProcess qGood;
+        qGood.start(QStringLiteral("qpdf"),
+                    {QStringLiteral("--decrypt"), QStringLiteral("--password=S3cret#2026"), encPdf, decGoodPdf});
+        QVERIFY(qGood.waitForFinished(5000));
+        QVERIFY2(qGood.exitCode() == 0 || qGood.exitCode() == 3, qPrintable(QString::fromUtf8(qGood.readAllStandardError())));
+        QVERIFY(QFileInfo(decGoodPdf).size() > 500);
+
+        QProcess qBad;
+        qBad.start(QStringLiteral("qpdf"),
+                   {QStringLiteral("--decrypt"), QStringLiteral("--password=wrong"), encPdf, decBadPdf});
+        QVERIFY(qBad.waitForFinished(5000));
+        QVERIFY(qBad.exitCode() != 0);
+
+        // Encrypt via stdin pipe with leading dashes, spaces, and Unicode characters
+        const QString trickyPw = QStringLiteral("--leading dash 中文!#");
+        QString trickyPdf;
+        bool trickyTemp = false;
+        QVERIFY2(Archiver::buildDocumentPdf({page}, {}, false, OcrOptions{}, {},
+                                            dir.path(), QStringLiteral("tricky_enc"), nullptr,
+                                            &trickyPdf, &trickyTemp, &err, meta, trickyPw),
+                 qPrintable(err));
+        QProcess qTrickyShow;
+        qTrickyShow.start(QStringLiteral("qpdf"),
+                          {QStringLiteral("--show-encryption"), QStringLiteral("--password=") + trickyPw, trickyPdf});
+        QVERIFY(qTrickyShow.waitForFinished(5000));
+        const QString trickyOut = QString::fromUtf8(qTrickyShow.readAllStandardOutput() + qTrickyShow.readAllStandardError());
+        QVERIFY2(qTrickyShow.exitCode() == 0 || qTrickyShow.exitCode() == 3, qPrintable(trickyOut));
+        QVERIFY2(trickyOut.contains(QStringLiteral("AESv3")) && trickyOut.contains(QStringLiteral("R = 6")),
+                 qPrintable(trickyOut));
+
+        const QString trickyDecPdf = dir.filePath(QStringLiteral("tricky_dec.pdf"));
+        QProcess qTrickyDec;
+        qTrickyDec.start(QStringLiteral("qpdf"),
+                         {QStringLiteral("--decrypt"), QStringLiteral("--password=") + trickyPw, trickyPdf, trickyDecPdf});
+        QVERIFY(qTrickyDec.waitForFinished(5000));
+        QVERIFY2(qTrickyDec.exitCode() == 0 || qTrickyDec.exitCode() == 3,
+                 qPrintable(QString::fromUtf8(qTrickyDec.readAllStandardError())));
+        QVERIFY(QFileInfo(trickyDecPdf).size() > 500);
+
+        QProcess qTrickyBad;
+        qTrickyBad.start(QStringLiteral("qpdf"),
+                         {QStringLiteral("--decrypt"), QStringLiteral("--password=wrong"), trickyPdf,
+                          dir.filePath(QStringLiteral("tricky_bad.pdf"))});
+        QVERIFY(qTrickyBad.waitForFinished(5000));
+        QVERIFY(qTrickyBad.exitCode() != 0);
+
+        // Backend guard: enabled encryption with empty password fails cleanly and never persists password
+        QTemporaryDir cfgDir;
+        FakeFilePicker picker;
+        Backend backend(cfgDir.path(), &picker);
+        backend.addPageImagesForTesting({imgPath}, 150);
+        backend.setPdfEncryptEnabled(true);
+        backend.setPdfPassword(QString());
+        backend.archiveDocument();
+        QVERIFY(!backend.errorMessage().isEmpty());
+        QVERIFY(!backend.busy());
+
+        picker.nextSaveFile = dir.filePath(QStringLiteral("should_not_pick.pdf"));
+        picker.saveFileCallCount = 0;
+        backend.clearMessages();
+        backend.saveDocumentPdfAs();
+        QVERIFY(!backend.errorMessage().isEmpty());
+        QCOMPARE(picker.saveFileCallCount, 0);
+
+        backend.setPdfPassword(QStringLiteral("ShouldNeverSave"));
+        QVariantMap sMap;
+        sMap.insert(QStringLiteral("archiveDestination"), dir.path());
+        backend.saveAllSettings(sMap);
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy(), 5000);
+        QFile cfgFile(backend.configFilePath());
+        QVERIFY(cfgFile.open(QIODevice::ReadOnly));
+        QVERIFY(!cfgFile.readAll().contains("ShouldNeverSave"));
+    }
+
+    void aiSubfolderMatchingAndScanProfiles()
+    {
+        // 1. Subfolder JSON parsing + strict canonical matching
+        AiSuggestion sugg;
+        const QByteArray jsonPayload = R"({"date":"2026-11-30","title":"Water Bill","party":"City Water","subfolder":"bills"})";
+        QVERIFY(AiNamer::parseAiJson(QString::fromUtf8(jsonPayload), &sugg));
+        QCOMPARE(sugg.subfolder, QStringLiteral("bills"));
+
+        const QStringList avail{QStringLiteral("Bills"), QStringLiteral("Taxes"), QStringLiteral("Medical")};
+        QCOMPARE(AiNamer::matchSubfolder(QStringLiteral("bills"), avail), QStringLiteral("Bills"));
+        QCOMPARE(AiNamer::matchSubfolder(QStringLiteral("/Taxes/"), avail), QStringLiteral("Taxes"));
+        QVERIFY(AiNamer::matchSubfolder(QStringLiteral("UnknownFolder"), avail).isEmpty());
+
+        QList<AiDocSplit> splits;
+        const QByteArray splitJson = R"({"documents":[{"start_page":1,"date":"2026-11-01","title":"Lab Report","party":"Quest","subfolder":"Medical"},{"start_page":2,"date":"2026-11-02","title":"Invoice","party":"PG&E","subfolder":"Bills"}]})";
+        QVERIFY(AiNamer::parseSplitJson(QString::fromUtf8(splitJson), 3, &splits));
+        QCOMPARE(splits.size(), 2);
+        QCOMPARE(splits.at(0).subfolder, QStringLiteral("Medical"));
+        QCOMPARE(splits.at(1).subfolder, QStringLiteral("Bills"));
+
+        // 1b. Nested (parent/child/grandchild) subfolder sanitization, BFS discovery, best-fit matching & AI routing
+        QCOMPARE(Archiver::sanitizeSubfolderPath(QStringLiteral("  Medical / Dental/2026 ")),
+                 QStringLiteral("Medical/Dental/2026"));
+        QCOMPARE(Archiver::sanitizeSubfolderPath(QStringLiteral("../secret/./sub\\child")),
+                 QStringLiteral("secret/sub/child"));
+
+        QTemporaryDir treeRoot;
+        QDir(treeRoot.path()).mkpath(QStringLiteral("Medical/Dental/2026"));
+        QDir(treeRoot.path()).mkpath(QStringLiteral("Medical/Vision"));
+        QDir(treeRoot.path()).mkpath(QStringLiteral("Medical-Old"));
+        QDir(treeRoot.path()).mkpath(QStringLiteral("Taxes/2025"));
+        QDir(treeRoot.path()).mkpath(QStringLiteral("Taxes/2026"));
+        QDir(treeRoot.path()).mkpath(QStringLiteral(".hidden/Nope"));
+        QFile::link(treeRoot.path(), QDir(treeRoot.path()).filePath(QStringLiteral("Medical/LoopToRoot")));
+
+        const QStringList discoveredTree = Archiver::listSubfolders(treeRoot.path(), nullptr, nullptr);
+        QCOMPARE(discoveredTree, (QStringList{
+            QStringLiteral("Medical"),
+            QStringLiteral("Medical/Dental"),
+            QStringLiteral("Medical/Dental/2026"),
+            QStringLiteral("Medical/Vision"),
+            QStringLiteral("Medical-Old"),
+            QStringLiteral("Taxes"),
+            QStringLiteral("Taxes/2025"),
+            QStringLiteral("Taxes/2026")
+        }));
+
+        // Bounded BFS prevents one wide parent folder from starving sibling top-level folders
+        QTemporaryDir capRoot;
+        for (int i = 0; i < 10; ++i)
+            QDir(capRoot.path()).mkpath(QStringLiteral("A/Sub%1").arg(i));
+        QDir(capRoot.path()).mkpath(QStringLiteral("Z"));
+        const QStringList capped = Archiver::listSubfolders(capRoot.path(), nullptr, nullptr, 4, 4);
+        QCOMPARE(capped.size(), 4);
+        QVERIFY(capped.contains(QStringLiteral("A")));
+        QVERIFY(capped.contains(QStringLiteral("Z")));
+
+        // Nested subfolder creation ("Taxes/2026/Q1")
+        QVERIFY(Archiver::createSubfolder(treeRoot.path(), QStringLiteral("Taxes/2026/Q1"), nullptr, nullptr));
+        QVERIFY(QFileInfo::exists(QDir(treeRoot.path()).filePath(QStringLiteral("Taxes/2026/Q1"))));
+
+        // Nested path canonical matching, unique leaf shortcut, ambiguity guard, and parent fallback
+        const QStringList nestedAvail{
+            QStringLiteral("Medical"),
+            QStringLiteral("Medical/Dental"),
+            QStringLiteral("Medical/Dental/2026"),
+            QStringLiteral("Personal/Receipts"),
+            QStringLiteral("Work/Receipts")
+        };
+        QCOMPARE(AiNamer::matchSubfolder(QStringLiteral("/medical / dental/"), nestedAvail),
+                 QStringLiteral("Medical/Dental"));
+        QCOMPARE(AiNamer::matchSubfolder(QStringLiteral("Medical\\Dental"), nestedAvail),
+                 QStringLiteral("Medical/Dental"));
+        QCOMPARE(AiNamer::matchSubfolder(QStringLiteral("Dental"), nestedAvail),
+                 QStringLiteral("Medical/Dental"));
+        QVERIFY(AiNamer::matchSubfolder(QStringLiteral("Receipts"), nestedAvail).isEmpty()); // Ambiguous leaf
+        QCOMPARE(AiNamer::matchSubfolder(QStringLiteral("Medical/Cardiology"), nestedAvail),
+                 QStringLiteral("Medical")); // Deepest existing ancestor fallback
+        QVERIFY(AiNamer::matchSubfolder(QStringLiteral("Unknown/Sub"), nestedAvail).isEmpty());
+
+        // Mock OpenAI server confirming nested paths in prompt & best-fit (child vs. parent) routing
+        QTcpServer mockAiServer;
+        QVERIFY(mockAiServer.listen(QHostAddress::LocalHost, 0));
+        QStringList capturedPrompts;
+        const QStringList replySubfolders{QStringLiteral("Medical/Dental"), QStringLiteral("Medical")};
+        int replyIdx = 0;
+        QObject::connect(&mockAiServer, &QTcpServer::newConnection, &mockAiServer, [&]() {
+            QTcpSocket *sock = mockAiServer.nextPendingConnection();
+            auto buf = std::make_shared<QByteArray>();
+            QObject::connect(sock, &QTcpSocket::readyRead, sock,
+                             [sock, buf, &capturedPrompts, &replySubfolders, &replyIdx]() {
+                buf->append(sock->readAll());
+                const int hdrEnd = buf->indexOf("\r\n\r\n");
+                if (hdrEnd < 0)
+                    return;
+                int contentLen = 0;
+                for (const QByteArray &line : buf->left(hdrEnd).split('\n')) {
+                    if (line.trimmed().toLower().startsWith("content-length:"))
+                        contentLen = line.mid(line.indexOf(':') + 1).trimmed().toInt();
+                }
+                if (buf->size() < hdrEnd + 4 + contentLen)
+                    return;
+                const QByteArray body = buf->mid(hdrEnd + 4, contentLen);
+                const QJsonObject reqObj = QJsonDocument::fromJson(body).object();
+                const QString prompt = reqObj.value(QStringLiteral("messages")).toArray()
+                                           .first().toObject().value(QStringLiteral("content")).toString();
+                capturedPrompts.append(prompt);
+
+                const QString picked = replySubfolders.value(replyIdx++);
+                QJsonObject contentObj;
+                contentObj.insert(QStringLiteral("date"), QStringLiteral("2026-11-30"));
+                contentObj.insert(QStringLiteral("title"), picked == QStringLiteral("Medical/Dental")
+                                                               ? QStringLiteral("Root Canal Invoice")
+                                                               : QStringLiteral("Annual Physical Summary"));
+                contentObj.insert(QStringLiteral("party"), QStringLiteral("Pacific Care"));
+                contentObj.insert(QStringLiteral("subfolder"), picked);
+
+                QJsonObject msgObj;
+                msgObj.insert(QStringLiteral("content"),
+                              QString::fromUtf8(QJsonDocument(contentObj).toJson(QJsonDocument::Compact)));
+                QJsonObject choice;
+                choice.insert(QStringLiteral("message"), msgObj);
+                QJsonObject respObj;
+                respObj.insert(QStringLiteral("choices"), QJsonArray{choice});
+                const QByteArray payload = QJsonDocument(respObj).toJson(QJsonDocument::Compact);
+
+                const QByteArray httpResp =
+                    "HTTP/1.1 200 OK\r\n"
+                    "Content-Type: application/json\r\n"
+                    "Content-Length: " + QByteArray::number(payload.size()) + "\r\n"
+                    "Connection: close\r\n\r\n" + payload;
+                sock->write(httpResp);
+                sock->disconnectFromHost();
+                QObject::connect(sock, &QTcpSocket::disconnected, sock, &QObject::deleteLater);
+            });
+        });
+
+        AiConfig aiCfg;
+        aiCfg.provider = QStringLiteral("openai");
+        aiCfg.endpoint = QStringLiteral("http://127.0.0.1:%1/v1").arg(mockAiServer.serverPort());
+        aiCfg.model = QStringLiteral("mock-model");
+        aiCfg.apiKey = QStringLiteral("test-key");
+
+        AiSuggestion dentalSugg;
+        QString aiErr;
+        QVERIFY(AiNamer::suggestMetadata(QStringLiteral("Bright Smile Dental Cleaning $180"), aiCfg,
+                                         &dentalSugg, &aiErr, discoveredTree));
+        QCOMPARE(dentalSugg.subfolder, QStringLiteral("Medical/Dental"));
+
+        AiSuggestion generalMedicalSugg;
+        QVERIFY(AiNamer::suggestMetadata(QStringLiteral("Annual Primary Care Checkup Labs"), aiCfg,
+                                         &generalMedicalSugg, &aiErr, discoveredTree));
+        QCOMPARE(generalMedicalSugg.subfolder, QStringLiteral("Medical"));
+        QCOMPARE(capturedPrompts.size(), 2);
+        QVERIFY(capturedPrompts.first().contains(QStringLiteral("Medical/Dental")));
+        QVERIFY(capturedPrompts.first().contains(QStringLiteral("Taxes/2025")));
+        QVERIFY(capturedPrompts.first().contains(QStringLiteral("broader category")));
+
+        // 2. Scan profiles built-in orthogonal pipelines, capability clamping, custom persistence, & legacy migration
+        QTemporaryDir cfgDir;
+        FakeFilePicker picker;
+        Backend backend(cfgDir.path(), &picker);
+        ScannerDevice dev;
+        dev.id = QStringLiteral("mock:1");
+        dev.name = QStringLiteral("MockScan");
+        dev.displayLabel = QStringLiteral("MockScan");
+        ScannerOptions opts;
+        opts.hasFlatbed = true;
+        opts.hasAdf = false; // No ADF on this scanner
+        opts.supportsColor = true;
+        opts.supportsGray = true;
+        opts.resolutions = {150, 300}; // No 600 DPI
+        backend.setScannersForTesting({dev}, opts);
+
+        QCOMPARE(backend.scanProfiles().size(), 3);
+
+        // "document" sets 300 DPI + Whiten + Deskew + Skip Blanks without locking Flatbed/Gray/Duplex/PageSize
+        backend.applyScanProfile(QStringLiteral("document"));
+        QCOMPARE(backend.activeScanProfileId(), QStringLiteral("document"));
+        QCOMPARE(backend.scanDpi(), 300);
+        QCOMPARE(backend.defaultEnhanceMode(), QStringLiteral("document"));
+        QCOMPARE(backend.skipBlankPages(), true);
+        QCOMPARE(backend.autoCrop(), false);
+        backend.setScanSource(QStringLiteral("Flatbed"));
+        backend.setScanMode(QStringLiteral("Gray"));
+        backend.setManualDuplexMode(true);
+        backend.setPageSize(QStringLiteral("Letter"));
+        QCOMPARE(backend.activeScanProfileId(), QStringLiteral("document"));
+        backend.setScanDpi(150);
+        QCOMPARE(backend.activeScanProfileId(), QString());
+
+        // "card_receipt" sets Flatbed, Color, 300 DPI, autoCrop=true, autoDeskew=true, enhanceMode="none"
+        backend.applyScanProfile(QStringLiteral("card_receipt"));
+        QCOMPARE(backend.activeScanProfileId(), QStringLiteral("card_receipt"));
+        QCOMPARE(backend.scanSource(), QStringLiteral("Flatbed"));
+        QCOMPARE(backend.scanMode(), QStringLiteral("Color"));
+        QCOMPARE(backend.scanDpi(), 300);
+        QCOMPARE(backend.autoCrop(), true);
+        QCOMPARE(backend.autoDeskew(), true);
+        QCOMPARE(backend.defaultEnhanceMode(), QStringLiteral("none"));
+
+        // "photo" wants 600 DPI (clamped to 300), autoCrop=true, autoDeskew=false
+        backend.applyScanProfile(QStringLiteral("photo"));
+        QCOMPARE(backend.activeScanProfileId(), QStringLiteral("photo"));
+        QCOMPARE(backend.scanDpi(), 300);
+        QCOMPARE(backend.autoCrop(), true);
+        QCOMPARE(backend.autoDeskew(), false);
+
+        backend.setScanDpi(150);
+        QCOMPARE(backend.activeScanProfileId(), QString());
+
+        backend.saveCurrentAsScanProfile(QStringLiteral("My Office"));
+        const QString customId = backend.activeScanProfileId();
+        QVERIFY(customId.startsWith(QStringLiteral("custom_")));
+
+        Backend reloaded(cfgDir.path(), &picker);
+        QCOMPARE(reloaded.activeScanProfileId(), customId);
+        bool foundCustom = false;
+        for (const QVariant &v : reloaded.scanProfiles()) {
+            if (v.toMap().value(QStringLiteral("id")).toString() == customId)
+                foundCustom = true;
+        }
+        QVERIFY(foundCustom);
+
+        const int countBefore = reloaded.scanProfiles().size();
+        reloaded.deleteScanProfile(QStringLiteral("document")); // Built-in must not be deleted
+        QCOMPARE(reloaded.scanProfiles().size(), countBefore);
+        reloaded.deleteScanProfile(customId);
+        QCOMPARE(reloaded.scanProfiles().size(), countBefore - 1);
+
+        // Live Auto-Process setters & orthogonal active-preset clearing
+        reloaded.applyScanProfile(QStringLiteral("card_receipt"));
+        QCOMPARE(reloaded.activeScanProfileId(), QStringLiteral("card_receipt"));
+        reloaded.setManualDuplexMode(true); // duplexMode == -1 on card_receipt -> stays active
+        QCOMPARE(reloaded.activeScanProfileId(), QStringLiteral("card_receipt"));
+        reloaded.setAutoCrop(false); // card_receipt constrains autoCrop == 1 -> clears
+        QCOMPARE(reloaded.activeScanProfileId(), QString());
+
+        // Reject invalid specs (empty name or all 9 parameters unchanged)
+        QVariantMap badNameSpec;
+        badNameSpec.insert(QStringLiteral("name"), QStringLiteral("   "));
+        badNameSpec.insert(QStringLiteral("autoCrop"), 1);
+        QVERIFY(!reloaded.saveScanProfile(badNameSpec));
+        QVariantMap noParamSpec;
+        noParamSpec.insert(QStringLiteral("name"), QStringLiteral("EmptyPreset"));
+        QVERIFY(!reloaded.saveScanProfile(noParamSpec));
+
+        // Partial preset: only constrain enhanceMode="bw" and autoCrop=1; other 7 settings remain untouched
+        reloaded.setScanSource(QStringLiteral("Flatbed"));
+        reloaded.setScanMode(QStringLiteral("Gray"));
+        reloaded.setScanDpi(150);
+        reloaded.setPageSize(QStringLiteral("Letter"));
+        reloaded.setManualDuplexMode(false);
+        reloaded.setAutoDeskew(true);
+        reloaded.setAutoCrop(false);
+        reloaded.setSkipBlankPages(true);
+        reloaded.setDefaultEnhanceMode(QStringLiteral("document"));
+
+        QVariantMap partialSpec;
+        partialSpec.insert(QStringLiteral("name"), QStringLiteral("Ink Saver Crop"));
+        partialSpec.insert(QStringLiteral("enhanceMode"), QStringLiteral("bw"));
+        partialSpec.insert(QStringLiteral("autoCrop"), 1);
+        QVERIFY(reloaded.saveScanProfile(partialSpec));
+        const QString partialId = reloaded.activeScanProfileId();
+        QVERIFY(partialId.startsWith(QStringLiteral("custom_")));
+        QCOMPARE(reloaded.defaultEnhanceMode(), QStringLiteral("bw"));
+        QCOMPARE(reloaded.autoCrop(), true);
+        QCOMPARE(reloaded.scanSource(), QStringLiteral("Flatbed"));
+        QCOMPARE(reloaded.scanMode(), QStringLiteral("Gray"));
+        QCOMPARE(reloaded.scanDpi(), 150);
+        QCOMPARE(reloaded.pageSize(), QStringLiteral("Letter"));
+        QCOMPARE(reloaded.autoDeskew(), true);
+        QCOMPARE(reloaded.skipBlankPages(), true);
+
+        // Changing unconstrained fields preserves active partial preset; changing autoCrop clears it
+        reloaded.setScanMode(QStringLiteral("Color"));
+        reloaded.setScanDpi(300);
+        reloaded.setAutoDeskew(false);
+        QCOMPARE(reloaded.activeScanProfileId(), partialId);
+        reloaded.setAutoCrop(false);
+        QCOMPARE(reloaded.activeScanProfileId(), QString());
+
+        // Edit existing custom preset in-place via saveScanProfile and verify persistence on reload
+        QVariantMap editSpec;
+        editSpec.insert(QStringLiteral("id"), partialId);
+        editSpec.insert(QStringLiteral("name"), QStringLiteral("Receipts B&W"));
+        editSpec.insert(QStringLiteral("scanDpi"), 300);
+        editSpec.insert(QStringLiteral("enhanceMode"), QStringLiteral("bw"));
+        editSpec.insert(QStringLiteral("autoCrop"), 1);
+        editSpec.insert(QStringLiteral("skipBlankPages"), 0);
+        QVERIFY(reloaded.saveScanProfile(editSpec));
+
+        Backend reloadedAfterEdit(cfgDir.path(), &picker);
+        QVariantMap editedProfileMap;
+        for (const QVariant &v : reloadedAfterEdit.scanProfiles()) {
+            const QVariantMap m = v.toMap();
+            if (m.value(QStringLiteral("id")).toString() == partialId)
+                editedProfileMap = m;
+        }
+        QCOMPARE(editedProfileMap.value(QStringLiteral("name")).toString(), QStringLiteral("Receipts B&W"));
+        QCOMPARE(editedProfileMap.value(QStringLiteral("scanDpi")).toInt(), 300);
+        QCOMPARE(editedProfileMap.value(QStringLiteral("scanSource")).toString(), QString());
+        QCOMPARE(editedProfileMap.value(QStringLiteral("duplexMode")).toInt(), -1);
+        QCOMPARE(editedProfileMap.value(QStringLiteral("autoDeskew")).toInt(), -1);
+        QCOMPARE(editedProfileMap.value(QStringLiteral("autoCrop")).toInt(), 1);
+        QCOMPARE(editedProfileMap.value(QStringLiteral("skipBlankPages")).toInt(), 0);
+        QCOMPARE(editedProfileMap.value(QStringLiteral("enhanceMode")).toString(), QStringLiteral("bw"));
+
+        // Verify legacy boolean & missing fields load accurately as tri-state values
+        const QString legacyProfPath = cfgDir.filePath(QStringLiteral("legacy_profiles.json"));
+        write(legacyProfPath, R"({
+            "scanProfiles": [
+                {"id": "custom_old", "name": "Legacy", "autoDeskew": true, "autoCrop": false}
+            ]
+        })");
+        AppSettings legacyCfg;
+        QVERIFY(legacyCfg.loadFromFile(legacyProfPath));
+        QCOMPARE(legacyCfg.customScanProfiles.size(), 1);
+        QCOMPARE(legacyCfg.customScanProfiles.first().autoDeskew, 1);
+        QCOMPARE(legacyCfg.customScanProfiles.first().autoCrop, 0);
+        QCOMPARE(legacyCfg.customScanProfiles.first().skipBlankPages, -1);
+        QCOMPARE(legacyCfg.customScanProfiles.first().enhanceMode, QString());
+
+        // Verify legacy activeScanProfileId migration in settings.json
+        for (const auto &pair : QList<QPair<QString, QString>>{
+                 {QStringLiteral("mail_adf"), QStringLiteral("document")},
+                 {QStringLiteral("contract_duplex"), QStringLiteral("document")},
+                 {QStringLiteral("envelope_receipt"), QStringLiteral("card_receipt")},
+                 {QStringLiteral("photo_id"), QStringLiteral("photo")}}) {
+            const QString migPath = cfgDir.filePath(QStringLiteral("mig_%1.json").arg(pair.first));
+            write(migPath, QStringLiteral(R"({"activeScanProfileId":"%1"})").arg(pair.first).toUtf8());
+            AppSettings mig;
+            QVERIFY(mig.loadFromFile(migPath));
+            QCOMPARE(mig.activeScanProfileId, pair.second);
+        }
+    }
+
+    void sessionRecoveryAndPageImageExport()
+    {
+        QTemporaryDir cfgDir;
+        QTemporaryDir destDir;
+        QTemporaryDir imgDir;
+        FakeFilePicker picker;
+
+        const QString srcImg = createSampleImage(imgDir.filePath(QStringLiteral("draft.png")), QStringLiteral("Draft Lease"));
+        {
+            Backend b1(cfgDir.path(), &picker);
+            b1.setSubfoldersForTesting({QStringLiteral("Housing")});
+            QVariantMap sMap;
+            sMap.insert(QStringLiteral("archiveDestination"), destDir.path());
+            sMap.insert(QStringLiteral("ocrEnabled"), false);
+            b1.saveAllSettings(sMap);
+            QTRY_VERIFY_WITH_TIMEOUT(!b1.busy(), 5000);
+
+            b1.addPageImagesForTesting({srcImg}, 300);
+            b1.setPageCropRect(0, 0.1, 0.1, 0.6, 0.5);
+            b1.addPageRedaction(0, 0.2, 0.2, 0.2, 0.1);
+            b1.setDateText(QStringLiteral("2026-12-01"));
+            b1.setSubject(QStringLiteral("Lease"));
+            b1.setSender(QStringLiteral("Oakridge"));
+            b1.setSelectedSubfolder(QStringLiteral("Housing"));
+            b1.saveSessionNowForTesting();
+        }
+
+        // Remove original work image source to prove session/pages copied it durably
+        QFile::remove(srcImg);
+
+        Backend b2(cfgDir.path(), &picker);
+        QVERIFY(b2.hasRecoverableSession());
+        QCOMPARE(b2.recoverablePageCount(), 1);
+        b2.restoreRecoverableSession();
+        QVERIFY(!b2.hasRecoverableSession());
+        QCOMPARE(b2.pageCount(), 1);
+        QCOMPARE(b2.subject(), QStringLiteral("Lease"));
+        QCOMPARE(b2.sender(), QStringLiteral("Oakridge"));
+        QCOMPARE(b2.selectedSubfolder(), QStringLiteral("Housing"));
+        QVERIFY(b2.selectedPageHasCrop());
+        QCOMPARE(b2.selectedPageRedactions().size(), 1);
+
+        // Export PNG & JPG with crop + burned redaction applied
+        const QString outPng = imgDir.filePath(QStringLiteral("export.png"));
+        const QString outJpg = imgDir.filePath(QStringLiteral("export.jpg"));
+        QString exportErr;
+        PageItem expPage;
+        expPage.id = 1;
+        expPage.imagePath = b2.selectedPageHasCrop() ? createSampleImage(imgDir.filePath(QStringLiteral("exp_src.png")), QStringLiteral("Export")) : QString();
+        expPage.cropRect = QRectF(0.0, 0.0, 0.5, 0.5);
+        expPage.redactions = {QRectF(0.1, 0.1, 0.2, 0.2)};
+        QVERIFY2(Archiver::exportPageImage(expPage, outPng, &exportErr), qPrintable(exportErr));
+        QVERIFY2(Archiver::exportPageImage(expPage, outJpg, &exportErr), qPrintable(exportErr));
+        const QImage loadedPng(outPng);
+        QCOMPARE(loadedPng.size(), QSize(200, 260));
+        QCOMPARE(loadedPng.pixelColor(60, 80), QColor(Qt::black));
+        QVERIFY(QFileInfo(outJpg).size() > 1000);
+
+        // Undo after deleting a restored page + pruning session storage keeps restored image valid
+        b2.deletePage(0);
+        QCOMPARE(b2.pageCount(), 0);
+        b2.saveSessionNowForTesting(); // Clear session storage
+        QVERIFY(b2.canUndo());
+        b2.undo();
+        QCOMPARE(b2.pageCount(), 1);
+        b2.saveSessionNowForTesting();
+
+        // Deleting last page clears session storage so fresh start has no phantom recovery banner
+        {
+            QTemporaryDir emptyCfg;
+            Backend bx(emptyCfg.path(), &picker);
+            const QString tmpPage = createSampleImage(imgDir.filePath(QStringLiteral("ephemeral.png")), QStringLiteral("Temp"));
+            bx.addPageImagesForTesting({tmpPage}, 300);
+            bx.saveSessionNowForTesting();
+            bx.deletePage(0);
+            Backend bx2(emptyCfg.path(), &picker);
+            QVERIFY(!bx2.hasRecoverableSession());
+        }
+
+        // Clean archive removes recoverable session storage
+        b2.archiveDocument();
+        QTRY_VERIFY_WITH_TIMEOUT(!b2.busy(), 5000);
+        Backend b3(cfgDir.path(), &picker);
+        QVERIFY(!b3.hasRecoverableSession());
+    }
+
+    void ocrDeskewRespectsAutoDeskewChecked()
+    {
+        AppSettings settings;
+        settings.resetToDefaults();
+        QCOMPARE(settings.ocrAutoRotate, false);
+        QCOMPARE(settings.ocrDeskew, false);
+
+        settings.ocrDeskew = true;
+        PageItem pUnchecked;
+        pUnchecked.id = 1;
+        pUnchecked.fineAngle = 0.0;
+        pUnchecked.autoDeskewChecked = false;
+        QCOMPARE(settings.ocrOptionsForPage(pUnchecked).deskew, true);
+
+        PageItem pChecked = pUnchecked;
+        pChecked.id = 2;
+        pChecked.autoDeskewChecked = true;
+        QCOMPARE(settings.ocrOptionsForPage(pChecked).deskew, false);
+        QCOMPARE(settings.ocrOptionsForPages({pUnchecked, pChecked}).deskew, false);
+
+        // Verify Workspace::applyFineAngles marks analyzed pages checked even at 0.0 deg and persists via session JSON
+        QTemporaryDir dir;
+        const QString imgA = createSampleImage(dir.filePath(QStringLiteral("a.png")), QStringLiteral("Straight A"));
+        const QString imgB = createSampleImage(dir.filePath(QStringLiteral("b.png")), QStringLiteral("Straight B"));
+
+        Workspace ws;
+        ws.appendImagePaths({imgA, imgB}, 300, {}, {}, false);
+        QCOMPARE(ws.pageCount(), 2);
+        QCOMPARE(ws.pages().at(0).autoDeskewChecked, false);
+        QCOMPARE(ws.pages().at(1).autoDeskewChecked, false);
+
+        QHash<int, double> zeroAngles;
+        zeroAngles.insert(ws.pages().at(0).id, 0.0);
+        zeroAngles.insert(ws.pages().at(1).id, 0.0);
+        QCOMPARE(ws.applyFineAngles(zeroAngles).size(), 0);
+        QCOMPARE(ws.pages().at(0).autoDeskewChecked, true);
+        QCOMPARE(ws.pages().at(1).autoDeskewChecked, true);
+        QCOMPARE(settings.ocrOptionsForPages(ws.pages()).deskew, false);
+
+        QHash<int, QString> relFiles;
+        relFiles.insert(ws.pages().at(0).id, QStringLiteral("a.png"));
+        relFiles.insert(ws.pages().at(1).id, QStringLiteral("b.png"));
+        const QJsonObject sessionJson = ws.toSessionJson(relFiles, QString());
+
+        Workspace wsLoaded;
+        QString outSub;
+        QVERIFY(wsLoaded.loadFromSessionJson(sessionJson, dir.path(), &outSub));
+        QCOMPARE(wsLoaded.pageCount(), 2);
+        QCOMPARE(wsLoaded.pages().at(0).autoDeskewChecked, true);
+        QCOMPARE(wsLoaded.pages().at(1).autoDeskewChecked, true);
+    }
+
+    void clearResetsSubfolderAndReEnablesAutoAiRouting()
+    {
+        QTemporaryDir cfgDir;
+        QTemporaryDir imgDir;
+        FakeFilePicker picker;
+        Backend backend(cfgDir.path(), &picker);
+        backend.setSubfoldersForTesting({
+            QStringLiteral("Medical/Dental"),
+            QStringLiteral("Taxes/2026"),
+            QStringLiteral("Housing/Leases"),
+            QStringLiteral("Bills"),
+        });
+
+        const QString img1 = createSampleImage(imgDir.filePath(QStringLiteral("doc1.png")), QStringLiteral("Doc 1"));
+        const QString img2 = createSampleImage(imgDir.filePath(QStringLiteral("doc2.png")), QStringLiteral("Doc 2"));
+        const QString img3 = createSampleImage(imgDir.filePath(QStringLiteral("doc3.png")), QStringLiteral("Doc 3"));
+
+        // 1. Doc #1 receives automatic AI subfolder -> selectedSubfolder becomes Medical/Dental
+        backend.addPageImagesForTesting({img1}, 300);
+        AiSuggestion sug1{QStringLiteral("2026-12-01"), QStringLiteral("Cleaning"), QStringLiteral("Bright Smile"),
+                          QStringLiteral("Medical/Dental"), QStringLiteral("test")};
+        QVERIFY(backend.applyAiSuggestionForTesting(sug1, true));
+        QCOMPARE(backend.selectedSubfolder(), QStringLiteral("Medical/Dental"));
+
+        // 2. clearDocument() resets selectedSubfolder to defaultSubfolder ("") and clears statusMessage
+        backend.clearDocument();
+        QCOMPARE(backend.pageCount(), 0);
+        QCOMPARE(backend.selectedSubfolder(), QString());
+        QCOMPARE(backend.statusMessage(), QString());
+
+        // 3. undo() restores Doc #1 WITH selectedSubfolder == "Medical/Dental"
+        backend.undo();
+        QCOMPARE(backend.pageCount(), 1);
+        QCOMPARE(backend.selectedSubfolder(), QStringLiteral("Medical/Dental"));
+
+        // 4. clearDocument(), add Doc #2, automatic AI suggestion updates subfolder to Taxes/2026
+        backend.clearDocument();
+        backend.addPageImagesForTesting({img2}, 300);
+        AiSuggestion sug2{QStringLiteral("2026-12-02"), QStringLiteral("W-2"), QStringLiteral("IRS"),
+                          QStringLiteral("Taxes/2026"), QStringLiteral("test")};
+        QVERIFY(backend.applyAiSuggestionForTesting(sug2, true));
+        QCOMPARE(backend.selectedSubfolder(), QStringLiteral("Taxes/2026"));
+
+        // 5. Explicit pre-scan selection while empty stays pinned for auto AI, but manual AI overrides it
+        backend.clearDocument();
+        backend.setSelectedSubfolder(QStringLiteral("Housing/Leases"));
+        backend.addPageImagesForTesting({img3}, 300);
+        QVERIFY(backend.applyAiSuggestionForTesting(sug2, true));
+        QCOMPARE(backend.selectedSubfolder(), QStringLiteral("Housing/Leases"));
+        QVERIFY(backend.applyAiSuggestionForTesting(sug2, false));
+        QCOMPARE(backend.selectedSubfolder(), QStringLiteral("Taxes/2026"));
+
+        // 6. Per-doc manual selection on a 1-doc workspace does NOT leak after deleting the last page
+        backend.clearDocument();
+        backend.addPageImagesForTesting({img1}, 300);
+        backend.setSelectedSubfolder(QStringLiteral("Bills"));
+        QCOMPARE(backend.selectedSubfolder(), QStringLiteral("Bills"));
+        backend.deletePage(0);
+        QCOMPARE(backend.pageCount(), 0);
+        QCOMPARE(backend.selectedSubfolder(), QString());
+        backend.addPageImagesForTesting({img2}, 300);
+        QVERIFY(backend.applyAiSuggestionForTesting(sug2, true));
+        QCOMPARE(backend.selectedSubfolder(), QStringLiteral("Taxes/2026"));
+    }
+
+    void aiKnownPartyPromptAndMatching()
+    {
+        // Empty knownParties omits history prompt block
+        const QString emptyMetaPrompt = AiNamer::buildMetadataPrompt(QStringLiteral("Invoice body"));
+        QVERIFY(!emptyMetaPrompt.contains(QStringLiteral("Previously used party names")));
+        const QString emptySplitPrompt = AiNamer::buildSplitPrompt({QStringLiteral("Page 1 text")});
+        QVERIFY(!emptySplitPrompt.contains(QStringLiteral("Previously used party names")));
+
+        // Provided knownParties sanitizes newlines, deduplicates case-insensitively, and caps at 20
+        QStringList rawParties;
+        rawParties.append(QStringLiteral("Bank of America\nInjected"));
+        rawParties.append(QStringLiteral("Bank  of  America\r\ninjected"));
+        rawParties.append(QStringLiteral("Acme Corp"));
+        for (int i = 1; i <= 25; ++i)
+            rawParties.append(QStringLiteral("KnownOrg %1").arg(i));
+
+        const QString metaPrompt = AiNamer::buildMetadataPrompt(
+            QStringLiteral("Statement"), {QStringLiteral("Banking")}, rawParties);
+        QVERIFY(metaPrompt.contains(QStringLiteral("Previously used party names")));
+        QVERIFY(metaPrompt.contains(QStringLiteral("- Bank of America Injected")));
+        QCOMPARE(metaPrompt.count(QStringLiteral("KnownOrg ")), 18); // 2 unique + 18 = 20 max
+        QVERIFY(metaPrompt.contains(QStringLiteral("never force an unrelated name")));
+
+        const QString splitPrompt = AiNamer::buildSplitPrompt(
+            {QStringLiteral("Page 1"), QStringLiteral("Page 2")}, {QStringLiteral("Banking")}, rawParties);
+        QVERIFY(splitPrompt.contains(QStringLiteral("Previously used party names")));
+        QVERIFY(splitPrompt.contains(QStringLiteral("- Acme Corp")));
+        QCOMPARE(splitPrompt.count(QStringLiteral("KnownOrg ")), 18);
+
+        // Canonical party matching
+        const QStringList known{QStringLiteral("Bank of America"), QStringLiteral("Acme Corp"), QStringLiteral("招商银行")};
+        QCOMPARE(AiNamer::matchKnownParty(QStringLiteral("Bank of America"), known), QStringLiteral("Bank of America"));
+        QCOMPARE(AiNamer::matchKnownParty(QStringLiteral("bank  of\tamerica"), known), QStringLiteral("Bank of America"));
+        QCOMPARE(AiNamer::matchKnownParty(QStringLiteral("Bank of America, N.A."), known), QStringLiteral("Bank of America"));
+        QCOMPARE(AiNamer::matchKnownParty(QStringLiteral("Acme"), known), QStringLiteral("Acme Corp"));
+        QCOMPARE(AiNamer::matchKnownParty(QStringLiteral("招商银行股份有限公司"), known), QStringLiteral("招商银行"));
+        // Unrelated new organization is never forced to any known party
+        QCOMPARE(AiNamer::matchKnownParty(QStringLiteral("Blue Shield Inc."), known), QStringLiteral("Blue Shield"));
+        QCOMPARE(AiNamer::matchKnownParty(QString(), known), QString());
     }
 
 private:

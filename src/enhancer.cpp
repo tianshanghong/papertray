@@ -10,12 +10,14 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <deque>
 #include <vector>
 
 namespace {
 
 constexpr double kPi = 3.14159265358979323846;
 constexpr double kMinCropSpan = 0.03;
+constexpr double kMinRedactSpan = 0.005;
 
 inline int pixelLuma(QRgb px) {
     return (qRed(px) * 77 + qGreen(px) * 150 + qBlue(px) * 29) >> 8;
@@ -55,6 +57,7 @@ struct SegmentedSheet {
     int minY = 0;
     int maxY = -1;
     std::vector<uint8_t> mask;
+    QImage workRgb;
 };
 
 QColor medianRawBorderColor(const QImage &img) {
@@ -204,7 +207,8 @@ void refineSolidSheetBounds(const std::vector<uint8_t> &mask, int w, int h, int 
 
 SegmentedSheet segmentDarkBed(const QImage &rgb, int brightLum, double pxPerMm,
                               const std::vector<int> &perimR, const std::vector<int> &perimG,
-                              const std::vector<int> &perimB, const std::vector<int> &perimLum) {
+                              const std::vector<int> &perimB, const std::vector<int> &perimLum,
+                              bool requireSolidDensity) {
     SegmentedSheet res;
     if (perimLum.empty() || brightLum < 145)
         return res;
@@ -308,14 +312,15 @@ SegmentedSheet segmentDarkBed(const QImage &rgb, int brightLum, double pxPerMm,
             insideFg += fgMask[rowOffset + static_cast<size_t>(x)];
     }
     const double fillDensity = static_cast<double>(insideFg) / qMax(1.0, static_cast<double>(tightW) * tightH);
-    if (fillDensity < 0.55)
+    if (requireSolidDensity && fillDensity < 0.55)
         return res;
 
-    refineSolidSheetBounds(fgMask, w, h, edgeSkip, &x0, &x1, &y0, &y1);
+    if (fillDensity >= 0.55)
+        refineSolidSheetBounds(fgMask, w, h, edgeSkip, &x0, &x1, &y0, &y1);
 
     res.valid = true;
     res.fromDarkBed = true;
-    res.isSolid = true;
+    res.isSolid = (fillDensity >= 0.55);
     res.w = w;
     res.h = h;
     res.edgeSkip = edgeSkip;
@@ -462,7 +467,8 @@ SegmentedSheet segmentWhiteBed(const QImage &rgb, int bgLum, double pxPerMm,
 }
 
 SegmentedSheet segmentSheetForCrop(const QImage &img, int coarseRotation,
-                                     double fineAngleDeg, int dpi) {
+                                     double fineAngleDeg, int dpi,
+                                     bool requireSingleSolidDensity = true) {
     SegmentedSheet empty;
     if (img.isNull())
         return empty;
@@ -540,11 +546,17 @@ SegmentedSheet segmentSheetForCrop(const QImage &img, int coarseRotation,
         }
     }
 
-    SegmentedSheet dark = segmentDarkBed(work, brightLum, pxPerMm, perimR, perimG, perimB, perimLum);
-    if (dark.valid)
+    SegmentedSheet dark = segmentDarkBed(work, brightLum, pxPerMm, perimR, perimG, perimB, perimLum,
+                                         requireSingleSolidDensity);
+    if (dark.valid) {
+        dark.workRgb = work;
         return dark;
+    }
 
-    return segmentWhiteBed(work, bgLum, pxPerMm, perimR, perimG, perimB, perimLum);
+    SegmentedSheet white = segmentWhiteBed(work, bgLum, pxPerMm, perimR, perimG, perimB, perimLum);
+    if (white.valid)
+        white.workRgb = work;
+    return white;
 }
 
 bool fitEdgeLine(const std::vector<QPointF> &pts, bool isHorizontal, int expectedSpan,
@@ -614,6 +626,148 @@ bool fitEdgeLine(const std::vector<QPointF> &pts, bool isHorizontal, int expecte
     return true;
 }
 
+double estimateEdgeSkewForBox(const std::vector<uint8_t> &mask, int w, int h, int edgeSkip,
+                              int minX, int maxX, int minY, int maxY) {
+    const int tightW = maxX - minX + 1;
+    const int tightH = maxY - minY + 1;
+    if (tightW < 40 || tightH < 40)
+        return 0.0;
+
+    const int xMid0 = minX + static_cast<int>(std::lround(tightW * 0.15));
+    const int xMid1 = maxX - static_cast<int>(std::lround(tightW * 0.15));
+    const int yMid0 = minY + static_cast<int>(std::lround(tightH * 0.15));
+    const int yMid1 = maxY - static_cast<int>(std::lround(tightH * 0.15));
+
+    const int ySearch0 = qMax(edgeSkip, minY - 6);
+    const int ySearch1 = qMin(h - edgeSkip - 1, maxY + 6);
+    const int xSearch0 = qMax(edgeSkip, minX - 6);
+    const int xSearch1 = qMin(w - edgeSkip - 1, maxX + 6);
+
+    struct EdgeEstimate {
+        double angle = 0.0;
+        int weight = 0;
+    };
+    std::vector<EdgeEstimate> estimates;
+
+    if (minY > edgeSkip + 4 && xMid1 - xMid0 >= 24) {
+        std::vector<QPointF> pts;
+        pts.reserve(static_cast<size_t>(xMid1 - xMid0 + 1));
+        for (int x = xMid0; x <= xMid1; ++x) {
+            for (int y = ySearch0; y <= maxY; ++y) {
+                if (mask[static_cast<size_t>(y) * static_cast<size_t>(w) + static_cast<size_t>(x)]) {
+                    pts.emplace_back(x, y);
+                    break;
+                }
+            }
+        }
+        double a = 0.0;
+        int wgt = 0;
+        if (fitEdgeLine(pts, true, xMid1 - xMid0 + 1, &a, &wgt))
+            estimates.push_back({a, wgt});
+    }
+
+    if (maxY < h - edgeSkip - 4 && xMid1 - xMid0 >= 24) {
+        std::vector<QPointF> pts;
+        pts.reserve(static_cast<size_t>(xMid1 - xMid0 + 1));
+        for (int x = xMid0; x <= xMid1; ++x) {
+            for (int y = ySearch1; y >= minY; --y) {
+                if (mask[static_cast<size_t>(y) * static_cast<size_t>(w) + static_cast<size_t>(x)]) {
+                    pts.emplace_back(x, y);
+                    break;
+                }
+            }
+        }
+        double a = 0.0;
+        int wgt = 0;
+        if (fitEdgeLine(pts, true, xMid1 - xMid0 + 1, &a, &wgt))
+            estimates.push_back({a, wgt});
+    }
+
+    if (minX > edgeSkip + 4 && yMid1 - yMid0 >= 24) {
+        std::vector<QPointF> pts;
+        pts.reserve(static_cast<size_t>(yMid1 - yMid0 + 1));
+        for (int y = yMid0; y <= yMid1; ++y) {
+            const size_t rowOff = static_cast<size_t>(y) * static_cast<size_t>(w);
+            for (int x = xSearch0; x <= maxX; ++x) {
+                if (mask[rowOff + static_cast<size_t>(x)]) {
+                    pts.emplace_back(x, y);
+                    break;
+                }
+            }
+        }
+        double a = 0.0;
+        int wgt = 0;
+        if (fitEdgeLine(pts, false, yMid1 - yMid0 + 1, &a, &wgt))
+            estimates.push_back({a, wgt});
+    }
+
+    if (maxX < w - edgeSkip - 4 && yMid1 - yMid0 >= 24) {
+        std::vector<QPointF> pts;
+        pts.reserve(static_cast<size_t>(yMid1 - yMid0 + 1));
+        for (int y = yMid0; y <= yMid1; ++y) {
+            const size_t rowOff = static_cast<size_t>(y) * static_cast<size_t>(w);
+            for (int x = xSearch1; x >= minX; --x) {
+                if (mask[rowOff + static_cast<size_t>(x)]) {
+                    pts.emplace_back(x, y);
+                    break;
+                }
+            }
+        }
+        double a = 0.0;
+        int wgt = 0;
+        if (fitEdgeLine(pts, false, yMid1 - yMid0 + 1, &a, &wgt))
+            estimates.push_back({a, wgt});
+    }
+
+    if (estimates.empty())
+        return 0.0;
+
+    if (estimates.size() >= 2) {
+        double minA = estimates.front().angle;
+        double maxA = estimates.front().angle;
+        for (const EdgeEstimate &e : estimates) {
+            minA = qMin(minA, e.angle);
+            maxA = qMax(maxA, e.angle);
+        }
+        if (maxA - minA > 1.8)
+            return 0.0;
+    }
+
+    double sumWeighted = 0.0;
+    int sumWeights = 0;
+    for (const EdgeEstimate &e : estimates) {
+        sumWeighted += e.angle * e.weight;
+        sumWeights += e.weight;
+    }
+    if (sumWeights <= 0)
+        return 0.0;
+
+    const double clamped = PageEnhancer::clampFineAngle(sumWeighted / sumWeights);
+    return (std::abs(clamped) < 0.2) ? 0.0 : clamped;
+}
+
+QImage ensureWritableRedactImage(const QImage &img) {
+    if (img.isNull())
+        return {};
+    const QImage::Format fmt = img.format();
+    if (fmt == QImage::Format_RGB32 || fmt == QImage::Format_ARGB32 || fmt == QImage::Format_ARGB32_Premultiplied)
+        return img.copy();
+    return img.convertToFormat(QImage::Format_RGB32);
+}
+
+QRectF rotateNormalizedRect(const QRectF &r, int deltaDegrees) {
+    const int d = ((deltaDegrees % 360) + 360) % 360;
+    if (d == 0)
+        return r;
+    if (d == 90)
+        return QRectF(1.0 - r.bottom(), r.left(), r.height(), r.width());
+    if (d == 180)
+        return QRectF(1.0 - r.right(), 1.0 - r.bottom(), r.width(), r.height());
+    if (d == 270)
+        return QRectF(r.top(), 1.0 - r.right(), r.height(), r.width());
+    return r;
+}
+
 } // namespace
 
 QString PageEnhancer::normalizeEnhanceMode(const QString &mode) {
@@ -629,6 +783,89 @@ double PageEnhancer::clampFineAngle(double degrees) {
     const double bounded = qBound(-10.0, degrees, 10.0);
     const double rounded = std::round(bounded * 10.0) / 10.0;
     return (std::abs(rounded) < 0.05) ? 0.0 : rounded;
+}
+
+QList<CropSizePreset> PageEnhancer::standardCropPresets() {
+    static const QList<CropSizePreset> presets = {
+        {QStringLiteral("id1"), QStringLiteral("cards"), QStringLiteral("ID / Driver's License / Bank & Medical Card"),
+         QStringLiteral("ISO/IEC 7810 ID-1"), 85.6, 54.0},
+        {QStringLiteral("id2"), QStringLiteral("cards"), QStringLiteral("ID-2 Card / Visa"),
+         QStringLiteral("ISO/IEC 7810 ID-2"), 105.0, 74.0},
+        {QStringLiteral("biz_us"), QStringLiteral("cards"), QStringLiteral("Business Card (US)"),
+         QStringLiteral("3.5×2 in"), 88.9, 50.8},
+        {QStringLiteral("biz_iso"), QStringLiteral("cards"), QStringLiteral("Business Card (EU / ISO)"),
+         QStringLiteral("ISO 7810"), 85.0, 55.0},
+        {QStringLiteral("biz_cn"), QStringLiteral("cards"), QStringLiteral("Business Card (CN / JP)"),
+         QStringLiteral("90×54 mm"), 90.0, 54.0},
+
+        {QStringLiteral("passport_page"), QStringLiteral("passports"), QStringLiteral("Passport (Single Page)"),
+         QStringLiteral("ICAO 9303 TD3"), 125.0, 88.0},
+        {QStringLiteral("passport_spread"), QStringLiteral("passports"), QStringLiteral("Passport (2-Page Spread)"),
+         QStringLiteral("ICAO 9303 TD3 ×2"), 125.0, 176.0},
+
+        {QStringLiteral("check_personal"), QStringLiteral("checks"), QStringLiteral("Personal Check (US)"),
+         QStringLiteral("ANSI X9.100"), 152.4, 69.9},
+        {QStringLiteral("check_business"), QStringLiteral("checks"), QStringLiteral("Business Check (US)"),
+         QStringLiteral("ANSI X9.100"), 209.6, 88.9},
+        {QStringLiteral("receipt_80"), QStringLiteral("checks"), QStringLiteral("Receipt (80 mm)"),
+         QStringLiteral("POS 80 mm"), 80.0, 200.0},
+        {QStringLiteral("receipt_58"), QStringLiteral("checks"), QStringLiteral("Receipt (58 mm)"),
+         QStringLiteral("POS 58 mm"), 58.0, 150.0},
+
+        {QStringLiteral("env10"), QStringLiteral("envelopes"), QStringLiteral("#10 Envelope (US)"),
+         QStringLiteral("USPS #10"), 241.3, 104.8},
+        {QStringLiteral("dl"), QStringLiteral("envelopes"), QStringLiteral("DL Envelope"),
+         QStringLiteral("ISO 269 DL"), 220.0, 110.0},
+        {QStringLiteral("c5"), QStringLiteral("envelopes"), QStringLiteral("C5 Envelope"),
+         QStringLiteral("ISO 269 C5"), 229.0, 162.0},
+        {QStringLiteral("c6"), QStringLiteral("envelopes"), QStringLiteral("C6 Envelope"),
+         QStringLiteral("ISO 269 C6"), 162.0, 114.0},
+
+        {QStringLiteral("photo_4x6"), QStringLiteral("photos"), QStringLiteral("4×6\" Photo / Postcard"),
+         QStringLiteral("4R / 4×6 in"), 152.4, 101.6},
+        {QStringLiteral("photo_5x7"), QStringLiteral("photos"), QStringLiteral("5×7\" Photo"),
+         QStringLiteral("5R / 5×7 in"), 177.8, 127.0},
+        {QStringLiteral("photo_passport_us"), QStringLiteral("photos"), QStringLiteral("Passport Photo (US 2×2\")"),
+         QStringLiteral("2×2 in"), 50.8, 50.8},
+        {QStringLiteral("photo_passport_iso"), QStringLiteral("photos"), QStringLiteral("Passport Photo (35×45 mm)"),
+         QStringLiteral("ICAO / EU / CN"), 35.0, 45.0},
+        {QStringLiteral("index_3x5"), QStringLiteral("photos"), QStringLiteral("3×5\" Index Card"),
+         QStringLiteral("3×5 in"), 127.0, 76.2},
+
+        {QStringLiteral("letter"), QStringLiteral("paper"), QStringLiteral("US Letter"),
+         QStringLiteral("ANSI A / 8.5×11 in"), 215.9, 279.4},
+        {QStringLiteral("a4"), QStringLiteral("paper"), QStringLiteral("A4"),
+         QStringLiteral("ISO 216"), 210.0, 297.0},
+        {QStringLiteral("legal"), QStringLiteral("paper"), QStringLiteral("US Legal"),
+         QStringLiteral("8.5×14 in"), 215.9, 355.6},
+        {QStringLiteral("a5"), QStringLiteral("paper"), QStringLiteral("A5"),
+         QStringLiteral("ISO 216"), 148.0, 210.0},
+        {QStringLiteral("a6"), QStringLiteral("paper"), QStringLiteral("A6"),
+         QStringLiteral("ISO 216"), 105.0, 148.0},
+        {QStringLiteral("b5"), QStringLiteral("paper"), QStringLiteral("B5"),
+         QStringLiteral("ISO 216"), 176.0, 250.0},
+        {QStringLiteral("statement"), QStringLiteral("paper"), QStringLiteral("Half Letter (Statement)"),
+         QStringLiteral("ANSI A/2"), 139.7, 215.9},
+    };
+    return presets;
+}
+
+CropSizePreset PageEnhancer::findCropPreset(const QString &key) {
+    QString norm = key.trimmed().toLower();
+    if (norm == QStringLiteral("check"))
+        norm = QStringLiteral("check_personal");
+    else if (norm == QStringLiteral("photo4x6"))
+        norm = QStringLiteral("photo_4x6");
+    else if (norm == QStringLiteral("us_letter") || norm == QStringLiteral("us-letter"))
+        norm = QStringLiteral("letter");
+    else if (norm == QStringLiteral("us_legal") || norm == QStringLiteral("us-legal"))
+        norm = QStringLiteral("legal");
+
+    for (const CropSizePreset &p : standardCropPresets()) {
+        if (p.key == norm)
+            return p;
+    }
+    return {};
 }
 
 QRectF PageEnhancer::normalizeCropRect(const QRectF &rect) {
@@ -683,16 +920,9 @@ bool PageEnhancer::hasCrop(const QRectF &rect) {
 
 QRectF PageEnhancer::rotateCropRect(const QRectF &rect, int deltaDegrees) {
     const QRectF r = normalizeCropRect(rect);
-    const int d = ((deltaDegrees % 360) + 360) % 360;
-    if (r.isNull() || d == 0)
-        return r;
-    if (d == 90)
-        return normalizeCropRect(QRectF(1.0 - r.bottom(), r.left(), r.height(), r.width()));
-    if (d == 180)
-        return normalizeCropRect(QRectF(1.0 - r.right(), 1.0 - r.bottom(), r.width(), r.height()));
-    if (d == 270)
-        return normalizeCropRect(QRectF(r.top(), 1.0 - r.right(), r.height(), r.width()));
-    return r;
+    if (r.isNull())
+        return {};
+    return normalizeCropRect(rotateNormalizedRect(r, deltaDegrees));
 }
 
 QString PageEnhancer::formatCropQuery(const QRectF &rect) {
@@ -735,6 +965,120 @@ QImage PageEnhancer::applyCrop(const QImage &img, const QRectF &cropRect) {
     const int x2 = qBound(x1 + 1, static_cast<int>(std::ceil(r.right() * w)), w);
     const int y2 = qBound(y1 + 1, static_cast<int>(std::ceil(r.bottom() * h)), h);
     return img.copy(QRect(x1, y1, x2 - x1, y2 - y1));
+}
+
+QRectF PageEnhancer::normalizeRedactRect(const QRectF &rect) {
+    if (!rect.isValid() || rect.width() <= 0.0 || rect.height() <= 0.0)
+        return {};
+
+    double l = qBound(0.0, rect.left(), 1.0);
+    double t = qBound(0.0, rect.top(), 1.0);
+    double r = qBound(0.0, rect.right(), 1.0);
+    double b = qBound(0.0, rect.bottom(), 1.0);
+    if ((r - l) < kMinRedactSpan || (b - t) < kMinRedactSpan)
+        return {};
+
+    auto round4 = [](double v) { return std::round(v * 10000.0) / 10000.0; };
+    l = round4(l);
+    t = round4(t);
+    r = round4(r);
+    b = round4(b);
+    if (r <= l || b <= t || (r - l) < kMinRedactSpan || (b - t) < kMinRedactSpan)
+        return {};
+
+    return QRectF(l, t, r - l, b - t);
+}
+
+QList<QRectF> PageEnhancer::normalizeRedactions(const QList<QRectF> &rects) {
+    QList<QRectF> out;
+    out.reserve(rects.size());
+    for (const QRectF &raw : rects) {
+        const QRectF norm = normalizeRedactRect(raw);
+        if (!norm.isNull())
+            out.append(norm);
+    }
+    return out;
+}
+
+QList<QRectF> PageEnhancer::rotateRedactions(const QList<QRectF> &rects, int deltaDegrees) {
+    QList<QRectF> out;
+    out.reserve(rects.size());
+    for (const QRectF &raw : rects) {
+        const QRectF r = normalizeRedactRect(raw);
+        if (r.isNull())
+            continue;
+        const QRectF rot = normalizeRedactRect(rotateNormalizedRect(r, deltaDegrees));
+        if (!rot.isNull())
+            out.append(rot);
+    }
+    return out;
+}
+
+QString PageEnhancer::formatRedactionsQuery(const QList<QRectF> &rects) {
+    const QList<QRectF> norm = normalizeRedactions(rects);
+    if (norm.isEmpty())
+        return {};
+    QStringList parts;
+    parts.reserve(norm.size());
+    for (const QRectF &r : norm) {
+        parts.append(QStringLiteral("%1,%2,%3,%4")
+                         .arg(r.x(), 0, 'f', 4)
+                         .arg(r.y(), 0, 'f', 4)
+                         .arg(r.width(), 0, 'f', 4)
+                         .arg(r.height(), 0, 'f', 4));
+    }
+    return parts.join(QLatin1Char(';'));
+}
+
+QList<QRectF> PageEnhancer::parseRedactionsQuery(const QString &query) {
+    const QString clean = query.trimmed();
+    if (clean.isEmpty() || clean == QStringLiteral("none"))
+        return {};
+    const QStringList entries = clean.split(QLatin1Char(';'), Qt::SkipEmptyParts);
+    QList<QRectF> out;
+    out.reserve(entries.size());
+    for (const QString &entry : entries) {
+        const QStringList parts = entry.split(QLatin1Char(','));
+        if (parts.size() != 4)
+            continue;
+        bool okX = false, okY = false, okW = false, okH = false;
+        const double x = parts.at(0).toDouble(&okX);
+        const double y = parts.at(1).toDouble(&okY);
+        const double w = parts.at(2).toDouble(&okW);
+        const double h = parts.at(3).toDouble(&okH);
+        if (!okX || !okY || !okW || !okH)
+            continue;
+        const QRectF norm = normalizeRedactRect(QRectF(x, y, w, h));
+        if (!norm.isNull())
+            out.append(norm);
+    }
+    return out;
+}
+
+QImage PageEnhancer::applyRedactions(const QImage &img, const QList<QRectF> &redactions) {
+    const QList<QRectF> norm = normalizeRedactions(redactions);
+    if (img.isNull() || norm.isEmpty())
+        return img;
+
+    QImage out = ensureWritableRedactImage(img);
+    if (out.isNull())
+        return img;
+
+    const int w = out.width();
+    const int h = out.height();
+    QPainter painter(&out);
+    if (!painter.isActive())
+        return out;
+
+    for (const QRectF &r : norm) {
+        const int x1 = qBound(0, static_cast<int>(std::floor(r.left() * w)), qMax(0, w - 1));
+        const int y1 = qBound(0, static_cast<int>(std::floor(r.top() * h)), qMax(0, h - 1));
+        const int x2 = qBound(x1 + 1, static_cast<int>(std::ceil(r.right() * w)), w);
+        const int y2 = qBound(y1 + 1, static_cast<int>(std::ceil(r.bottom() * h)), h);
+        painter.fillRect(QRect(x1, y1, x2 - x1, y2 - y1), Qt::black);
+    }
+    painter.end();
+    return out;
 }
 
 QImage PageEnhancer::rotateFine(const QImage &img, double fineAngleDeg, bool forceWhiteFill) {
@@ -914,13 +1258,16 @@ QImage PageEnhancer::crispBlackWhite(const QImage &img) {
 
 QImage PageEnhancer::applyEnhancements(const QImage &source, int rotationDeg,
                                        double fineAngleDeg, const QString &enhanceMode,
-                                       const QRectF &cropRect) {
+                                       const QRectF &cropRect,
+                                       const QList<QRectF> &redactions) {
     if (source.isNull())
         return {};
 
     QImage img = applyCoarseRotation(source, rotationDeg);
     const QString mode = normalizeEnhanceMode(enhanceMode);
     const QRectF normCrop = normalizeCropRect(cropRect);
+    const QList<QRectF> normRedacts = normalizeRedactions(redactions);
+
     auto applyTone = [&](const QImage &in) -> QImage {
         if (mode == QStringLiteral("document"))
             return whitenDocument(in);
@@ -932,13 +1279,89 @@ QImage PageEnhancer::applyEnhancements(const QImage &source, int rotationDeg,
     if (normCrop.isNull()) {
         img = applyTone(img);
         img = rotateFine(img, fineAngleDeg, mode != QStringLiteral("none"));
+        if (!normRedacts.isEmpty())
+            img = applyRedactions(img, normRedacts);
         return img;
     }
 
     img = rotateFine(img, fineAngleDeg, mode != QStringLiteral("none"));
-    img = applyCrop(img, normCrop);
+    const int preCropW = img.width();
+    const int preCropH = img.height();
+    const int cx1 = qBound(0, static_cast<int>(std::floor(normCrop.left() * preCropW)), qMax(0, preCropW - 1));
+    const int cy1 = qBound(0, static_cast<int>(std::floor(normCrop.top() * preCropH)), qMax(0, preCropH - 1));
+    const int cx2 = qBound(cx1 + 1, static_cast<int>(std::ceil(normCrop.right() * preCropW)), preCropW);
+    const int cy2 = qBound(cy1 + 1, static_cast<int>(std::ceil(normCrop.bottom() * preCropH)), preCropH);
+    img = img.copy(QRect(cx1, cy1, cx2 - cx1, cy2 - cy1));
     img = applyTone(img);
+
+    if (!normRedacts.isEmpty() && !img.isNull()) {
+        const int cw = img.width();
+        const int ch = img.height();
+        QImage out = ensureWritableRedactImage(img);
+        QPainter painter(&out);
+        bool drewAny = false;
+        if (painter.isActive()) {
+            for (const QRectF &r : normRedacts) {
+                const int rx1 = qBound(0, static_cast<int>(std::floor(r.left() * preCropW)) - cx1, cw);
+                const int ry1 = qBound(0, static_cast<int>(std::floor(r.top() * preCropH)) - cy1, ch);
+                const int rx2 = qBound(0, static_cast<int>(std::ceil(r.right() * preCropW)) - cx1, cw);
+                const int ry2 = qBound(0, static_cast<int>(std::ceil(r.bottom() * preCropH)) - cy1, ch);
+                if (rx2 > rx1 && ry2 > ry1) {
+                    painter.fillRect(QRect(rx1, ry1, rx2 - rx1, ry2 - ry1), Qt::black);
+                    drewAny = true;
+                }
+            }
+            painter.end();
+        }
+        if (drewAny)
+            img = out;
+    }
+
     return img;
+}
+
+QImage PageEnhancer::mergePagesTwoUp(const QImage &topImg, int topDpi,
+                                     const QImage &bottomImg, int bottomDpi,
+                                     int outputDpi, bool useLetter) {
+    const int outDpi = qBound(72, outputDpi > 0 ? outputDpi : 300, 1200);
+    const double pageWidthMm = useLetter ? 215.9 : 210.0;
+    const double pageHeightMm = useLetter ? 279.4 : 297.0;
+    const int canvasW = qMax(100, static_cast<int>(std::lround(pageWidthMm * outDpi / 25.4)));
+    const int canvasH = qMax(100, static_cast<int>(std::lround(pageHeightMm * outDpi / 25.4)));
+
+    const int marginPx = static_cast<int>(std::lround(18.0 * outDpi / 25.4));
+    const int gapPx = static_cast<int>(std::lround(14.0 * outDpi / 25.4));
+    const int slotW = qMax(16, canvasW - 2 * marginPx);
+    const int slotH = qMax(16, (canvasH - 2 * marginPx - gapPx) / 2);
+
+    const QRect topSlot(marginPx, marginPx, slotW, slotH);
+    const QRect bottomSlot(marginPx, marginPx + slotH + gapPx, slotW, slotH);
+
+    QImage canvas(canvasW, canvasH, QImage::Format_RGB32);
+    canvas.fill(Qt::white);
+
+    QPainter painter(&canvas);
+    painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
+
+    auto drawIntoSlot = [&](const QImage &src, int srcDpi, const QRect &slot) {
+        if (src.isNull())
+            return;
+        const int effSrcDpi = srcDpi > 0 ? srcDpi : outDpi;
+        const double scaleRatio = static_cast<double>(outDpi) / static_cast<double>(effSrcDpi);
+        QSize targetSize(qMax(1, static_cast<int>(std::lround(src.width() * scaleRatio))),
+                         qMax(1, static_cast<int>(std::lround(src.height() * scaleRatio))));
+        if (targetSize.width() > slot.width() || targetSize.height() > slot.height())
+            targetSize.scale(slot.size(), Qt::KeepAspectRatio);
+
+        const int dx = slot.x() + (slot.width() - targetSize.width()) / 2;
+        const int dy = slot.y() + (slot.height() - targetSize.height()) / 2;
+        painter.drawImage(QRect(dx, dy, targetSize.width(), targetSize.height()), src);
+    };
+
+    drawIntoSlot(topImg, topDpi, topSlot);
+    drawIntoSlot(bottomImg, bottomDpi, bottomSlot);
+    painter.end();
+    return canvas;
 }
 
 double PageEnhancer::detectSkewAngle(const QImage &img, int coarseRotation) {
@@ -1075,121 +1498,8 @@ double PageEnhancer::detectPaperEdgeSkewAngle(const QImage &img, int coarseRotat
     if (tightW < 60 || tightH < 60 || areaFrac > 0.94)
         return 0.0;
 
-    const int xMid0 = sheet.minX + static_cast<int>(std::lround(tightW * 0.15));
-    const int xMid1 = sheet.maxX - static_cast<int>(std::lround(tightW * 0.15));
-    const int yMid0 = sheet.minY + static_cast<int>(std::lround(tightH * 0.15));
-    const int yMid1 = sheet.maxY - static_cast<int>(std::lround(tightH * 0.15));
-
-    const int ySearch0 = qMax(sheet.edgeSkip, sheet.minY - 6);
-    const int ySearch1 = qMin(sheet.h - sheet.edgeSkip - 1, sheet.maxY + 6);
-    const int xSearch0 = qMax(sheet.edgeSkip, sheet.minX - 6);
-    const int xSearch1 = qMin(sheet.w - sheet.edgeSkip - 1, sheet.maxX + 6);
-
-    struct EdgeEstimate {
-        double angle = 0.0;
-        int weight = 0;
-    };
-    std::vector<EdgeEstimate> estimates;
-
-    // Top open edge
-    if (sheet.minY > sheet.edgeSkip + 4 && xMid1 - xMid0 >= 24) {
-        std::vector<QPointF> pts;
-        pts.reserve(static_cast<size_t>(xMid1 - xMid0 + 1));
-        for (int x = xMid0; x <= xMid1; ++x) {
-            for (int y = ySearch0; y <= sheet.maxY; ++y) {
-                if (sheet.mask[static_cast<size_t>(y) * static_cast<size_t>(sheet.w) + static_cast<size_t>(x)]) {
-                    pts.emplace_back(x, y);
-                    break;
-                }
-            }
-        }
-        double a = 0.0;
-        int wgt = 0;
-        if (fitEdgeLine(pts, true, xMid1 - xMid0 + 1, &a, &wgt))
-            estimates.push_back({a, wgt});
-    }
-
-    // Bottom open edge
-    if (sheet.maxY < sheet.h - sheet.edgeSkip - 4 && xMid1 - xMid0 >= 24) {
-        std::vector<QPointF> pts;
-        pts.reserve(static_cast<size_t>(xMid1 - xMid0 + 1));
-        for (int x = xMid0; x <= xMid1; ++x) {
-            for (int y = ySearch1; y >= sheet.minY; --y) {
-                if (sheet.mask[static_cast<size_t>(y) * static_cast<size_t>(sheet.w) + static_cast<size_t>(x)]) {
-                    pts.emplace_back(x, y);
-                    break;
-                }
-            }
-        }
-        double a = 0.0;
-        int wgt = 0;
-        if (fitEdgeLine(pts, true, xMid1 - xMid0 + 1, &a, &wgt))
-            estimates.push_back({a, wgt});
-    }
-
-    // Left open edge
-    if (sheet.minX > sheet.edgeSkip + 4 && yMid1 - yMid0 >= 24) {
-        std::vector<QPointF> pts;
-        pts.reserve(static_cast<size_t>(yMid1 - yMid0 + 1));
-        for (int y = yMid0; y <= yMid1; ++y) {
-            const size_t rowOff = static_cast<size_t>(y) * static_cast<size_t>(sheet.w);
-            for (int x = xSearch0; x <= sheet.maxX; ++x) {
-                if (sheet.mask[rowOff + static_cast<size_t>(x)]) {
-                    pts.emplace_back(x, y);
-                    break;
-                }
-            }
-        }
-        double a = 0.0;
-        int wgt = 0;
-        if (fitEdgeLine(pts, false, yMid1 - yMid0 + 1, &a, &wgt))
-            estimates.push_back({a, wgt});
-    }
-
-    // Right open edge
-    if (sheet.maxX < sheet.w - sheet.edgeSkip - 4 && yMid1 - yMid0 >= 24) {
-        std::vector<QPointF> pts;
-        pts.reserve(static_cast<size_t>(yMid1 - yMid0 + 1));
-        for (int y = yMid0; y <= yMid1; ++y) {
-            const size_t rowOff = static_cast<size_t>(y) * static_cast<size_t>(sheet.w);
-            for (int x = xSearch1; x >= sheet.minX; --x) {
-                if (sheet.mask[rowOff + static_cast<size_t>(x)]) {
-                    pts.emplace_back(x, y);
-                    break;
-                }
-            }
-        }
-        double a = 0.0;
-        int wgt = 0;
-        if (fitEdgeLine(pts, false, yMid1 - yMid0 + 1, &a, &wgt))
-            estimates.push_back({a, wgt});
-    }
-
-    if (estimates.empty())
-        return 0.0;
-
-    if (estimates.size() >= 2) {
-        double minA = estimates.front().angle;
-        double maxA = estimates.front().angle;
-        for (const EdgeEstimate &e : estimates) {
-            minA = qMin(minA, e.angle);
-            maxA = qMax(maxA, e.angle);
-        }
-        if (maxA - minA > 1.8)
-            return 0.0;
-    }
-
-    double sumWeighted = 0.0;
-    int sumWeights = 0;
-    for (const EdgeEstimate &e : estimates) {
-        sumWeighted += e.angle * e.weight;
-        sumWeights += e.weight;
-    }
-    if (sumWeights <= 0)
-        return 0.0;
-
-    const double clamped = clampFineAngle(sumWeighted / sumWeights);
-    return (std::abs(clamped) < 0.2) ? 0.0 : clamped;
+    return estimateEdgeSkewForBox(sheet.mask, sheet.w, sheet.h, sheet.edgeSkip,
+                                  sheet.minX, sheet.maxX, sheet.minY, sheet.maxY);
 }
 
 bool PageEnhancer::isBlankImage(const QImage &img, double *inkRatioOut) {
@@ -1304,6 +1614,307 @@ QRectF PageEnhancer::detectAutoCropRect(const QImage &img, int coarseRotation,
 
     return normalizeCropRect(
         QRectF(static_cast<double>(px0) / sheet.w, static_cast<double>(py0) / sheet.h, wFrac, hFrac));
+}
+
+QList<MultiItemDetection> PageEnhancer::detectMultiItemCropRects(const QImage &img,
+                                                                 int coarseRotation,
+                                                                 int dpi) {
+    const SegmentedSheet sheet = segmentSheetForCrop(img, coarseRotation, 0.0, dpi, false);
+    if (!sheet.valid || sheet.mask.empty())
+        return {};
+
+    const int w = sheet.w;
+    const int h = sheet.h;
+    const double downScale = qMin(1.0, 220.0 / qMax(w, h));
+    const int sw = qMax(16, static_cast<int>(std::lround(w * downScale)));
+    const int sh = qMax(16, static_cast<int>(std::lround(h * downScale)));
+
+    std::vector<uint8_t> smallMask(static_cast<size_t>(sw) * static_cast<size_t>(sh), 0);
+    for (int y = sheet.edgeSkip; y < h - sheet.edgeSkip; ++y) {
+        const int sy = qBound(0, (y * sh) / h, sh - 1);
+        const size_t srcOff = static_cast<size_t>(y) * static_cast<size_t>(w);
+        const size_t dstOff = static_cast<size_t>(sy) * static_cast<size_t>(sw);
+        for (int x = sheet.edgeSkip; x < w - sheet.edgeSkip; ++x) {
+            if (sheet.mask[srcOff + static_cast<size_t>(x)]) {
+                const int sx = qBound(0, (x * sw) / w, sw - 1);
+                smallMask[dstOff + static_cast<size_t>(sx)] = 1;
+            }
+        }
+    }
+
+    const int dilateRad = qBound(2, static_cast<int>(std::lround(sheet.pxPerMm * downScale * 2.0)), 5);
+    std::vector<uint8_t> dilateH(static_cast<size_t>(sw) * static_cast<size_t>(sh), 0);
+    std::vector<uint8_t> dilated(static_cast<size_t>(sw) * static_cast<size_t>(sh), 0);
+
+    for (int y = 0; y < sh; ++y) {
+        const size_t off = static_cast<size_t>(y) * static_cast<size_t>(sw);
+        for (int x = 0; x < sw; ++x) {
+            uint8_t hit = 0;
+            for (int dx = -dilateRad; dx <= dilateRad; ++dx) {
+                const int nx = x + dx;
+                if (nx >= 0 && nx < sw && smallMask[off + static_cast<size_t>(nx)]) {
+                    hit = 1;
+                    break;
+                }
+            }
+            dilateH[off + static_cast<size_t>(x)] = hit;
+        }
+    }
+    for (int y = 0; y < sh; ++y) {
+        const size_t off = static_cast<size_t>(y) * static_cast<size_t>(sw);
+        for (int x = 0; x < sw; ++x) {
+            uint8_t hit = 0;
+            for (int dy = -dilateRad; dy <= dilateRad; ++dy) {
+                const int ny = y + dy;
+                if (ny >= 0 && ny < sh && dilateH[static_cast<size_t>(ny) * static_cast<size_t>(sw) + static_cast<size_t>(x)]) {
+                    hit = 1;
+                    break;
+                }
+            }
+            dilated[off + static_cast<size_t>(x)] = hit;
+        }
+    }
+
+    struct PixelBox {
+        int x0 = 0;
+        int y0 = 0;
+        int x1 = -1;
+        int y1 = -1;
+    };
+
+    std::vector<uint8_t> visited(static_cast<size_t>(sw) * static_cast<size_t>(sh), 0);
+    std::vector<PixelBox> boxes;
+    std::deque<int> bfsQueue;
+
+    const double minSidePx = qMax(18.0, sheet.pxPerMm * 20.0);
+    const double frameArea = static_cast<double>(w) * static_cast<double>(h);
+
+    for (int sy = 0; sy < sh; ++sy) {
+        for (int sx = 0; sx < sw; ++sx) {
+            const size_t startIdx = static_cast<size_t>(sy) * static_cast<size_t>(sw) + static_cast<size_t>(sx);
+            if (!dilated[startIdx] || visited[startIdx])
+                continue;
+
+            visited[startIdx] = 1;
+            bfsQueue.push_back(sy * sw + sx);
+
+            int sMinX = sw, sMaxX = -1, sMinY = sh, sMaxY = -1;
+            int rawSmallCount = 0;
+
+            while (!bfsQueue.empty()) {
+                const int cur = bfsQueue.front();
+                bfsQueue.pop_front();
+                const int cy = cur / sw;
+                const int cx = cur % sw;
+                if (smallMask[static_cast<size_t>(cur)]) {
+                    sMinX = qMin(sMinX, cx);
+                    sMaxX = qMax(sMaxX, cx);
+                    sMinY = qMin(sMinY, cy);
+                    sMaxY = qMax(sMaxY, cy);
+                    ++rawSmallCount;
+                }
+
+                for (int dy = -1; dy <= 1; ++dy) {
+                    const int ny = cy + dy;
+                    if (ny < 0 || ny >= sh)
+                        continue;
+                    for (int dx = -1; dx <= 1; ++dx) {
+                        const int nx = cx + dx;
+                        if (nx < 0 || nx >= sw)
+                            continue;
+                        const size_t nIdx = static_cast<size_t>(ny) * static_cast<size_t>(sw) + static_cast<size_t>(nx);
+                        if (dilated[nIdx] && !visited[nIdx]) {
+                            visited[nIdx] = 1;
+                            bfsQueue.push_back(ny * sw + nx);
+                        }
+                    }
+                }
+            }
+
+            if (rawSmallCount <= 0 || sMaxX < sMinX || sMaxY < sMinY)
+                continue;
+
+            const int x0 = qMax(sheet.edgeSkip, (sMinX * w) / sw);
+            const int x1 = qMin(w - sheet.edgeSkip - 1, ((sMaxX + 1) * w) / sw - 1);
+            const int y0 = qMax(sheet.edgeSkip, (sMinY * h) / sh);
+            const int y1 = qMin(h - sheet.edgeSkip - 1, ((sMaxY + 1) * h) / sh - 1);
+            const int bw = x1 - x0 + 1;
+            const int bh = y1 - y0 + 1;
+            if (bw < minSidePx || bh < minSidePx || (static_cast<double>(bw) * bh) < 0.015 * frameArea)
+                continue;
+
+            boxes.push_back({x0, y0, x1, y1});
+        }
+    }
+
+    const int mergeGap = qMax(2, static_cast<int>(std::lround(sheet.pxPerMm * 4.0)));
+    bool mergedAny = true;
+    while (mergedAny && boxes.size() > 1) {
+        mergedAny = false;
+        for (size_t i = 0; i < boxes.size() && !mergedAny; ++i) {
+            for (size_t j = i + 1; j < boxes.size(); ++j) {
+                const PixelBox &a = boxes[i];
+                const PixelBox &b = boxes[j];
+                const bool touches = !(a.x1 + mergeGap < b.x0 || b.x1 + mergeGap < a.x0 ||
+                                       a.y1 + mergeGap < b.y0 || b.y1 + mergeGap < a.y0);
+                if (touches) {
+                    boxes[i].x0 = qMin(a.x0, b.x0);
+                    boxes[i].y0 = qMin(a.y0, b.y0);
+                    boxes[i].x1 = qMax(a.x1, b.x1);
+                    boxes[i].y1 = qMax(a.y1, b.y1);
+                    boxes.erase(boxes.begin() + static_cast<ptrdiff_t>(j));
+                    mergedAny = true;
+                    break;
+                }
+            }
+        }
+    }
+
+    if (boxes.size() < 2 || boxes.size() > 8)
+        return {};
+
+    QList<MultiItemDetection> detections;
+    detections.reserve(static_cast<int>(boxes.size()));
+
+    for (PixelBox b : boxes) {
+        const PixelBox origBox = b;
+        long long insideFg = 0;
+        for (int y = b.y0; y <= b.y1; ++y) {
+            const size_t rowOff = static_cast<size_t>(y) * static_cast<size_t>(w);
+            for (int x = b.x0; x <= b.x1; ++x)
+                insideFg += sheet.mask[rowOff + static_cast<size_t>(x)];
+        }
+        const double area = qMax(1.0, static_cast<double>(b.x1 - b.x0 + 1) * (b.y1 - b.y0 + 1));
+        const bool isSolid = (static_cast<double>(insideFg) / area) >= 0.45;
+
+        double itemSkew = 0.0;
+        if (isSolid) {
+            refineSolidSheetBounds(sheet.mask, w, h, sheet.edgeSkip, &b.x0, &b.x1, &b.y0, &b.y1);
+            itemSkew = clampFineAngle(
+                estimateEdgeSkewForBox(sheet.mask, w, h, sheet.edgeSkip, b.x0, b.x1, b.y0, b.y1));
+        }
+
+        int px0 = 0, py0 = 0, px1 = w, py1 = h;
+        bool boundsComputed = false;
+        if (isSolid && std::abs(itemSkew) >= 0.2) {
+            // Project solid item pixels through the same center rotation that rotateFine applies,
+            // then refine bounds on the un-tilted local raster so crop tracks shifted item centers accurately.
+            const double rad = itemSkew * kPi / 180.0;
+            const double cosA = std::cos(rad);
+            const double sinA = std::sin(rad);
+            const double cx = w * 0.5;
+            const double cy = h * 0.5;
+
+            int rOutX0 = w, rOutX1 = -1, rOutY0 = h, rOutY1 = -1;
+            const std::array<QPointF, 4> corners{
+                QPointF(origBox.x0, origBox.y0),
+                QPointF(origBox.x1, origBox.y0),
+                QPointF(origBox.x0, origBox.y1),
+                QPointF(origBox.x1, origBox.y1),
+            };
+            for (const QPointF &pt : corners) {
+                const double dx = pt.x() - cx;
+                const double dy = pt.y() - cy;
+                const int rx = qBound(0, static_cast<int>(std::lround(dx * cosA - dy * sinA + cx)), w - 1);
+                const int ry = qBound(0, static_cast<int>(std::lround(dx * sinA + dy * cosA + cy)), h - 1);
+                rOutX0 = qMin(rOutX0, rx);
+                rOutX1 = qMax(rOutX1, rx);
+                rOutY0 = qMin(rOutY0, ry);
+                rOutY1 = qMax(rOutY1, ry);
+            }
+            const int rw = rOutX1 - rOutX0 + 1;
+            const int rh = rOutY1 - rOutY0 + 1;
+            if (rw >= 16 && rh >= 16) {
+                std::vector<uint8_t> rotMask(static_cast<size_t>(rw) * static_cast<size_t>(rh), 0);
+                for (int y = origBox.y0; y <= origBox.y1; ++y) {
+                    const size_t rowOff = static_cast<size_t>(y) * static_cast<size_t>(w);
+                    for (int x = origBox.x0; x <= origBox.x1; ++x) {
+                        if (!sheet.mask[rowOff + static_cast<size_t>(x)])
+                            continue;
+                        const double dx = x - cx;
+                        const double dy = y - cy;
+                        const int rx = qBound(rOutX0, static_cast<int>(std::lround(dx * cosA - dy * sinA + cx)), rOutX1);
+                        const int ry = qBound(rOutY0, static_cast<int>(std::lround(dx * sinA + dy * cosA + cy)), rOutY1);
+                        rotMask[static_cast<size_t>(ry - rOutY0) * static_cast<size_t>(rw) +
+                                static_cast<size_t>(rx - rOutX0)] = 1;
+                    }
+                }
+                int lx0 = 0, lx1 = rw - 1, ly0 = 0, ly1 = rh - 1;
+                refineSolidSheetBounds(rotMask, rw, rh, -10, &lx0, &lx1, &ly0, &ly1);
+                const double insetMm = sheet.fromDarkBed ? 0.3 : 0.4;
+                const int inset = qMax(1, static_cast<int>(std::lround(sheet.pxPerMm * insetMm)));
+                px0 = qMax(0, rOutX0 + lx0 + inset);
+                py0 = qMax(0, rOutY0 + ly0 + inset);
+                px1 = qMin(w, rOutX0 + lx1 + 1 - inset);
+                py1 = qMin(h, rOutY0 + ly1 + 1 - inset);
+                boundsComputed = true;
+            }
+        }
+        if (!boundsComputed) {
+            if (isSolid) {
+                const double insetMm = sheet.fromDarkBed ? 0.3 : 0.4;
+                const int inset = qMax(1, static_cast<int>(std::lround(sheet.pxPerMm * insetMm)));
+                px0 = (b.x0 <= sheet.edgeSkip + 2) ? 0 : qMin(b.x1, b.x0 + inset);
+                py0 = (b.y0 <= sheet.edgeSkip + 2) ? 0 : qMin(b.y1, b.y0 + inset);
+                px1 = (b.x1 >= w - sheet.edgeSkip - 3) ? w : qMax(px0 + 1, b.x1 + 1 - inset);
+                py1 = (b.y1 >= h - sheet.edgeSkip - 3) ? h : qMax(py0 + 1, b.y1 + 1 - inset);
+            } else {
+                const int pad = qMax(6, static_cast<int>(std::lround(sheet.pxPerMm * 4.0)));
+                px0 = (b.x0 <= sheet.edgeSkip + 2) ? 0 : qMax(0, b.x0 - pad);
+                py0 = (b.y0 <= sheet.edgeSkip + 2) ? 0 : qMax(0, b.y0 - pad);
+                px1 = (b.x1 >= w - sheet.edgeSkip - 3) ? w : qMin(w, b.x1 + 1 + pad);
+                py1 = (b.y1 >= h - sheet.edgeSkip - 3) ? h : qMin(h, b.y1 + 1 + pad);
+            }
+        }
+
+        if (px1 <= px0 || py1 <= py0)
+            continue;
+
+        const QRectF crop = normalizeCropRect(QRectF(static_cast<double>(px0) / w,
+                                                     static_cast<double>(py0) / h,
+                                                     static_cast<double>(px1 - px0) / w,
+                                                     static_cast<double>(py1 - py0) / h));
+        if (!crop.isNull())
+            detections.append(MultiItemDetection{crop, itemSkew});
+    }
+
+    if (detections.size() < 2)
+        return {};
+
+    // Sort in reading order: group into visual rows (vertical overlap >= 40%), left-to-right within rows.
+    std::sort(detections.begin(), detections.end(), [](const MultiItemDetection &a, const MultiItemDetection &b) {
+        return a.cropRect.top() < b.cropRect.top();
+    });
+
+    QList<QList<MultiItemDetection>> rows;
+    for (const MultiItemDetection &det : detections) {
+        bool placed = false;
+        for (QList<MultiItemDetection> &row : rows) {
+            const QRectF &anchor = row.first().cropRect;
+            const double overlap = qMin(anchor.bottom(), det.cropRect.bottom()) -
+                                   qMax(anchor.top(), det.cropRect.top());
+            const double minH = qMin(anchor.height(), det.cropRect.height());
+            if (minH > 0.0 && overlap >= 0.40 * minH) {
+                row.append(det);
+                placed = true;
+                break;
+            }
+        }
+        if (!placed)
+            rows.append({det});
+    }
+
+    QList<MultiItemDetection> ordered;
+    ordered.reserve(detections.size());
+    for (QList<MultiItemDetection> &row : rows) {
+        std::sort(row.begin(), row.end(), [](const MultiItemDetection &a, const MultiItemDetection &b) {
+            return a.cropRect.left() < b.cropRect.left();
+        });
+        for (const MultiItemDetection &det : row)
+            ordered.append(det);
+    }
+
+    return ordered;
 }
 
 PageAnalysisResult PageEnhancer::analyzePageFile(const QString &imagePath, int coarseRotation,

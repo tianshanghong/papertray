@@ -31,6 +31,15 @@ ApplicationWindow {
         }
     }
 
+    function requestClearWorkspace() {
+        if (backend.busy || backend.pageCount <= 0)
+            return
+        if (backend.hasUnsavedWork)
+            confirmDialog.openForClear()
+        else
+            backend.clearDocument()
+    }
+
     onClosing: function(close) {
         if (backend.hasUnsavedWork && !win.forceClose) {
             close.accepted = false
@@ -41,60 +50,61 @@ ApplicationWindow {
     Shortcut {
         sequence: "?"
         context: Qt.ApplicationShortcut
-        enabled: !win.textInputActive && !settingsDialog.opened && !confirmDialog.opened
+        enabled: !win.textInputActive && !settingsDialog.opened && !confirmDialog.opened && !presetEditorDialog.opened
         onActivated: win.helpVisible = !win.helpVisible
     }
     Shortcut {
         sequence: "Q"
         context: Qt.ApplicationShortcut
-        enabled: !win.textInputActive && !settingsDialog.opened && !confirmDialog.opened && !win.helpVisible
+        enabled: !win.textInputActive && !settingsDialog.opened && !confirmDialog.opened && !presetEditorDialog.opened && !win.helpVisible
         onActivated: win.requestQuit()
     }
     Shortcut {
         sequence: "Space"
         context: Qt.ApplicationShortcut
-        enabled: !win.textInputActive && !settingsDialog.opened && !confirmDialog.opened && !win.helpVisible
+        enabled: !win.textInputActive && !settingsDialog.opened && !confirmDialog.opened && !presetEditorDialog.opened && !win.helpVisible
         onActivated: backend.scan()
     }
     Shortcut {
         sequence: "Shift+Space"
         context: Qt.ApplicationShortcut
-        enabled: !win.textInputActive && !settingsDialog.opened && !confirmDialog.opened && !win.helpVisible
+        enabled: !win.textInputActive && !settingsDialog.opened && !confirmDialog.opened && !presetEditorDialog.opened && !win.helpVisible
         onActivated: backend.scanBackSidesAndInterleave()
     }
     Shortcut {
         sequence: "Ctrl+O"
         context: Qt.ApplicationShortcut
-        enabled: !settingsDialog.opened && !confirmDialog.opened
+        enabled: !settingsDialog.opened && !confirmDialog.opened && !presetEditorDialog.opened
         onActivated: backend.openImportDialog()
     }
     Shortcut {
         sequence: "Ctrl+G"
         context: Qt.ApplicationShortcut
-        enabled: !settingsDialog.opened && !confirmDialog.opened && !win.helpVisible
+        enabled: !settingsDialog.opened && !confirmDialog.opened && !presetEditorDialog.opened && !win.helpVisible
         onActivated: backend.autoFillWithAi()
     }
     Shortcut {
         sequence: "Ctrl+Shift+G"
         context: Qt.ApplicationShortcut
-        enabled: !settingsDialog.opened && !confirmDialog.opened && !win.helpVisible && backend.pageCount >= 2
+        enabled: !settingsDialog.opened && !confirmDialog.opened && !presetEditorDialog.opened && !win.helpVisible && backend.pageCount >= 2
         onActivated: backend.autoSplitWithAi()
     }
     Shortcut {
         sequence: "S"
         context: Qt.ApplicationShortcut
-        enabled: !backend.busy && !win.textInputActive && !settingsDialog.opened && !confirmDialog.opened && !win.helpVisible && backend.selectedPageIndex > 0
+        enabled: !backend.busy && !win.textInputActive && !settingsDialog.opened && !confirmDialog.opened && !presetEditorDialog.opened && !win.helpVisible && backend.selectedPageIndex > 0
         onActivated: backend.toggleSplitAtPage(backend.selectedPageIndex)
     }
     Shortcut {
         sequence: "Ctrl+,"
         context: Qt.ApplicationShortcut
+        enabled: !confirmDialog.opened && !presetEditorDialog.opened
         onActivated: settingsDialog.openWithCurrent()
     }
     Shortcut {
         sequence: "Ctrl+Return"
         context: Qt.ApplicationShortcut
-        enabled: !backend.busy && !settingsDialog.opened && !confirmDialog.opened && backend.pageCount > 0
+        enabled: !backend.busy && !settingsDialog.opened && !confirmDialog.opened && !presetEditorDialog.opened && backend.pageCount > 0
         onActivated: {
             if (backend.documentCount > 1)
                 backend.archiveAllDocuments()
@@ -105,107 +115,151 @@ ApplicationWindow {
     Shortcut {
         sequence: "Ctrl+Shift+C"
         context: Qt.ApplicationShortcut
-        enabled: !backend.busy && !settingsDialog.opened && !confirmDialog.opened && !win.helpVisible && backend.pageCount > 0
+        enabled: !backend.busy && !settingsDialog.opened && !confirmDialog.opened && !presetEditorDialog.opened && !win.helpVisible && backend.pageCount > 0
         onActivated: backend.copyDocumentPdfToClipboard()
     }
     Shortcut {
         sequence: "Ctrl+Shift+S"
         context: Qt.ApplicationShortcut
-        enabled: !backend.busy && !settingsDialog.opened && !confirmDialog.opened && !win.helpVisible && backend.pageCount > 0
+        enabled: !backend.busy && !settingsDialog.opened && !confirmDialog.opened && !presetEditorDialog.opened && !win.helpVisible && backend.pageCount > 0
         onActivated: backend.saveDocumentPdfAs()
+    }
+    Shortcut {
+        sequence: "Ctrl+N"
+        context: Qt.ApplicationShortcut
+        enabled: !backend.busy && !settingsDialog.opened && !confirmDialog.opened && !presetEditorDialog.opened && !win.helpVisible && backend.pageCount > 0
+        onActivated: win.requestClearWorkspace()
     }
     Shortcut {
         sequences: [StandardKey.Undo]
         context: Qt.ApplicationShortcut
-        enabled: !backend.busy && !win.textInputActive && !settingsDialog.opened && !confirmDialog.opened
+        enabled: !backend.busy && !win.textInputActive && !settingsDialog.opened && !confirmDialog.opened && !presetEditorDialog.opened
         onActivated: backend.undo()
     }
     Shortcut {
         sequences: [StandardKey.Redo]
         context: Qt.ApplicationShortcut
-        enabled: !backend.busy && !win.textInputActive && !settingsDialog.opened && !confirmDialog.opened
+        enabled: !backend.busy && !win.textInputActive && !settingsDialog.opened && !confirmDialog.opened && !presetEditorDialog.opened
         onActivated: backend.redo()
     }
     Shortcut {
         sequence: "["
         context: Qt.ApplicationShortcut
-        enabled: !backend.busy && !win.textInputActive && !settingsDialog.opened && !confirmDialog.opened
+        enabled: !backend.busy && !win.textInputActive && !settingsDialog.opened && !confirmDialog.opened && !presetEditorDialog.opened
         onActivated: backend.rotatePage(backend.selectedPageIndex, -90)
     }
     Shortcut {
         sequence: "]"
         context: Qt.ApplicationShortcut
-        enabled: !backend.busy && !win.textInputActive && !settingsDialog.opened && !confirmDialog.opened
+        enabled: !backend.busy && !win.textInputActive && !settingsDialog.opened && !confirmDialog.opened && !presetEditorDialog.opened
         onActivated: backend.rotatePage(backend.selectedPageIndex, 90)
     }
     Shortcut {
         sequence: "I"
         context: Qt.ApplicationShortcut
-        enabled: !backend.busy && !win.textInputActive && !settingsDialog.opened && !confirmDialog.opened
+        enabled: !backend.busy && !win.textInputActive && !settingsDialog.opened && !confirmDialog.opened && !presetEditorDialog.opened
         onActivated: backend.combineSides()
     }
     Shortcut {
         sequence: "D"
         context: Qt.ApplicationShortcut
-        enabled: !backend.busy && !win.textInputActive && !settingsDialog.opened && !confirmDialog.opened && !win.helpVisible && backend.pageCount > 0
+        enabled: !backend.busy && !win.textInputActive && !settingsDialog.opened && !confirmDialog.opened && !presetEditorDialog.opened && !win.helpVisible && backend.pageCount > 0
         onActivated: backend.autoDeskewPage(backend.selectedPageIndex)
     }
     Shortcut {
         sequence: "E"
         context: Qt.ApplicationShortcut
-        enabled: !win.textInputActive && !settingsDialog.opened && !confirmDialog.opened && !win.helpVisible && backend.pageCount > 0
+        enabled: !win.textInputActive && !settingsDialog.opened && !confirmDialog.opened && !presetEditorDialog.opened && !win.helpVisible && backend.pageCount > 0
         onActivated: pagePreview.toggleEnhanceBar()
     }
     Shortcut {
         sequence: "C"
         context: Qt.ApplicationShortcut
-        enabled: !win.textInputActive && !settingsDialog.opened && !confirmDialog.opened && !win.helpVisible && backend.pageCount > 0
+        enabled: !win.textInputActive && !settingsDialog.opened && !confirmDialog.opened && !presetEditorDialog.opened && !win.helpVisible && backend.pageCount > 0
         onActivated: pagePreview.toggleCropMode()
+    }
+    Shortcut {
+        sequence: "R"
+        context: Qt.ApplicationShortcut
+        enabled: !win.textInputActive && !settingsDialog.opened && !confirmDialog.opened && !presetEditorDialog.opened && !win.helpVisible && backend.pageCount > 0
+        onActivated: pagePreview.toggleRedactMode()
+    }
+    Shortcut {
+        sequence: "M"
+        context: Qt.ApplicationShortcut
+        enabled: !backend.busy && !win.textInputActive && !settingsDialog.opened && !confirmDialog.opened && !presetEditorDialog.opened && !win.helpVisible && backend.canMergeTwoUp
+        onActivated: backend.mergeSelectedWithAdjacentTwoUp()
+    }
+    Shortcut {
+        sequences: ["Ctrl+=", "Ctrl++"]
+        context: Qt.ApplicationShortcut
+        enabled: !settingsDialog.opened && !confirmDialog.opened && !presetEditorDialog.opened && !win.helpVisible && backend.pageCount > 0
+        onActivated: pagePreview.zoomIn()
+    }
+    Shortcut {
+        sequence: "Ctrl+-"
+        context: Qt.ApplicationShortcut
+        enabled: !settingsDialog.opened && !confirmDialog.opened && !presetEditorDialog.opened && !win.helpVisible && backend.pageCount > 0
+        onActivated: pagePreview.zoomOut()
+    }
+    Shortcut {
+        sequence: "Ctrl+0"
+        context: Qt.ApplicationShortcut
+        enabled: !settingsDialog.opened && !confirmDialog.opened && !presetEditorDialog.opened && !win.helpVisible && backend.pageCount > 0
+        onActivated: pagePreview.fitZoom()
     }
     Shortcut {
         sequences: [StandardKey.Delete, "Backspace"]
         context: Qt.ApplicationShortcut
-        enabled: !backend.busy && !win.textInputActive && !settingsDialog.opened && !confirmDialog.opened
+        enabled: !backend.busy && !win.textInputActive && !settingsDialog.opened && !confirmDialog.opened && !presetEditorDialog.opened
         onActivated: backend.deletePage(backend.selectedPageIndex)
     }
     Shortcut {
         sequence: "Up"
         context: Qt.ApplicationShortcut
-        enabled: !win.textInputActive && !settingsDialog.opened && !confirmDialog.opened
+        enabled: !win.textInputActive && !settingsDialog.opened && !confirmDialog.opened && !presetEditorDialog.opened
         onActivated: backend.selectPage(backend.selectedPageIndex - 1)
     }
     Shortcut {
         sequence: "Down"
         context: Qt.ApplicationShortcut
-        enabled: !win.textInputActive && !settingsDialog.opened && !confirmDialog.opened
+        enabled: !win.textInputActive && !settingsDialog.opened && !confirmDialog.opened && !presetEditorDialog.opened
         onActivated: backend.selectPage(backend.selectedPageIndex + 1)
     }
     Shortcut {
         sequence: "Left"
         context: Qt.ApplicationShortcut
-        enabled: win.compactLayout && !win.textInputActive && !settingsDialog.opened && !confirmDialog.opened
+        enabled: win.compactLayout && !win.textInputActive && !settingsDialog.opened && !confirmDialog.opened && !presetEditorDialog.opened
         onActivated: backend.selectPage(backend.selectedPageIndex - 1)
     }
     Shortcut {
         sequence: "Right"
         context: Qt.ApplicationShortcut
-        enabled: win.compactLayout && !win.textInputActive && !settingsDialog.opened && !confirmDialog.opened
+        enabled: win.compactLayout && !win.textInputActive && !settingsDialog.opened && !confirmDialog.opened && !presetEditorDialog.opened
         onActivated: backend.selectPage(backend.selectedPageIndex + 1)
     }
     Shortcut {
         sequences: ["Return", "Enter"]
         context: Qt.ApplicationShortcut
-        enabled: pagePreview.cropMode && !win.textInputActive && !settingsDialog.opened && !confirmDialog.opened && !win.helpVisible
-        onActivated: pagePreview.cropMode = false
+        enabled: (pagePreview.cropMode || pagePreview.redactMode) && !win.textInputActive && !settingsDialog.opened && !confirmDialog.opened && !presetEditorDialog.opened && !win.helpVisible
+        onActivated: {
+            pagePreview.cropMode = false
+            pagePreview.redactMode = false
+        }
     }
     Shortcut {
         sequence: "Escape"
         context: Qt.ApplicationShortcut
+        enabled: !settingsDialog.opened && !confirmDialog.opened && !presetEditorDialog.opened
         onActivated: {
             if (win.helpVisible) {
                 win.helpVisible = false
+            } else if (pagePreview.closeOpenPopups() || archivePanel.closeOpenPopups()) {
+                return
             } else if (pagePreview.cropMode) {
                 pagePreview.cropMode = false
+            } else if (pagePreview.redactMode) {
+                pagePreview.redactMode = false
             } else if (backend.scanning) {
                 backend.cancelOperation()
             }
@@ -357,6 +411,338 @@ ApplicationWindow {
                     anchors.rightMargin: 12
                     spacing: 6
 
+                    // Scan profiles selector (orthogonal content-type pipelines + transparent summary popup)
+                    AbstractButton {
+                        id: profileTrigger
+                        objectName: "profileCombo"
+                        width: 148
+                        height: 28
+                        hoverEnabled: true
+                        leftPadding: 10
+                        rightPadding: 8
+                        topPadding: 0
+                        bottomPadding: 0
+                        enabled: !backend.busy
+
+                        ToolTip.visible: hovered && !profilePopup.visible
+                        ToolTip.delay: 450
+                        ToolTip.text: currentPipelineTooltip()
+
+                        function enhanceLabel(mode) {
+                            if (mode === "document")
+                                return qsTr("Whiten")
+                            if (mode === "bw")
+                                return qsTr("Crisp B&W")
+                            return qsTr("Original")
+                        }
+
+                        function activeProfileLabel() {
+                            var _l = translator.language
+                            var activeId = backend.activeScanProfileId
+                            if (activeId.length === 0)
+                                return qsTr("Custom")
+                            var list = backend.scanProfiles
+                            for (var i = 0; i < list.length; ++i) {
+                                if (list[i].id === activeId)
+                                    return list[i].builtIn ? qsTr(list[i].name) : list[i].name
+                            }
+                            return qsTr("Custom")
+                        }
+
+                        function collectProfileParts(p, verbose) {
+                            var _l = translator.language
+                            var parts = []
+                            if (!p)
+                                return parts
+                            if (p.scanSource && p.scanSource.length > 0)
+                                parts.push(p.scanSource === "Flatbed" ? qsTr("Flatbed") : qsTr("ADF"))
+                            if (p.duplexMode !== undefined && p.duplexMode >= 0)
+                                parts.push(p.duplexMode > 0 ? qsTr("2-Sided") : qsTr("1-Sided"))
+                            if (p.scanMode && p.scanMode.length > 0)
+                                parts.push(p.scanMode === "Gray" ? qsTr("Gray") : qsTr("Color"))
+                            if (p.scanDpi && p.scanDpi > 0)
+                                parts.push(p.scanDpi + " DPI")
+                            if (p.pageSize && p.pageSize.length > 0 && (verbose || p.pageSize !== "Auto" || !p.builtIn))
+                                parts.push(p.pageSize === "Auto" ? qsTr("Auto") : p.pageSize)
+                            if (p.enhanceMode && p.enhanceMode.length > 0)
+                                parts.push(enhanceLabel(p.enhanceMode))
+
+                            var ac = (p.autoCrop !== undefined) ? Number(p.autoCrop) : -1
+                            var ad = (p.autoDeskew !== undefined) ? Number(p.autoDeskew) : -1
+                            var sb = (p.skipBlankPages !== undefined) ? Number(p.skipBlankPages) : -1
+
+                            if (ac === 1)
+                                parts.push(qsTr("Auto-Crop"))
+                            else if (verbose && ac === 0)
+                                parts.push(qsTr("Auto-Crop: Off"))
+
+                            if (ad === 1)
+                                parts.push(qsTr("Deskew"))
+                            else if (verbose && ad === 0)
+                                parts.push(qsTr("Deskew: Off"))
+
+                            if (sb === 1)
+                                parts.push(qsTr("Skip Blanks"))
+                            else if (verbose && sb === 0)
+                                parts.push(qsTr("Skip Blanks: Off"))
+
+                            if (!verbose && parts.length === 0) {
+                                if (ac === 0) parts.push(qsTr("No Auto-Crop"))
+                                if (ad === 0) parts.push(qsTr("No Deskew"))
+                                if (sb === 0) parts.push(qsTr("Keep Blanks"))
+                            }
+                            return parts
+                        }
+
+                        function profileSummary(p) {
+                            return collectProfileParts(p, false).join(" · ")
+                        }
+
+                        function profileVerboseSummary(p) {
+                            return collectProfileParts(p, true).join(" · ")
+                        }
+
+                        function currentPipelineTooltip() {
+                            var _l = translator.language
+                            var parts = [enhanceLabel(backend.defaultEnhanceMode)]
+                            if (backend.autoCrop)
+                                parts.push(qsTr("Auto-Crop"))
+                            if (backend.autoDeskew)
+                                parts.push(qsTr("Deskew"))
+                            if (backend.skipBlankPages)
+                                parts.push(qsTr("Skip Blanks"))
+                            return activeProfileLabel() + " · " + parts.join(" · ")
+                        }
+
+                        onClicked: {
+                            if (processPopup.visible)
+                                processPopup.close()
+                            profilePopup.visible ? profilePopup.close() : profilePopup.open()
+                        }
+
+                        background: Rectangle {
+                            radius: Math.min(5, theme.radius)
+                            color: profileTrigger.enabled ? (profileTrigger.hovered ? "#20222d" : "#191a22") : "#14151b"
+                            border.width: 1
+                            border.color: (profileTrigger.activeFocus || profileTrigger.pressed || profilePopup.visible)
+                                          ? theme.accent
+                                          : (profileTrigger.hovered ? "#3a3d4e" : "#2b2d39")
+                        }
+
+                        contentItem: RowLayout {
+                            spacing: 4
+
+                            Label {
+                                Layout.fillWidth: true
+                                text: profileTrigger.activeProfileLabel()
+                                font.pixelSize: 12
+                                color: profileTrigger.enabled ? "#ececf2" : "#6d6f7b"
+                                elide: Text.ElideRight
+                                verticalAlignment: Text.AlignVCenter
+                            }
+
+                            Label {
+                                text: "▾"
+                                font.pixelSize: 11
+                                color: profileTrigger.enabled ? "#9a9ca8" : "#555763"
+                                verticalAlignment: Text.AlignVCenter
+                            }
+                        }
+
+                        Popup {
+                            id: profilePopup
+                            objectName: "profilePopup"
+                            y: profileTrigger.height + 4
+                            width: Math.min(340, Math.max(268, win.width - 24))
+                            padding: 6
+                            closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
+
+                            onAboutToShow: {
+                                var pos = profileTrigger.mapToItem(win.contentItem, 0, 0)
+                                var desiredX = 0
+                                if (pos.x + width > win.width - 8)
+                                    desiredX = win.width - 8 - pos.x - width
+                                if (pos.x + desiredX < 8)
+                                    desiredX = 8 - pos.x
+                                x = desiredX
+                            }
+
+                            background: Rectangle {
+                                color: "#181922"
+                                border.width: 1
+                                border.color: "#323444"
+                                radius: Math.min(6, theme.radius)
+                            }
+
+                            contentItem: ColumnLayout {
+                                spacing: 4
+
+                                Flickable {
+                                    id: profilesFlick
+                                    Layout.fillWidth: true
+                                    Layout.preferredHeight: Math.min(280, profilesCol.implicitHeight)
+                                    clip: true
+                                    contentWidth: width
+                                    contentHeight: profilesCol.implicitHeight
+                                    boundsBehavior: Flickable.StopAtBounds
+
+                                    ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+
+                                    ColumnLayout {
+                                        id: profilesCol
+                                        width: profilesFlick.width
+                                        spacing: 2
+
+                                        Repeater {
+                                            model: profilePopup.visible ? backend.scanProfiles : []
+
+                                            delegate: Rectangle {
+                                                id: profRow
+                                                Layout.fillWidth: true
+                                                Layout.preferredHeight: 44
+                                                radius: Math.min(4, theme.radius)
+                                                readonly property bool isCur: Boolean(modelData && backend.activeScanProfileId === modelData.id)
+                                                color: isCur
+                                                       ? "#1e2436"
+                                                       : (profRowMouse.containsMouse ? "#232533" : "transparent")
+
+                                                ToolTip.visible: profRowMouse.containsMouse && Boolean(modelData)
+                                                ToolTip.delay: 450
+                                                ToolTip.text: modelData ? profileTrigger.profileVerboseSummary(modelData) : ""
+
+                                                Rectangle {
+                                                    visible: profRow.isCur
+                                                    anchors.left: parent.left
+                                                    anchors.top: parent.top
+                                                    anchors.bottom: parent.bottom
+                                                    anchors.topMargin: 6
+                                                    anchors.bottomMargin: 6
+                                                    width: 2
+                                                    radius: 1
+                                                    color: theme.accent
+                                                }
+
+                                                MouseArea {
+                                                    id: profRowMouse
+                                                    anchors.fill: parent
+                                                    hoverEnabled: true
+                                                    cursorShape: Qt.PointingHandCursor
+                                                    onClicked: {
+                                                        if (modelData)
+                                                            backend.applyScanProfile(modelData.id)
+                                                        profilePopup.close()
+                                                    }
+                                                }
+
+                                                RowLayout {
+                                                    anchors.fill: parent
+                                                    anchors.leftMargin: 10
+                                                    anchors.rightMargin: 6
+                                                    spacing: 6
+
+                                                    ColumnLayout {
+                                                        Layout.fillWidth: true
+                                                        spacing: 1
+
+                                                        Label {
+                                                            Layout.fillWidth: true
+                                                            text: {
+                                                                var _l = translator.language
+                                                                if (!modelData)
+                                                                    return ""
+                                                                return modelData.builtIn ? qsTr(modelData.name) : modelData.name
+                                                            }
+                                                            font.pixelSize: 12
+                                                            font.weight: profRow.isCur ? Font.DemiBold : Font.Medium
+                                                            color: profRow.isCur ? "#ffffff" : "#ececf2"
+                                                            elide: Text.ElideRight
+                                                        }
+
+                                                        Label {
+                                                            Layout.fillWidth: true
+                                                            text: modelData ? profileTrigger.profileSummary(modelData) : ""
+                                                            font.pixelSize: 10
+                                                            color: "#848696"
+                                                            elide: Text.ElideRight
+                                                        }
+                                                    }
+
+                                                    Row {
+                                                        spacing: 2
+
+                                                        AppButton {
+                                                            visible: Boolean(modelData && modelData.builtIn)
+                                                            text: "⧉"
+                                                            variant: "ghost"
+                                                            compact: true
+                                                            iconOnly: true
+                                                            tooltipText: qsTr("Duplicate as custom preset")
+                                                            onClicked: {
+                                                                if (modelData) {
+                                                                    var copyTarget = modelData
+                                                                    profilePopup.close()
+                                                                    presetEditorDialog.openDuplicate(copyTarget)
+                                                                }
+                                                            }
+                                                        }
+
+                                                        AppButton {
+                                                            visible: Boolean(modelData && !modelData.builtIn)
+                                                            text: "✎"
+                                                            variant: "ghost"
+                                                            compact: true
+                                                            iconOnly: true
+                                                            tooltipText: qsTr("Edit custom scan preset")
+                                                            onClicked: {
+                                                                if (modelData) {
+                                                                    var editTarget = modelData
+                                                                    profilePopup.close()
+                                                                    presetEditorDialog.openEdit(editTarget)
+                                                                }
+                                                            }
+                                                        }
+
+                                                        AppButton {
+                                                            visible: Boolean(modelData && !modelData.builtIn)
+                                                            text: "✕"
+                                                            variant: "ghost-danger"
+                                                            compact: true
+                                                            iconOnly: true
+                                                            tooltipText: qsTr("Delete custom scan preset")
+                                                            onClicked: {
+                                                                if (modelData)
+                                                                    backend.deleteScanProfile(modelData.id)
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                Rectangle {
+                                    Layout.fillWidth: true
+                                    Layout.topMargin: 2
+                                    Layout.bottomMargin: 2
+                                    height: 1
+                                    color: "#252734"
+                                }
+
+                                AppButton {
+                                    Layout.fillWidth: true
+                                    text: qsTr("+ New Preset...")
+                                    variant: "ghost"
+                                    compact: true
+                                    onClicked: {
+                                        profilePopup.close()
+                                        presetEditorDialog.openNew(false)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     // Source segmented pill
                     Rectangle {
                         height: 28
@@ -415,13 +801,18 @@ ApplicationWindow {
                                 onClicked: backend.manualDuplexMode = false
                             }
                             AppButton {
-                                text: qsTr("2-Sided")
+                                text: {
+                                    var _l = translator.language
+                                    return backend.hasHardwareDuplex ? qsTr("2-Sided (Auto)") : qsTr("2-Sided")
+                                }
                                 variant: "segment"
                                 compact: true
                                 implicitHeight: 22
                                 active: backend.manualDuplexMode
                                 enabled: !backend.busy
-                                tooltipText: qsTr("Guided 2-step front and back scanning for single-sided feeders")
+                                tooltipText: backend.hasHardwareDuplex
+                                             ? qsTr("Scan both sides automatically in one pass using hardware duplex")
+                                             : qsTr("Guided 2-step front and back scanning for single-sided feeders")
                                 onClicked: backend.manualDuplexMode = true
                             }
                         }
@@ -513,11 +904,332 @@ ApplicationWindow {
                         }
                     }
 
+                    // Pre-scan Auto-Processing quick trigger & popover
+                    AbstractButton {
+                        id: processTrigger
+                        objectName: "processTrigger"
+                        height: 28
+                        width: Math.min(208, Math.max(114, processTriggerRow.implicitWidth + 18))
+                        hoverEnabled: true
+                        leftPadding: 9
+                        rightPadding: 9
+                        topPadding: 0
+                        bottomPadding: 0
+                        enabled: !backend.busy
+
+                        readonly property bool anyProcessActive:
+                            backend.defaultEnhanceMode !== "none" ||
+                            backend.autoCrop ||
+                            backend.autoDeskew ||
+                            backend.skipBlankPages
+
+                        function activeProcessTokens() {
+                            var _l = translator.language
+                            var list = []
+                            if (backend.defaultEnhanceMode === "document")
+                                list.push(qsTr("Whiten"))
+                            else if (backend.defaultEnhanceMode === "bw")
+                                list.push(qsTr("Crisp B&W"))
+                            if (backend.autoCrop)
+                                list.push(qsTr("Auto-Crop"))
+                            if (backend.autoDeskew)
+                                list.push(qsTr("Deskew"))
+                            if (backend.skipBlankPages)
+                                list.push(qsTr("Skip Blanks"))
+                            return list
+                        }
+
+                        function summaryBadgeText() {
+                            var _l = translator.language
+                            var tokens = activeProcessTokens()
+                            if (tokens.length === 0)
+                                return qsTr("Process: Off")
+                            if (tokens.length <= 2)
+                                return tokens.join(" · ")
+                            return tokens[0] + " · " + tokens[1] + " · +" + (tokens.length - 2)
+                        }
+
+                        ToolTip.visible: hovered && !processPopup.visible
+                        ToolTip.delay: 450
+                        ToolTip.text: {
+                            var _l = translator.language
+                            var tokens = activeProcessTokens()
+                            return tokens.length > 0 ? tokens.join(" · ") : qsTr("No automatic post-processing")
+                        }
+
+                        onClicked: {
+                            if (profilePopup.visible)
+                                profilePopup.close()
+                            processPopup.visible ? processPopup.close() : processPopup.open()
+                        }
+
+                        background: Rectangle {
+                            radius: Math.min(5, theme.radius)
+                            color: processTrigger.enabled
+                                   ? (processTrigger.hovered ? "#20222d" : "#191a22")
+                                   : "#14151b"
+                            border.width: 1
+                            border.color: (processTrigger.activeFocus || processTrigger.pressed || processPopup.visible)
+                                          ? theme.accent
+                                          : (processTrigger.hovered ? "#3a3d4e" : "#2b2d39")
+                        }
+
+                        contentItem: RowLayout {
+                            id: processTriggerRow
+                            spacing: 6
+
+                            Rectangle {
+                                width: 6
+                                height: 6
+                                radius: 3
+                                color: processTrigger.anyProcessActive ? theme.accent : "#4b4e60"
+                            }
+
+                            Label {
+                                Layout.fillWidth: true
+                                text: processTrigger.summaryBadgeText()
+                                font.pixelSize: 12
+                                color: !processTrigger.enabled
+                                       ? "#6d6f7b"
+                                       : (processTrigger.anyProcessActive ? "#ececf2" : "#9a9ca8")
+                                elide: Text.ElideRight
+                                verticalAlignment: Text.AlignVCenter
+                            }
+
+                            Label {
+                                text: "▾"
+                                font.pixelSize: 11
+                                color: processTrigger.enabled ? "#9a9ca8" : "#555763"
+                                verticalAlignment: Text.AlignVCenter
+                            }
+                        }
+
+                        Popup {
+                            id: processPopup
+                            objectName: "processPopup"
+                            y: processTrigger.height + 4
+                            width: Math.min(320, Math.max(276, win.width - 24))
+                            padding: 12
+                            closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
+
+                            onAboutToShow: {
+                                var pos = processTrigger.mapToItem(win.contentItem, 0, 0)
+                                var desiredX = 0
+                                if (pos.x + width > win.width - 8)
+                                    desiredX = win.width - 8 - pos.x - width
+                                if (pos.x + desiredX < 8)
+                                    desiredX = 8 - pos.x
+                                x = desiredX
+                            }
+
+                            background: Rectangle {
+                                color: "#181922"
+                                border.width: 1
+                                border.color: "#323444"
+                                radius: Math.min(6, theme.radius)
+                            }
+
+                            contentItem: ColumnLayout {
+                                spacing: 10
+
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 2
+
+                                    Label {
+                                        Layout.fillWidth: true
+                                        text: qsTr("Auto-Process on Scan")
+                                        font.pixelSize: 13
+                                        font.weight: Font.DemiBold
+                                        color: "#f2f2f6"
+                                    }
+
+                                    Label {
+                                        Layout.fillWidth: true
+                                        text: qsTr("Applied automatically to newly scanned pages.")
+                                        font.pixelSize: 11
+                                        color: "#8b8d9c"
+                                        wrapMode: Text.WordWrap
+                                    }
+                                }
+
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 5
+
+                                    Label {
+                                        text: qsTr("Tone Enhancement")
+                                        font.pixelSize: 11
+                                        font.weight: Font.Medium
+                                        color: "#8c8e9b"
+                                    }
+
+                                    Rectangle {
+                                        Layout.fillWidth: true
+                                        height: 28
+                                        radius: Math.min(5, theme.radius)
+                                        color: "#111218"
+                                        border.width: 1
+                                        border.color: "#272934"
+
+                                        RowLayout {
+                                            anchors.fill: parent
+                                            anchors.margins: 2
+                                            spacing: 2
+
+                                            Repeater {
+                                                model: {
+                                                    var _l = translator.language
+                                                    return [
+                                                        { label: qsTr("Original"), mode: "none" },
+                                                        { label: qsTr("Whiten"), mode: "document" },
+                                                        { label: qsTr("Crisp B&W"), mode: "bw" }
+                                                    ]
+                                                }
+                                                delegate: AppButton {
+                                                    Layout.fillWidth: true
+                                                    implicitHeight: 22
+                                                    text: modelData.label
+                                                    variant: "segment"
+                                                    compact: true
+                                                    active: backend.defaultEnhanceMode === modelData.mode
+                                                    onClicked: backend.defaultEnhanceMode = modelData.mode
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    Label {
+                                        Layout.fillWidth: true
+                                        text: {
+                                            var _l = translator.language
+                                            if (backend.defaultEnhanceMode === "document")
+                                                return qsTr("Removes gray or yellowed paper tint while keeping colored stamps and signatures.")
+                                            if (backend.defaultEnhanceMode === "bw")
+                                                return qsTr("Converts pages into high-contrast black and white for crisp text documents.")
+                                            return qsTr("Keeps original scanned colors and tones without altering brightness.")
+                                        }
+                                        font.pixelSize: 10
+                                        color: "#7f8191"
+                                        wrapMode: Text.WordWrap
+                                    }
+                                }
+
+                                Rectangle {
+                                    Layout.fillWidth: true
+                                    height: 1
+                                    color: "#252734"
+                                }
+
+                                Repeater {
+                                    model: {
+                                        var _l = translator.language
+                                        return [
+                                            {
+                                                title: qsTr("Auto-Crop"),
+                                                desc: qsTr("Trim dark lid or flatbed borders automatically"),
+                                                checked: backend.autoCrop,
+                                                key: "autoCrop"
+                                            },
+                                            {
+                                                title: qsTr("Auto-Deskew"),
+                                                desc: qsTr("Straighten slightly tilted pages automatically"),
+                                                checked: backend.autoDeskew,
+                                                key: "autoDeskew"
+                                            },
+                                            {
+                                                title: qsTr("Skip Blank Pages"),
+                                                desc: qsTr("Drop empty backsides from duplex/feeder scans"),
+                                                checked: backend.skipBlankPages,
+                                                key: "skipBlankPages"
+                                            }
+                                        ]
+                                    }
+
+                                    delegate: RowLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 10
+
+                                        ColumnLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 1
+
+                                            Label {
+                                                Layout.fillWidth: true
+                                                text: modelData.title
+                                                font.pixelSize: 12
+                                                font.weight: Font.Medium
+                                                color: "#e6e7ef"
+                                                elide: Text.ElideRight
+                                            }
+
+                                            Label {
+                                                Layout.fillWidth: true
+                                                text: modelData.desc
+                                                font.pixelSize: 10
+                                                color: "#808292"
+                                                wrapMode: Text.WordWrap
+                                            }
+                                        }
+
+                                        AppSwitch {
+                                            checked: modelData.checked
+                                            onToggled: {
+                                                if (modelData.key === "autoCrop")
+                                                    backend.autoCrop = checked
+                                                else if (modelData.key === "autoDeskew")
+                                                    backend.autoDeskew = checked
+                                                else
+                                                    backend.skipBlankPages = checked
+                                            }
+                                        }
+                                    }
+                                }
+
+                                Rectangle {
+                                    Layout.fillWidth: true
+                                    height: 1
+                                    color: "#252734"
+                                }
+
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 6
+
+                                    AppButton {
+                                        text: qsTr("Turn All Off")
+                                        variant: "ghost"
+                                        compact: true
+                                        enabled: processTrigger.anyProcessActive
+                                        onClicked: {
+                                            backend.defaultEnhanceMode = "none"
+                                            backend.autoCrop = false
+                                            backend.autoDeskew = false
+                                            backend.skipBlankPages = false
+                                        }
+                                    }
+
+                                    Item { Layout.fillWidth: true }
+
+                                    AppButton {
+                                        text: qsTr("Save as Preset...")
+                                        variant: "secondary"
+                                        compact: true
+                                        onClicked: {
+                                            processPopup.close()
+                                            presetEditorDialog.openNew(true)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     AppButton {
                         text: qsTr("Scan Backs")
                         variant: "secondary"
                         compact: true
-                        visible: backend.pageCount > 0 && backend.hasAdf && !backend.awaitingBackSides
+                        visible: backend.pageCount > 0 && backend.hasAdf && !backend.awaitingBackSides && (!backend.hasHardwareDuplex || !backend.manualDuplexMode)
                         enabled: !backend.busy && backend.scanners.length > 0
                         onClicked: backend.scanBackSidesAndInterleave()
                     }
@@ -530,6 +1242,71 @@ ApplicationWindow {
                         visible: backend.canCombineSides && !backend.awaitingBackSides
                         enabled: !backend.busy
                         onClicked: backend.combineSides()
+                    }
+                }
+            }
+
+            // Unsaved draft crash recovery banner
+            Rectangle {
+                objectName: "recoveryBanner"
+                Layout.fillWidth: true
+                visible: backend.hasRecoverableSession
+                Layout.preferredHeight: recoveryRow.implicitHeight + 14
+                color: "#161926"
+
+                Rectangle {
+                    anchors.left: parent.left
+                    anchors.top: parent.top
+                    anchors.bottom: parent.bottom
+                    width: 3
+                    color: theme.accent
+                }
+
+                Rectangle {
+                    anchors.bottom: parent.bottom
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    height: 1
+                    color: "#2b3048"
+                }
+
+                RowLayout {
+                    id: recoveryRow
+                    anchors.fill: parent
+                    anchors.leftMargin: 14
+                    anchors.rightMargin: 12
+                    anchors.topMargin: 7
+                    anchors.bottomMargin: 7
+                    spacing: 8
+
+                    Label {
+                        Layout.fillWidth: true
+                        wrapMode: Text.WordWrap
+                        font.pixelSize: 12
+                        color: "#e6e8f2"
+                        text: {
+                            var _l = translator.language
+                            var base = qsTr("Recovered unsaved session (%n page(s))", "", backend.recoverablePageCount)
+                            return backend.recoverableTimestamp.length >= 16
+                                   ? base + " · " + backend.recoverableTimestamp.slice(0, 16).replace("T", " ")
+                                   : base
+                        }
+                    }
+
+                    AppButton {
+                        text: qsTr("Restore")
+                        variant: "primary"
+                        compact: true
+                        enabled: !backend.busy
+                        onClicked: backend.restoreRecoverableSession()
+                    }
+
+                    AppButton {
+                        text: qsTr("Discard")
+                        variant: "secondary"
+                        compact: true
+                        enabled: !backend.busy
+                        onClicked: backend.discardRecoverableSession()
                     }
                 }
             }
@@ -556,7 +1333,7 @@ ApplicationWindow {
                             horizontal: false
                             Layout.preferredWidth: 184
                             Layout.fillHeight: true
-                            onRequestClear: confirmDialog.openForClear()
+                            onRequestClear: win.requestClearWorkspace()
                         }
 
                         Rectangle {
@@ -587,7 +1364,7 @@ ApplicationWindow {
                         horizontal: true
                         Layout.fillWidth: true
                         Layout.preferredHeight: 128
-                        onRequestClear: confirmDialog.openForClear()
+                        onRequestClear: win.requestClearWorkspace()
                     }
                 }
 
@@ -598,6 +1375,7 @@ ApplicationWindow {
                 }
 
                 ArchivePanel {
+                    id: archivePanel
                     Layout.preferredWidth: win.compactLayout ? 296 : 332
                     Layout.fillHeight: true
                     onOpenSettingsRequested: settingsDialog.openWithCurrent()
@@ -676,12 +1454,17 @@ ApplicationWindow {
 
             onAccepted: {
                 if (mode === "quit") {
+                    backend.discardUnsavedSession()
                     win.forceClose = true
                     Qt.quit()
                 } else {
                     backend.clearDocument()
                 }
             }
+        }
+
+        PresetEditorDialog {
+            id: presetEditorDialog
         }
     }
 }

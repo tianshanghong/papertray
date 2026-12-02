@@ -18,6 +18,7 @@
 #include <QSize>
 #include <QTemporaryDir>
 #include <QThread>
+#include <QTimer>
 #include <QVariantList>
 
 #include <atomic>
@@ -45,9 +46,14 @@ class Backend : public QObject {
     Q_PROPERTY(bool scannerProbed READ scannerProbed NOTIFY scannerOptionsChanged)
     Q_PROPERTY(bool hasFlatbed READ hasFlatbed NOTIFY scannerOptionsChanged)
     Q_PROPERTY(bool hasAdf READ hasAdf NOTIFY scannerOptionsChanged)
+    Q_PROPERTY(bool hasHardwareDuplex READ hasHardwareDuplex NOTIFY scannerOptionsChanged)
     Q_PROPERTY(bool supportsColor READ supportsColor NOTIFY scannerOptionsChanged)
     Q_PROPERTY(bool supportsGray READ supportsGray NOTIFY scannerOptionsChanged)
     Q_PROPERTY(QVariantList availableResolutions READ availableResolutions NOTIFY scannerOptionsChanged)
+
+    Q_PROPERTY(QVariantList cropSizePresets READ cropSizePresets CONSTANT)
+    Q_PROPERTY(QVariantList scanProfiles READ scanProfiles NOTIFY settingsChanged)
+    Q_PROPERTY(QString activeScanProfileId READ activeScanProfileId NOTIFY settingsChanged)
 
     Q_PROPERTY(QString scanSource READ scanSource WRITE setScanSource NOTIFY scanParamsChanged)
     Q_PROPERTY(QString scanMode READ scanMode WRITE setScanMode NOTIFY scanParamsChanged)
@@ -63,18 +69,28 @@ class Backend : public QObject {
     Q_PROPERTY(int selectedPageIndex READ selectedPageIndex WRITE selectPage NOTIFY selectedPageChanged)
     Q_PROPERTY(QString selectedPreviewUrl READ selectedPreviewUrl NOTIFY selectedPageChanged)
     Q_PROPERTY(QString selectedUncroppedPreviewUrl READ selectedUncroppedPreviewUrl NOTIFY selectedPageChanged)
+    Q_PROPERTY(QString selectedUnredactedPreviewUrl READ selectedUnredactedPreviewUrl NOTIFY selectedPageChanged)
     Q_PROPERTY(int selectedPageRotation READ selectedPageRotation NOTIFY selectedPageChanged)
     Q_PROPERTY(double selectedPageFineAngle READ selectedPageFineAngle NOTIFY selectedPageChanged)
     Q_PROPERTY(QString selectedPageEnhanceMode READ selectedPageEnhanceMode NOTIFY selectedPageChanged)
     Q_PROPERTY(bool selectedPageHasEnhancement READ selectedPageHasEnhancement NOTIFY selectedPageChanged)
     Q_PROPERTY(QRectF selectedPageCropRect READ selectedPageCropRect NOTIFY selectedPageChanged)
     Q_PROPERTY(bool selectedPageHasCrop READ selectedPageHasCrop NOTIFY selectedPageChanged)
+    Q_PROPERTY(QVariantList selectedPageRedactions READ selectedPageRedactions NOTIFY selectedPageChanged)
+    Q_PROPERTY(bool selectedPageHasRedactions READ selectedPageHasRedactions NOTIFY selectedPageChanged)
     Q_PROPERTY(double selectedPageWidthMm READ selectedPageWidthMm NOTIFY selectedPageChanged)
     Q_PROPERTY(double selectedPageHeightMm READ selectedPageHeightMm NOTIFY selectedPageChanged)
     Q_PROPERTY(bool canCombineSides READ canCombineSides NOTIFY pagesChanged)
+    Q_PROPERTY(bool canMergeTwoUp READ canMergeTwoUp NOTIFY mergeStateChanged)
     Q_PROPERTY(bool canUndo READ canUndo NOTIFY historyChanged)
     Q_PROPERTY(bool canRedo READ canRedo NOTIFY historyChanged)
     Q_PROPERTY(bool hasUnsavedWork READ hasUnsavedWork NOTIFY documentStateChanged)
+    Q_PROPERTY(bool hasRecoverableSession READ hasRecoverableSession NOTIFY recoverableSessionChanged)
+    Q_PROPERTY(int recoverablePageCount READ recoverablePageCount NOTIFY recoverableSessionChanged)
+    Q_PROPERTY(QString recoverableTimestamp READ recoverableTimestamp NOTIFY recoverableSessionChanged)
+
+    Q_PROPERTY(bool pdfEncryptEnabled READ pdfEncryptEnabled WRITE setPdfEncryptEnabled NOTIFY encryptionChanged)
+    Q_PROPERTY(QString pdfPassword READ pdfPassword WRITE setPdfPassword NOTIFY encryptionChanged)
 
     Q_PROPERTY(int documentCount READ documentCount NOTIFY documentsChanged)
     Q_PROPERTY(int activeDocumentIndex READ activeDocumentIndex NOTIFY documentsChanged)
@@ -93,11 +109,11 @@ class Backend : public QObject {
     Q_PROPERTY(bool isSmbArchive READ isSmbArchive NOTIFY settingsChanged)
     Q_PROPERTY(QString defaultSubfolder READ defaultSubfolder NOTIFY settingsChanged)
     Q_PROPERTY(QString namingTemplate READ namingTemplate NOTIFY settingsChanged)
-    Q_PROPERTY(bool autoDeskew READ autoDeskew NOTIFY settingsChanged)
-    Q_PROPERTY(bool autoCrop READ autoCrop NOTIFY settingsChanged)
+    Q_PROPERTY(bool autoDeskew READ autoDeskew WRITE setAutoDeskew NOTIFY settingsChanged)
+    Q_PROPERTY(bool autoCrop READ autoCrop WRITE setAutoCrop NOTIFY settingsChanged)
     Q_PROPERTY(QString cropUnit READ cropUnit WRITE setCropUnit NOTIFY settingsChanged)
-    Q_PROPERTY(QString defaultEnhanceMode READ defaultEnhanceMode NOTIFY settingsChanged)
-    Q_PROPERTY(bool skipBlankPages READ skipBlankPages NOTIFY settingsChanged)
+    Q_PROPERTY(QString defaultEnhanceMode READ defaultEnhanceMode WRITE setDefaultEnhanceMode NOTIFY settingsChanged)
+    Q_PROPERTY(bool skipBlankPages READ skipBlankPages WRITE setSkipBlankPages NOTIFY settingsChanged)
     Q_PROPERTY(bool ocrEnabled READ ocrEnabled WRITE setOcrEnabled NOTIFY settingsChanged)
     Q_PROPERTY(QString ocrLanguage READ ocrLanguage NOTIFY settingsChanged)
     Q_PROPERTY(QString ocrLanguageDisplay READ ocrLanguageDisplay NOTIFY settingsChanged)
@@ -148,9 +164,13 @@ public:
     bool scannerProbed() const { return m_scannerProbed; }
     bool hasFlatbed() const { return m_currentOptions.hasFlatbed; }
     bool hasAdf() const { return m_currentOptions.hasAdf; }
+    bool hasHardwareDuplex() const { return m_currentOptions.hasHardwareDuplex; }
     bool supportsColor() const { return m_currentOptions.supportsColor; }
     bool supportsGray() const { return m_currentOptions.supportsGray; }
     QVariantList availableResolutions() const;
+    QVariantList cropSizePresets() const;
+    QVariantList scanProfiles() const;
+    QString activeScanProfileId() const { return m_settings.activeScanProfileId; }
 
     QString scanSource() const { return m_settings.scanSource; }
     void setScanSource(const QString &source);
@@ -172,18 +192,30 @@ public:
     int selectedPageIndex() const { return m_workspace.selectedPageIndex(); }
     QString selectedPreviewUrl() const;
     QString selectedUncroppedPreviewUrl() const;
+    QString selectedUnredactedPreviewUrl() const;
     int selectedPageRotation() const;
     double selectedPageFineAngle() const;
     QString selectedPageEnhanceMode() const;
     bool selectedPageHasEnhancement() const;
     QRectF selectedPageCropRect() const;
     bool selectedPageHasCrop() const;
+    QVariantList selectedPageRedactions() const;
+    bool selectedPageHasRedactions() const;
     double selectedPageWidthMm() const;
     double selectedPageHeightMm() const;
     bool canCombineSides() const { return m_workspace.pageCount() >= 2 && (m_workspace.pageCount() % 2) == 0; }
+    bool canMergeTwoUp() const { return m_workspace.pageCount() >= 2 && m_workspace.selectedPageIndex() >= 0; }
     bool canUndo() const { return m_workspace.canUndo(); }
     bool canRedo() const { return m_workspace.canRedo(); }
     bool hasUnsavedWork() const { return m_workspace.hasUnsavedWork(); }
+    bool hasRecoverableSession() const { return m_hasRecoverableSession; }
+    int recoverablePageCount() const { return m_recoverablePageCount; }
+    QString recoverableTimestamp() const { return m_recoverableTimestamp; }
+
+    bool pdfEncryptEnabled() const { return m_pdfEncryptEnabled; }
+    void setPdfEncryptEnabled(bool enabled);
+    QString pdfPassword() const { return m_pdfPassword; }
+    void setPdfPassword(const QString &password);
 
     int documentCount() const { return m_workspace.documentCount(); }
     int activeDocumentIndex() const { return m_workspace.activeDocumentIndex(); }
@@ -206,11 +238,15 @@ public:
     QString defaultSubfolder() const { return m_settings.defaultSubfolder; }
     QString namingTemplate() const { return m_settings.namingTemplate; }
     bool autoDeskew() const { return m_settings.autoDeskew; }
+    void setAutoDeskew(bool enabled);
     bool autoCrop() const { return m_settings.autoCrop; }
+    void setAutoCrop(bool enabled);
     QString cropUnit() const { return AppSettings::normalizeCropUnit(m_settings.cropUnit); }
     void setCropUnit(const QString &unit);
     QString defaultEnhanceMode() const { return m_settings.defaultEnhanceMode; }
+    void setDefaultEnhanceMode(const QString &mode);
     bool skipBlankPages() const { return m_settings.skipBlankPages; }
+    void setSkipBlankPages(bool enabled);
     bool ocrEnabled() const { return m_settings.ocrEnabled; }
     void setOcrEnabled(bool enabled);
     QString ocrLanguage() const { return m_settings.ocrLanguage; }
@@ -274,6 +310,22 @@ public:
     Q_INVOKABLE void applyCropRectToAll(double x, double y, double width, double height);
     Q_INVOKABLE void autoCropPage(int index);
     Q_INVOKABLE void autoCropAllPages();
+    Q_INVOKABLE void addPageRedaction(int index, double x, double y, double width, double height);
+    Q_INVOKABLE void removePageRedaction(int index, int redactIndex);
+    Q_INVOKABLE void clearPageRedactions(int index);
+    Q_INVOKABLE void mergePagesTwoUp(int firstIndex, int secondIndex);
+    Q_INVOKABLE void mergeSelectedWithAdjacentTwoUp();
+    Q_INVOKABLE void splitMultiItemsOnPage(int index);
+    Q_INVOKABLE void applyScanProfile(const QString &profileId);
+    Q_INVOKABLE bool saveScanProfile(const QVariantMap &spec);
+    Q_INVOKABLE void saveCurrentAsScanProfile(const QString &name);
+    Q_INVOKABLE void deleteScanProfile(const QString &profileId);
+    Q_INVOKABLE void copyPageOcrText(int index);
+    Q_INVOKABLE void copyDocumentOcrText();
+    Q_INVOKABLE void savePageImageAs(int index);
+    Q_INVOKABLE void restoreRecoverableSession();
+    Q_INVOKABLE void discardRecoverableSession();
+    Q_INVOKABLE void discardUnsavedSession();
     Q_INVOKABLE void removeBlankPages();
     Q_INVOKABLE void movePage(int fromIndex, int toIndex);
     Q_INVOKABLE void deletePage(int index);
@@ -309,6 +361,9 @@ public:
     Q_INVOKABLE void copyLastArchivedPdf();
     Q_INVOKABLE void saveDocumentPdfAs();
     Q_INVOKABLE void openLastArchived();
+    Q_INVOKABLE void openLastArchivedFile();
+    Q_INVOKABLE void removeRecentSender(const QString &senderName);
+    Q_INVOKABLE void clearRecentSenders();
     Q_INVOKABLE void clearMessages();
 
     // Synchronous helpers exposed for unit tests and offscreen visual harness.
@@ -318,8 +373,11 @@ public:
     void setAwaitingBackSidesForTesting(int frontCount);
     void interleaveBacksForTesting(int frontCount, bool reverseBacks);
     void applySplitsForTesting(const QList<AiDocSplit> &splits);
+    bool applyAiSuggestionForTesting(const AiSuggestion &suggestion, bool automatic = true);
     void simulateStreamedScanForTesting(const QStringList &paths);
     void setPreOcrPdfForTesting(int pageId, const QString &pdfPath);
+    void saveSessionNowForTesting();
+    void checkRecoverableSessionForTesting();
     void runChainedWorkersForTesting();
     static QString preOcrCacheKey(const PageItem &page, const OcrOptions &opts);
     static QString preOcrCacheKey(const PageItem &page, const QString &ocrLang, bool ocrClean);
@@ -335,9 +393,12 @@ signals:
     void duplexStateChanged();
     void pagesChanged();
     void selectedPageChanged();
+    void mergeStateChanged();
     void documentsChanged();
     void historyChanged();
     void documentStateChanged();
+    void recoverableSessionChanged();
+    void encryptionChanged();
     void namingChanged();
     void settingsChanged();
     void subfolderChanged();
@@ -354,7 +415,7 @@ signals:
     void archiveSucceeded(const QString &location);
 
 private:
-    enum class PickerPurpose { ImportFiles, ArchiveFolder, SavePdfAs };
+    enum class PickerPurpose { ImportFiles, ArchiveFolder, SavePdfAs, SavePageImageAs };
     enum class ExportMode { Archive, Clipboard, SaveAs };
 
     enum WorkspaceNotifyFlag {
@@ -380,6 +441,7 @@ private:
         QString destDir;
         QString filename;
         QString sender;
+        PdfMetadata pdfMeta;
     };
 
     struct PreviewOcrTask {
@@ -402,6 +464,7 @@ private:
     };
 
     void persistSettings();
+    void updateAutoProcessBool(bool AppSettings::*settingMember, int ScanProfile::*profileMember, bool enabled);
     void finalizeSettingsUpdate();
     void notifyWorkspaceChanged(int flags);
     void finishCropUpdate(const QList<int> &changedIndices);
@@ -422,6 +485,7 @@ private:
     void maybeTriggerEarlyAiAfterPreviewOcr(int finishedPageId, const QString &extractedText);
 
     void scheduleBackgroundAiPrefetch();
+    bool applyAiSuggestionToAnchor(int anchorPageId, const AiSuggestion &suggestion, bool automatic);
     void runAiNamingForActiveDoc(bool automatic);
     void startAiWorker(const QString &message, std::function<void(int generation)> work);
 
@@ -433,10 +497,18 @@ private:
                                  QString *errorOut) const;
     bool copyLocalFileToClipboard(const QString &absFilePath, QString *errorOut);
     void saveDocumentPdfToPath(const QString &targetPath);
+    void savePageImageToPath(int pageIndex, const QString &targetPath);
+    QString sessionDirPath() const;
+    void loadRecoverableSessionInfo();
+    void scheduleSessionSave();
+    void saveSessionToDisk();
+    void clearSessionStorage();
+    PdfMetadata metadataForDocMeta(const DocMeta &meta) const;
     void setBusyState(bool busy, const QString &message = {});
     void setAiBusyState(bool busy, const QString &message = {});
     void setError(const QString &message, bool authNeeded = false);
-    void setStatus(const QString &message, const QString &archivedLocation = {});
+    void setStatus(const QString &message, const QString &archivedLocation = {},
+                   const QStringList &archivedBatchLocations = {});
     void recordRecentSender(const QString &senderName);
 
     QString m_configDir;
@@ -508,8 +580,18 @@ private:
     mutable bool m_ocrLangsLoaded = false;
     QString m_downloadingOcrLang;
     QString m_lastArchivedLocation;
+    QStringList m_lastArchivedBatchLocations;
     QString m_lastExportedPdfPath;
     QString m_lastCopiedClipboardPdf;
+
+    bool m_pdfEncryptEnabled = false;
+    QString m_pdfPassword;
+    int m_saveImagePageIndex = -1;
+
+    bool m_hasRecoverableSession = false;
+    int m_recoverablePageCount = 0;
+    QString m_recoverableTimestamp;
+    QTimer m_sessionSaveTimer;
 
     QPointer<QThread> m_workerThread;
 };

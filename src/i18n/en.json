@@ -1,5 +1,8 @@
 {
-  "%n pages": { "one": "%n page", "other": "%n pages" },
+  "%n pages": {
+    "one": "%n page",
+    "other": "%n pages"
+  },
   "You have %n page(s) that have not been archived yet.": {
     "one": "You have %n page that has not been archived yet.",
     "other": "You have %n pages that have not been archived yet."
@@ -8,8 +11,14 @@
     "one": "This removes %n page from the current workspace.",
     "other": "This removes all %n pages from the current workspace."
   },
-  "Scanned %n pages.": { "one": "Scanned %n page.", "other": "Scanned %n pages." },
-  "Imported %n pages.": { "one": "Imported %n page.", "other": "Imported %n pages." },
+  "Scanned %n pages.": {
+    "one": "Scanned %n page.",
+    "other": "Scanned %n pages."
+  },
+  "Imported %n pages.": {
+    "one": "Imported %n page.",
+    "other": "Imported %n pages."
+  },
   "Scanned %n back pages and interleaved with fronts.": {
     "one": "Scanned %n back page and interleaved with fronts.",
     "other": "Scanned %n back pages and interleaved with fronts."
@@ -53,5 +62,21 @@
   "Auto-cropped %n pages.": {
     "one": "Auto-cropped %n page.",
     "other": "Auto-cropped %n pages."
+  },
+  "Recovered unsaved session (%n page(s))": {
+    "one": "Recovered unsaved session (%n page)",
+    "other": "Recovered unsaved session (%n pages)"
+  },
+  "%n redacted": {
+    "one": "%n redacted",
+    "other": "%n redacted"
+  },
+  "Split flatbed scan into %n pages.": {
+    "one": "Split flatbed scan into %n page.",
+    "other": "Split flatbed scan into %n pages."
+  },
+  "Restored %n unarchived page(s) from previous session.": {
+    "one": "Restored %n unarchived page from previous session.",
+    "other": "Restored %n unarchived pages from previous session."
   }
 }

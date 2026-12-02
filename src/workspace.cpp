@@ -2,6 +2,10 @@
 #include "enhancer.h"
 
 #include <QDate>
+#include <QDateTime>
+#include <QDir>
+#include <QFileInfo>
+#include <QJsonArray>
 #include <algorithm>
 #include <cmath>
 
@@ -272,6 +276,10 @@ void Workspace::applyDocumentSplits(const QList<AiDocSplit> &splits) {
             meta.title = sp.title;
         if (!sp.party.isEmpty())
             meta.party = sp.party;
+        if (!sp.subfolder.isEmpty()) {
+            meta.subfolder = sp.subfolder;
+            meta.hasCustomSubfolder = true;
+        }
     }
     m_archivedCleanly = false;
 }
@@ -282,6 +290,7 @@ bool Workspace::rotatePage(int index, int deltaDegrees) {
     pushUndoSnapshot();
     m_pages[index].rotation = ((m_pages[index].rotation + deltaDegrees) % 360 + 360) % 360;
     m_pages[index].cropRect = PageEnhancer::rotateCropRect(m_pages[index].cropRect, deltaDegrees);
+    m_pages[index].redactions = PageEnhancer::rotateRedactions(m_pages[index].redactions, deltaDegrees);
     ++m_revision;
     m_archivedCleanly = false;
     m_unmodifiedSourcePdf.clear();
@@ -292,10 +301,13 @@ bool Workspace::setPageFineAngle(int index, double degrees) {
     if (index < 0 || index >= m_pages.size())
         return false;
     const double clamped = PageEnhancer::clampFineAngle(degrees);
-    if (std::abs(m_pages.at(index).fineAngle - clamped) < 0.05)
+    if (std::abs(m_pages.at(index).fineAngle - clamped) < 0.05) {
+        m_pages[index].autoDeskewChecked = true;
         return false;
+    }
     pushUndoSnapshot();
     m_pages[index].fineAngle = clamped;
+    m_pages[index].autoDeskewChecked = true;
     ++m_revision;
     m_archivedCleanly = false;
     m_unmodifiedSourcePdf.clear();
@@ -338,11 +350,14 @@ bool Workspace::setPageCropAndAngle(int index, const QRectF &cropRect, double fi
     const bool cropChanged =
         PageEnhancer::formatCropQuery(m_pages.at(index).cropRect) != PageEnhancer::formatCropQuery(normCrop);
     const bool angleChanged = std::abs(m_pages.at(index).fineAngle - clampedAngle) >= 0.05;
-    if (!cropChanged && !angleChanged)
+    if (!cropChanged && !angleChanged) {
+        m_pages[index].autoDeskewChecked = true;
         return false;
+    }
     pushUndoSnapshot();
     m_pages[index].cropRect = normCrop;
     m_pages[index].fineAngle = clampedAngle;
+    m_pages[index].autoDeskewChecked = true;
     ++m_revision;
     m_archivedCleanly = false;
     m_unmodifiedSourcePdf.clear();
@@ -359,6 +374,7 @@ QList<int> Workspace::applyFineAngles(const QHash<int, double> &anglesById) {
         const int id = m_pages.at(i).id;
         if (!anglesById.contains(id))
             continue;
+        m_pages[i].autoDeskewChecked = true;
         const double detected = PageEnhancer::clampFineAngle(anglesById.value(id));
         if (std::abs(m_pages.at(i).fineAngle - detected) >= 0.05)
             changedIndices.append(i);
@@ -490,10 +506,137 @@ bool Workspace::resetPageEnhancements(int index) {
 
     pushUndoSnapshot();
     m_pages[index].fineAngle = 0.0;
+    m_pages[index].autoDeskewChecked = true;
     m_pages[index].enhanceMode = QStringLiteral("none");
     ++m_revision;
     m_archivedCleanly = false;
     m_unmodifiedSourcePdf.clear();
+    return true;
+}
+
+bool Workspace::addPageRedaction(int index, const QRectF &rect) {
+    if (index < 0 || index >= m_pages.size())
+        return false;
+    const QRectF norm = PageEnhancer::normalizeRedactRect(rect);
+    if (norm.isNull())
+        return false;
+    pushUndoSnapshot();
+    m_pages[index].redactions.append(norm);
+    ++m_revision;
+    m_archivedCleanly = false;
+    m_unmodifiedSourcePdf.clear();
+    return true;
+}
+
+bool Workspace::removePageRedaction(int index, int redactIndex) {
+    if (index < 0 || index >= m_pages.size())
+        return false;
+    if (redactIndex < 0 || redactIndex >= m_pages.at(index).redactions.size())
+        return false;
+    pushUndoSnapshot();
+    m_pages[index].redactions.removeAt(redactIndex);
+    ++m_revision;
+    m_archivedCleanly = false;
+    m_unmodifiedSourcePdf.clear();
+    return true;
+}
+
+bool Workspace::clearPageRedactions(int index) {
+    if (index < 0 || index >= m_pages.size() || m_pages.at(index).redactions.isEmpty())
+        return false;
+    pushUndoSnapshot();
+    m_pages[index].redactions.clear();
+    ++m_revision;
+    m_archivedCleanly = false;
+    m_unmodifiedSourcePdf.clear();
+    return true;
+}
+
+bool Workspace::setPageRedactions(int index, const QList<QRectF> &rects) {
+    if (index < 0 || index >= m_pages.size())
+        return false;
+    const QList<QRectF> norm = PageEnhancer::normalizeRedactions(rects);
+    if (PageEnhancer::formatRedactionsQuery(m_pages.at(index).redactions) ==
+        PageEnhancer::formatRedactionsQuery(norm)) {
+        return false;
+    }
+    pushUndoSnapshot();
+    m_pages[index].redactions = norm;
+    ++m_revision;
+    m_archivedCleanly = false;
+    m_unmodifiedSourcePdf.clear();
+    return true;
+}
+
+bool Workspace::replacePagesWithMerged(int firstIndex, int secondIndex, const QString &mergedImagePath, int dpi) {
+    if (firstIndex < 0 || firstIndex >= m_pages.size() ||
+        secondIndex < 0 || secondIndex >= m_pages.size() ||
+        firstIndex == secondIndex || mergedImagePath.isEmpty()) {
+        return false;
+    }
+
+    const int lowIdx = qMin(firstIndex, secondIndex);
+    const int highIdx = qMax(firstIndex, secondIndex);
+
+    pushUndoSnapshot();
+    removePageAtInternal(highIdx);
+
+    const PageItem oldLow = m_pages.at(lowIdx);
+    PageItem merged = createPageItem(mergedImagePath, dpi > 0 ? dpi : oldLow.dpi, QStringLiteral("none"));
+    merged.startsNewDoc = oldLow.startsNewDoc;
+    if ((lowIdx == 0 || oldLow.startsNewDoc) && m_docMeta.contains(oldLow.id))
+        m_docMeta.insert(merged.id, m_docMeta.value(oldLow.id));
+
+    m_pages[lowIdx] = merged;
+    normalizeDocumentBreaks();
+    ++m_revision;
+    m_archivedCleanly = false;
+    m_unmodifiedSourcePdf.clear();
+    m_selectedPageIndex = lowIdx;
+    return true;
+}
+
+bool Workspace::splitPageIntoCroppedItems(int index, const QList<MultiItemDetection> &items) {
+    if (index < 0 || index >= m_pages.size() || items.size() < 2)
+        return false;
+
+    const PageItem orig = m_pages.at(index);
+    QList<PageItem> replacement;
+    replacement.reserve(items.size());
+
+    for (int i = 0; i < items.size(); ++i) {
+        const MultiItemDetection &det = items.at(i);
+        const QRectF normCrop = PageEnhancer::normalizeCropRect(det.cropRect);
+        if (normCrop.isNull())
+            continue;
+
+        PageItem item = createPageItem(orig.imagePath, orig.dpi, orig.enhanceMode);
+        item.rotation = orig.rotation;
+        item.startsNewDoc = (replacement.isEmpty() ? orig.startsNewDoc : false);
+        item.fineAngle = (std::abs(orig.fineAngle) < 0.05 && std::abs(det.skewAngle) >= 0.2)
+                             ? PageEnhancer::clampFineAngle(det.skewAngle)
+                             : PageEnhancer::clampFineAngle(orig.fineAngle);
+        item.cropRect = normCrop;
+        item.redactions = orig.redactions;
+        replacement.append(item);
+    }
+
+    if (replacement.size() < 2)
+        return false;
+
+    pushUndoSnapshot();
+    if ((index == 0 || orig.startsNewDoc) && m_docMeta.contains(orig.id))
+        m_docMeta.insert(replacement.first().id, m_docMeta.value(orig.id));
+
+    m_pages.removeAt(index);
+    for (int i = 0; i < replacement.size(); ++i)
+        m_pages.insert(index + i, replacement.at(i));
+
+    normalizeDocumentBreaks();
+    ++m_revision;
+    m_archivedCleanly = false;
+    m_unmodifiedSourcePdf.clear();
+    m_selectedPageIndex = index;
     return true;
 }
 
@@ -674,6 +817,8 @@ QVariantList Workspace::pagesModel() const {
         const QString enh = PageEnhancer::normalizeEnhanceMode(item.enhanceMode);
         const QString cropQuery = PageEnhancer::formatCropQuery(item.cropRect);
         const QString cropParam = cropQuery.isEmpty() ? QStringLiteral("none") : cropQuery;
+        const QString redactQuery = PageEnhancer::formatRedactionsQuery(item.redactions);
+        const QString redactParam = redactQuery.isEmpty() ? QStringLiteral("none") : redactQuery;
         QVariantMap map;
         map.insert(QStringLiteral("id"), item.id);
         map.insert(QStringLiteral("pageNumber"), i + 1);
@@ -681,27 +826,30 @@ QVariantList Workspace::pagesModel() const {
         map.insert(QStringLiteral("fineAngle"), angle);
         map.insert(QStringLiteral("enhanceMode"), enh);
         map.insert(QStringLiteral("hasCrop"), !cropQuery.isEmpty());
+        map.insert(QStringLiteral("redactQuery"), redactQuery);
+        map.insert(QStringLiteral("hasRedactions"), !redactQuery.isEmpty());
+        map.insert(QStringLiteral("redactionCount"), item.redactions.size());
         map.insert(QStringLiteral("dpi"), item.dpi);
         map.insert(QStringLiteral("startsNewDoc"), i > 0 && item.startsNewDoc);
         map.insert(QStringLiteral("docIndex"), r.docIndex);
         map.insert(QStringLiteral("docNumber"), r.docIndex + 1);
         map.insert(QStringLiteral("pageInDoc"), i - r.startPage + 1);
         map.insert(QStringLiteral("thumbUrl"),
-                   QStringLiteral("image://page/%1?rot=%2&angle=%3&enh=%4&thumb=1&v=%5&crop=%6")
+                   QStringLiteral("image://page/%1?rot=%2&angle=%3&enh=%4&thumb=1&v=%5&crop=%6&redact=%7")
                        .arg(item.id)
                        .arg(item.rotation)
                        .arg(QString::number(angle, 'f', 1))
                        .arg(enh)
                        .arg(m_revision)
-                       .arg(cropParam));
+                       .arg(cropParam, redactParam));
         map.insert(QStringLiteral("imageUrl"),
-                   QStringLiteral("image://page/%1?rot=%2&angle=%3&enh=%4&thumb=0&v=%5&crop=%6")
+                   QStringLiteral("image://page/%1?rot=%2&angle=%3&enh=%4&thumb=0&v=%5&crop=%6&redact=%7")
                        .arg(item.id)
                        .arg(item.rotation)
                        .arg(QString::number(angle, 'f', 1))
                        .arg(enh)
                        .arg(m_revision)
-                       .arg(cropParam));
+                       .arg(cropParam, redactParam));
         list.append(map);
     }
     return list;
@@ -731,4 +879,153 @@ QVariantList Workspace::documentsModel(const QString &namingTemplate) const {
         list.append(map);
     }
     return list;
+}
+
+QJsonObject Workspace::toSessionJson(const QHash<int, QString> &relativeFilesByPageId,
+                                     const QString &selectedSubfolder) const {
+    QJsonObject root;
+    root.insert(QStringLiteral("version"), 1);
+    root.insert(QStringLiteral("timestamp"), QDateTime::currentDateTimeUtc().toString(Qt::ISODate));
+    root.insert(QStringLiteral("selectedPageIndex"), m_selectedPageIndex);
+    root.insert(QStringLiteral("selectedSubfolder"), selectedSubfolder);
+    root.insert(QStringLiteral("unmodifiedSourcePdf"), m_unmodifiedSourcePdf);
+
+    QJsonArray pagesArr;
+    for (const PageItem &p : m_pages) {
+        const QString rel = relativeFilesByPageId.value(p.id);
+        if (rel.isEmpty())
+            continue;
+        QJsonObject po;
+        po.insert(QStringLiteral("id"), p.id);
+        po.insert(QStringLiteral("fileName"), rel);
+        po.insert(QStringLiteral("rotation"), p.rotation);
+        po.insert(QStringLiteral("dpi"), p.dpi);
+        po.insert(QStringLiteral("startsNewDoc"), p.startsNewDoc);
+        po.insert(QStringLiteral("fineAngle"), PageEnhancer::clampFineAngle(p.fineAngle));
+        po.insert(QStringLiteral("autoDeskewChecked"), p.autoDeskewChecked);
+        po.insert(QStringLiteral("enhanceMode"), PageEnhancer::normalizeEnhanceMode(p.enhanceMode));
+        const QRectF crop = PageEnhancer::normalizeCropRect(p.cropRect);
+        if (!crop.isNull()) {
+            po.insert(QStringLiteral("cropRect"),
+                      QJsonArray{crop.x(), crop.y(), crop.width(), crop.height()});
+        }
+        const QList<QRectF> redacts = PageEnhancer::normalizeRedactions(p.redactions);
+        if (!redacts.isEmpty()) {
+            QJsonArray ra;
+            for (const QRectF &rr : redacts)
+                ra.append(QJsonArray{rr.x(), rr.y(), rr.width(), rr.height()});
+            po.insert(QStringLiteral("redactions"), ra);
+        }
+        pagesArr.append(po);
+    }
+    root.insert(QStringLiteral("pages"), pagesArr);
+
+    QJsonObject metaObj;
+    for (auto it = m_docMeta.cbegin(); it != m_docMeta.cend(); ++it) {
+        const DocMeta &dm = it.value();
+        QJsonObject mo;
+        mo.insert(QStringLiteral("date"), dm.date);
+        mo.insert(QStringLiteral("title"), dm.title);
+        mo.insert(QStringLiteral("party"), dm.party);
+        mo.insert(QStringLiteral("subfolder"), dm.subfolder);
+        mo.insert(QStringLiteral("hasCustomSubfolder"), dm.hasCustomSubfolder);
+        mo.insert(QStringLiteral("dateEdited"), dm.dateEdited);
+        metaObj.insert(QString::number(it.key()), mo);
+    }
+    root.insert(QStringLiteral("docMeta"), metaObj);
+    return root;
+}
+
+bool Workspace::loadFromSessionJson(const QJsonObject &root, const QString &pagesDir,
+                                    QString *selectedSubfolderOut) {
+    if (root.value(QStringLiteral("version")).toInt(0) != 1)
+        return false;
+    const QJsonArray pagesArr = root.value(QStringLiteral("pages")).toArray();
+    if (pagesArr.isEmpty())
+        return false;
+
+    const QDir dir(pagesDir);
+    QList<PageItem> loadedPages;
+    loadedPages.reserve(pagesArr.size());
+    int maxId = 0;
+
+    for (const QJsonValue &pv : pagesArr) {
+        if (!pv.isObject())
+            return false;
+        const QJsonObject po = pv.toObject();
+        const QString fileName = QFileInfo(po.value(QStringLiteral("fileName")).toString().trimmed()).fileName();
+        if (fileName.isEmpty())
+            return false;
+        const QString fullPath = dir.filePath(fileName);
+        if (!QFileInfo::exists(fullPath) || QFileInfo(fullPath).size() <= 0)
+            return false;
+
+        PageItem item;
+        item.id = qMax(1, po.value(QStringLiteral("id")).toInt(maxId + 1));
+        maxId = qMax(maxId, item.id);
+        item.imagePath = fullPath;
+        item.rotation = ((po.value(QStringLiteral("rotation")).toInt(0) % 360) + 360) % 360;
+        item.dpi = qMax(72, po.value(QStringLiteral("dpi")).toInt(300));
+        item.startsNewDoc = po.value(QStringLiteral("startsNewDoc")).toBool(false);
+        item.fineAngle = PageEnhancer::clampFineAngle(po.value(QStringLiteral("fineAngle")).toDouble(0.0));
+        item.autoDeskewChecked = po.value(QStringLiteral("autoDeskewChecked")).toBool(false);
+        item.enhanceMode = PageEnhancer::normalizeEnhanceMode(po.value(QStringLiteral("enhanceMode")).toString());
+
+        const QJsonArray ca = po.value(QStringLiteral("cropRect")).toArray();
+        if (ca.size() == 4) {
+            item.cropRect = PageEnhancer::normalizeCropRect(
+                QRectF(ca.at(0).toDouble(), ca.at(1).toDouble(), ca.at(2).toDouble(), ca.at(3).toDouble()));
+        }
+
+        const QJsonArray ra = po.value(QStringLiteral("redactions")).toArray();
+        for (const QJsonValue &rv : ra) {
+            const QJsonArray rr = rv.toArray();
+            if (rr.size() == 4) {
+                const QRectF normR = PageEnhancer::normalizeRedactRect(
+                    QRectF(rr.at(0).toDouble(), rr.at(1).toDouble(), rr.at(2).toDouble(), rr.at(3).toDouble()));
+                if (!normR.isNull())
+                    item.redactions.append(normR);
+            }
+        }
+        loadedPages.append(item);
+    }
+
+    if (loadedPages.isEmpty())
+        return false;
+
+    QHash<int, DocMeta> loadedMeta;
+    const QJsonObject metaObj = root.value(QStringLiteral("docMeta")).toObject();
+    for (auto it = metaObj.constBegin(); it != metaObj.constEnd(); ++it) {
+        bool okId = false;
+        const int anchorId = it.key().toInt(&okId);
+        if (!okId || !it.value().isObject())
+            continue;
+        const QJsonObject mo = it.value().toObject();
+        DocMeta dm;
+        dm.date = mo.value(QStringLiteral("date")).toString();
+        dm.title = mo.value(QStringLiteral("title")).toString();
+        dm.party = mo.value(QStringLiteral("party")).toString();
+        dm.subfolder = mo.value(QStringLiteral("subfolder")).toString();
+        dm.hasCustomSubfolder = mo.value(QStringLiteral("hasCustomSubfolder")).toBool(false);
+        dm.dateEdited = mo.value(QStringLiteral("dateEdited")).toBool(false);
+        loadedMeta.insert(anchorId, dm);
+    }
+
+    m_pages = loadedPages;
+    m_docMeta = loadedMeta;
+    m_nextPageId = maxId + 1;
+    m_undoStack.clear();
+    m_redoStack.clear();
+    normalizeDocumentBreaks();
+    m_archivedCleanly = false;
+
+    const QString srcPdf = root.value(QStringLiteral("unmodifiedSourcePdf")).toString().trimmed();
+    m_unmodifiedSourcePdf = (!srcPdf.isEmpty() && QFileInfo::exists(srcPdf)) ? srcPdf : QString();
+    const int savedSel = root.value(QStringLiteral("selectedPageIndex")).toInt(0);
+    m_selectedPageIndex = qBound(0, savedSel, m_pages.size() - 1);
+    ++m_revision;
+
+    if (selectedSubfolderOut)
+        *selectedSubfolderOut = root.value(QStringLiteral("selectedSubfolder")).toString();
+    return true;
 }

@@ -9,13 +9,18 @@
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QImageReader>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QMetaObject>
+#include <QMetaType>
 #include <QMimeData>
 #include <QMutexLocker>
 #include <QProcess>
 #include <QStandardPaths>
 #include <QUrl>
 #include <QUrlQuery>
+#include <QUuid>
 
 #include <algorithm>
 #include <cmath>
@@ -34,6 +39,59 @@ QString filenameForStagedPdf(const QString &desiredFilename) {
     if (clean.isEmpty())
         clean = QStringLiteral("Document");
     return clean + QStringLiteral(".pdf");
+}
+
+bool findScanProfileById(const AppSettings &settings, const QString &profileId, ScanProfile *out) {
+    const QString cleanId = profileId.trimmed();
+    if (cleanId.isEmpty())
+        return false;
+    const QList<ScanProfile> profiles = settings.allScanProfiles();
+    for (const ScanProfile &p : profiles) {
+        if (p.id == cleanId) {
+            if (out)
+                *out = p;
+            return true;
+        }
+    }
+    return false;
+}
+
+int variantToTriState(const QVariant &v) {
+    if (!v.isValid() || v.isNull())
+        return -1;
+    if (v.typeId() == QMetaType::Bool)
+        return v.toBool() ? 1 : 0;
+    bool ok = false;
+    const int n = v.toInt(&ok);
+    if (!ok || n < 0)
+        return -1;
+    return n > 0 ? 1 : 0;
+}
+
+template <typename Pred>
+bool clearProfileIf(AppSettings &settings, Pred &&mismatch) {
+    ScanProfile active;
+    if (findScanProfileById(settings, settings.activeScanProfileId, &active) && mismatch(active)) {
+        settings.activeScanProfileId.clear();
+        return true;
+    }
+    return false;
+}
+
+QString uniqueCustomProfileId(const AppSettings &settings, const QString &cleanName) {
+    const QList<ScanProfile> existing = settings.allScanProfiles();
+    QString baseId = QStringLiteral("custom_") +
+                     Archiver::sanitizeSegment(cleanName).toLower().replace(QLatin1Char(' '), QLatin1Char('_'));
+    if (baseId == QStringLiteral("custom_"))
+        baseId = QStringLiteral("custom_preset");
+    QString uniqueId = baseId;
+    int suffix = 2;
+    auto idTaken = [&](const QString &cand) {
+        return std::any_of(existing.cbegin(), existing.cend(), [&](const ScanProfile &p) { return p.id == cand; });
+    };
+    while (idTaken(uniqueId))
+        uniqueId = QStringLiteral("%1_%2").arg(baseId).arg(suffix++);
+    return uniqueId;
 }
 
 } // namespace
@@ -70,6 +128,10 @@ QImage PageImageProvider::requestImage(const QString &id, QSize *size, const QSi
     const QRectF cropRect = (cropStr.isEmpty() || cropStr == QStringLiteral("none"))
                                 ? QRectF()
                                 : PageEnhancer::parseCropQuery(cropStr);
+    const QString redactStr = query.queryItemValue(QStringLiteral("redact"));
+    const QList<QRectF> redactions = (redactStr.isEmpty() || redactStr == QStringLiteral("none"))
+                                         ? QList<QRectF>()
+                                         : PageEnhancer::parseRedactionsQuery(redactStr);
     const bool isThumb = query.queryItemValue(QStringLiteral("thumb")) == QStringLiteral("1");
 
     QImageReader reader(filePath);
@@ -97,7 +159,7 @@ QImage PageImageProvider::requestImage(const QString &id, QSize *size, const QSi
     if (img.isNull())
         return {};
 
-    img = PageEnhancer::applyEnhancements(img, rotation, fineAngle, enhanceMode, cropRect);
+    img = PageEnhancer::applyEnhancements(img, rotation, fineAngle, enhanceMode, cropRect, redactions);
     if (isThumb && PageEnhancer::hasCrop(cropRect) && (img.width() > 360 || img.height() > 360))
         img = img.scaled(360, 360, Qt::KeepAspectRatio, Qt::SmoothTransformation);
 
@@ -127,6 +189,8 @@ Backend::Backend(const QString &configDirectory, FilePicker *picker, QObject *pa
     connect(m_picker, &FilePicker::saveFilePicked, this, [this](const QString &path) {
         if (m_pickerPurpose == PickerPurpose::SavePdfAs)
             saveDocumentPdfToPath(path);
+        else if (m_pickerPurpose == PickerPurpose::SavePageImageAs)
+            savePageImageToPath(m_saveImagePageIndex, path);
     });
     connect(m_picker, &FilePicker::failed, this, [this](const QString &error) {
         setError(error);
@@ -289,6 +353,10 @@ Backend::Backend(const QString &configDirectory, FilePicker *picker, QObject *pa
 
     m_settings.loadFromFile(m_configFilePath);
     m_selectedSubfolder = m_settings.defaultSubfolder;
+    m_sessionSaveTimer.setSingleShot(true);
+    m_sessionSaveTimer.setInterval(600);
+    connect(&m_sessionSaveTimer, &QTimer::timeout, this, &Backend::saveSessionToDisk);
+    loadRecoverableSessionInfo();
     emit settingsChanged();
     emit subfolderChanged();
     emit scanParamsChanged();
@@ -297,6 +365,7 @@ Backend::Backend(const QString &configDirectory, FilePicker *picker, QObject *pa
 }
 
 Backend::~Backend() {
+    m_sessionSaveTimer.stop();
     if (!m_lastCopiedClipboardPdf.isEmpty() && QFileInfo::exists(m_lastCopiedClipboardPdf) &&
         qEnvironmentVariable("QT_QPA_PLATFORM") != QStringLiteral("offscreen")) {
         if (QClipboard *cb = QGuiApplication::clipboard()) {
@@ -369,6 +438,8 @@ void Backend::notifyWorkspaceChanged(int flags) {
         emit pagesChanged();
     if (flags & NotifySelected)
         emit selectedPageChanged();
+    if (flags & (NotifyPages | NotifySelected))
+        emit mergeStateChanged();
     if (flags & NotifyDocuments)
         emit documentsChanged();
     if (flags & NotifyNaming)
@@ -383,6 +454,10 @@ void Backend::notifyWorkspaceChanged(int flags) {
         emit preOcrChanged();
     if (flags & NotifyDuplex)
         emit duplexStateChanged();
+    if (m_workspace.hasUnsavedWork())
+        scheduleSessionSave();
+    else if (m_workspace.isEmpty() && !m_hasRecoverableSession)
+        clearSessionStorage();
 }
 
 QVariantList Backend::scanners() const {
@@ -429,28 +504,97 @@ QVariantList Backend::availableResolutions() const {
     return list;
 }
 
+QVariantList Backend::cropSizePresets() const {
+    QVariantList list;
+    const QList<CropSizePreset> presets = PageEnhancer::standardCropPresets();
+    list.reserve(presets.size());
+    for (const CropSizePreset &p : presets) {
+        QVariantMap m;
+        m.insert(QStringLiteral("key"), p.key);
+        m.insert(QStringLiteral("category"), p.category);
+        m.insert(QStringLiteral("name"), p.name);
+        m.insert(QStringLiteral("standard"), p.standard);
+        m.insert(QStringLiteral("widthMm"), p.widthMm);
+        m.insert(QStringLiteral("heightMm"), p.heightMm);
+        list.append(m);
+    }
+    return list;
+}
+
+QVariantList Backend::scanProfiles() const {
+    QVariantList list;
+    const QList<ScanProfile> profiles = m_settings.allScanProfiles();
+    list.reserve(profiles.size());
+    for (const ScanProfile &p : profiles) {
+        QVariantMap m;
+        m.insert(QStringLiteral("id"), p.id);
+        m.insert(QStringLiteral("name"), p.name);
+        m.insert(QStringLiteral("builtIn"), p.builtIn);
+        m.insert(QStringLiteral("scanSource"), p.scanSource);
+        m.insert(QStringLiteral("scanMode"), p.scanMode);
+        m.insert(QStringLiteral("scanDpi"), p.scanDpi);
+        m.insert(QStringLiteral("pageSize"), p.pageSize);
+        m.insert(QStringLiteral("duplexMode"), p.duplexMode);
+        m.insert(QStringLiteral("autoDeskew"), p.autoDeskew);
+        m.insert(QStringLiteral("autoCrop"), p.autoCrop);
+        m.insert(QStringLiteral("skipBlankPages"), p.skipBlankPages);
+        const QString cleanEnh = p.enhanceMode.trimmed();
+        m.insert(QStringLiteral("enhanceMode"),
+                 cleanEnh.isEmpty() ? QString() : PageEnhancer::normalizeEnhanceMode(cleanEnh));
+        list.append(m);
+    }
+    return list;
+}
+
 void Backend::setScanSource(const QString &source) {
     if (m_settings.scanSource == source)
         return;
     m_settings.scanSource = source;
+    bool clearedProfile = false;
+    ScanProfile active;
+    if (findScanProfileById(m_settings, m_settings.activeScanProfileId, &active) &&
+        !active.scanSource.isEmpty() && active.scanSource != source) {
+        m_settings.activeScanProfileId.clear();
+        clearedProfile = true;
+    }
     persistSettings();
     emit scanParamsChanged();
+    if (clearedProfile)
+        emit settingsChanged();
 }
 
 void Backend::setScanMode(const QString &mode) {
     if (m_settings.scanMode == mode)
         return;
     m_settings.scanMode = mode;
+    bool clearedProfile = false;
+    ScanProfile active;
+    if (findScanProfileById(m_settings, m_settings.activeScanProfileId, &active) &&
+        !active.scanMode.isEmpty() && active.scanMode != mode) {
+        m_settings.activeScanProfileId.clear();
+        clearedProfile = true;
+    }
     persistSettings();
     emit scanParamsChanged();
+    if (clearedProfile)
+        emit settingsChanged();
 }
 
 void Backend::setScanDpi(int dpi) {
     if (m_settings.scanDpi == dpi || dpi <= 0)
         return;
     m_settings.scanDpi = dpi;
+    bool clearedProfile = false;
+    ScanProfile active;
+    if (findScanProfileById(m_settings, m_settings.activeScanProfileId, &active) &&
+        active.scanDpi > 0 && active.scanDpi != dpi) {
+        m_settings.activeScanProfileId.clear();
+        clearedProfile = true;
+    }
     persistSettings();
     emit scanParamsChanged();
+    if (clearedProfile)
+        emit settingsChanged();
 }
 
 void Backend::setPageSize(const QString &size) {
@@ -458,16 +602,34 @@ void Backend::setPageSize(const QString &size) {
     if (m_settings.pageSize == cleaned)
         return;
     m_settings.pageSize = cleaned;
+    bool clearedProfile = false;
+    ScanProfile active;
+    if (findScanProfileById(m_settings, m_settings.activeScanProfileId, &active) &&
+        !active.pageSize.isEmpty() && active.pageSize != cleaned) {
+        m_settings.activeScanProfileId.clear();
+        clearedProfile = true;
+    }
     persistSettings();
     emit scanParamsChanged();
+    if (clearedProfile)
+        emit settingsChanged();
 }
 
 void Backend::setManualDuplexMode(bool enabled) {
     if (m_settings.manualDuplexMode == enabled)
         return;
     m_settings.manualDuplexMode = enabled;
+    bool clearedProfile = false;
+    ScanProfile active;
+    if (findScanProfileById(m_settings, m_settings.activeScanProfileId, &active) &&
+        active.duplexMode >= 0 && (active.duplexMode != 0) != enabled) {
+        m_settings.activeScanProfileId.clear();
+        clearedProfile = true;
+    }
     persistSettings();
     emit scanParamsChanged();
+    if (clearedProfile)
+        emit settingsChanged();
 }
 
 void Backend::setReverseBackOrder(bool reversed) {
@@ -476,6 +638,234 @@ void Backend::setReverseBackOrder(bool reversed) {
     m_settings.reverseBackOrder = reversed;
     persistSettings();
     emit duplexStateChanged();
+}
+
+void Backend::updateAutoProcessBool(bool AppSettings::*settingMember, int ScanProfile::*profileMember, bool enabled) {
+    if (m_settings.*settingMember == enabled)
+        return;
+    m_settings.*settingMember = enabled;
+    clearProfileIf(m_settings, [&](const ScanProfile &a) {
+        const int pv = a.*profileMember;
+        return pv >= 0 && (pv != 0) != enabled;
+    });
+    persistSettings();
+    emit settingsChanged();
+}
+
+void Backend::setAutoDeskew(bool enabled) {
+    updateAutoProcessBool(&AppSettings::autoDeskew, &ScanProfile::autoDeskew, enabled);
+}
+
+void Backend::setAutoCrop(bool enabled) {
+    updateAutoProcessBool(&AppSettings::autoCrop, &ScanProfile::autoCrop, enabled);
+}
+
+void Backend::setSkipBlankPages(bool enabled) {
+    updateAutoProcessBool(&AppSettings::skipBlankPages, &ScanProfile::skipBlankPages, enabled);
+}
+
+void Backend::setDefaultEnhanceMode(const QString &mode) {
+    const QString norm = PageEnhancer::normalizeEnhanceMode(mode);
+    if (PageEnhancer::normalizeEnhanceMode(m_settings.defaultEnhanceMode) == norm)
+        return;
+    m_settings.defaultEnhanceMode = norm;
+    clearProfileIf(m_settings, [&](const ScanProfile &a) {
+        const QString ae = a.enhanceMode.trimmed();
+        return !ae.isEmpty() && PageEnhancer::normalizeEnhanceMode(ae) != norm;
+    });
+    persistSettings();
+    emit settingsChanged();
+}
+
+void Backend::applyScanProfile(const QString &profileId) {
+    ScanProfile prof;
+    if (!findScanProfileById(m_settings, profileId, &prof))
+        return;
+
+    m_settings.activeScanProfileId = prof.id;
+
+    if (!prof.scanSource.isEmpty()) {
+        if (m_scannerProbed) {
+            if (prof.scanSource == QStringLiteral("ADF") && !m_currentOptions.hasAdf && m_currentOptions.hasFlatbed)
+                m_settings.scanSource = QStringLiteral("Flatbed");
+            else if (prof.scanSource == QStringLiteral("Flatbed") && !m_currentOptions.hasFlatbed && m_currentOptions.hasAdf)
+                m_settings.scanSource = QStringLiteral("ADF");
+            else
+                m_settings.scanSource = prof.scanSource;
+        } else {
+            m_settings.scanSource = prof.scanSource;
+        }
+    }
+
+    if (!prof.scanMode.isEmpty()) {
+        if (m_scannerProbed) {
+            if (prof.scanMode == QStringLiteral("Gray") && !m_currentOptions.supportsGray && m_currentOptions.supportsColor)
+                m_settings.scanMode = QStringLiteral("Color");
+            else if (prof.scanMode == QStringLiteral("Color") && !m_currentOptions.supportsColor && m_currentOptions.supportsGray)
+                m_settings.scanMode = QStringLiteral("Gray");
+            else
+                m_settings.scanMode = prof.scanMode;
+        } else {
+            m_settings.scanMode = prof.scanMode;
+        }
+    }
+
+    if (prof.scanDpi > 0) {
+        if (m_scannerProbed && !m_currentOptions.resolutions.isEmpty()) {
+            int bestDpi = m_currentOptions.resolutions.first();
+            int bestDiff = std::abs(bestDpi - prof.scanDpi);
+            for (int r : m_currentOptions.resolutions) {
+                const int diff = std::abs(r - prof.scanDpi);
+                if (diff < bestDiff) {
+                    bestDiff = diff;
+                    bestDpi = r;
+                }
+            }
+            m_settings.scanDpi = bestDpi;
+        } else {
+            m_settings.scanDpi = prof.scanDpi;
+        }
+    }
+
+    if (!prof.pageSize.trimmed().isEmpty())
+        m_settings.pageSize = prof.pageSize.trimmed();
+    if (prof.duplexMode >= 0)
+        m_settings.manualDuplexMode = (prof.duplexMode != 0);
+
+    if (prof.autoDeskew >= 0)
+        m_settings.autoDeskew = (prof.autoDeskew != 0);
+    if (prof.autoCrop >= 0)
+        m_settings.autoCrop = (prof.autoCrop != 0);
+    if (prof.skipBlankPages >= 0)
+        m_settings.skipBlankPages = (prof.skipBlankPages != 0);
+    if (!prof.enhanceMode.trimmed().isEmpty())
+        m_settings.defaultEnhanceMode = PageEnhancer::normalizeEnhanceMode(prof.enhanceMode);
+
+    persistSettings();
+    emit scanParamsChanged();
+    emit settingsChanged();
+    emit duplexStateChanged();
+    const QString displayName = prof.builtIn ? tr(prof.name.toUtf8().constData()) : prof.name;
+    setStatus(tr("Applied scan preset: %1").arg(displayName));
+}
+
+bool Backend::saveScanProfile(const QVariantMap &spec) {
+    const QString cleanName = spec.value(QStringLiteral("name")).toString().trimmed();
+    if (cleanName.isEmpty()) {
+        setError(tr("Scan preset name cannot be empty."));
+        return false;
+    }
+
+    ScanProfile prof;
+    prof.name = cleanName;
+    prof.builtIn = false;
+
+    const QString rawSource = spec.value(QStringLiteral("scanSource")).toString().trimmed();
+    if (rawSource.compare(QStringLiteral("Flatbed"), Qt::CaseInsensitive) == 0)
+        prof.scanSource = QStringLiteral("Flatbed");
+    else if (rawSource.compare(QStringLiteral("ADF"), Qt::CaseInsensitive) == 0)
+        prof.scanSource = QStringLiteral("ADF");
+
+    const QString rawMode = spec.value(QStringLiteral("scanMode")).toString().trimmed();
+    if (rawMode.compare(QStringLiteral("Gray"), Qt::CaseInsensitive) == 0)
+        prof.scanMode = QStringLiteral("Gray");
+    else if (rawMode.compare(QStringLiteral("Color"), Qt::CaseInsensitive) == 0)
+        prof.scanMode = QStringLiteral("Color");
+
+    bool dpiOk = false;
+    const int rawDpi = spec.value(QStringLiteral("scanDpi")).toInt(&dpiOk);
+    prof.scanDpi = (dpiOk && rawDpi > 0) ? rawDpi : 0;
+
+    prof.pageSize = spec.value(QStringLiteral("pageSize")).toString().trimmed();
+    prof.duplexMode = variantToTriState(spec.value(QStringLiteral("duplexMode"), -1));
+    prof.autoDeskew = variantToTriState(spec.value(QStringLiteral("autoDeskew"), -1));
+    prof.autoCrop = variantToTriState(spec.value(QStringLiteral("autoCrop"), -1));
+    prof.skipBlankPages = variantToTriState(spec.value(QStringLiteral("skipBlankPages"), -1));
+
+    const QString rawEnh = spec.value(QStringLiteral("enhanceMode")).toString().trimmed();
+    if (!rawEnh.isEmpty())
+        prof.enhanceMode = PageEnhancer::normalizeEnhanceMode(rawEnh);
+
+    const bool hasAnyParam =
+        !prof.scanSource.isEmpty() ||
+        !prof.scanMode.isEmpty() ||
+        prof.scanDpi > 0 ||
+        !prof.pageSize.isEmpty() ||
+        prof.duplexMode >= 0 ||
+        prof.autoDeskew >= 0 ||
+        prof.autoCrop >= 0 ||
+        prof.skipBlankPages >= 0 ||
+        !prof.enhanceMode.isEmpty();
+    if (!hasAnyParam) {
+        setError(tr("Select at least one parameter for the preset."));
+        return false;
+    }
+
+    const QString requestedId = spec.value(QStringLiteral("id")).toString().trimmed();
+    int editIdx = -1;
+    if (!requestedId.isEmpty()) {
+        for (int i = 0; i < m_settings.customScanProfiles.size(); ++i) {
+            if (m_settings.customScanProfiles.at(i).id == requestedId) {
+                editIdx = i;
+                break;
+            }
+        }
+    }
+
+    if (editIdx >= 0) {
+        prof.id = requestedId;
+        m_settings.customScanProfiles[editIdx] = prof;
+        if (m_settings.activeScanProfileId == prof.id)
+            applyScanProfile(prof.id);
+        else {
+            persistSettings();
+            emit settingsChanged();
+        }
+        setStatus(tr("Updated scan preset \"%1\".").arg(prof.name));
+        return true;
+    }
+
+    if (m_settings.customScanProfiles.size() >= 20) {
+        setError(tr("Maximum of 20 custom scan presets reached."));
+        return false;
+    }
+
+    prof.id = uniqueCustomProfileId(m_settings, cleanName);
+    m_settings.customScanProfiles.append(prof);
+    applyScanProfile(prof.id);
+    setStatus(tr("Saved scan preset \"%1\".").arg(prof.name));
+    return true;
+}
+
+void Backend::saveCurrentAsScanProfile(const QString &name) {
+    QVariantMap spec;
+    spec.insert(QStringLiteral("name"), name);
+    spec.insert(QStringLiteral("scanSource"), m_settings.scanSource);
+    spec.insert(QStringLiteral("scanMode"), m_settings.scanMode);
+    spec.insert(QStringLiteral("scanDpi"), m_settings.scanDpi);
+    spec.insert(QStringLiteral("pageSize"), m_settings.pageSize);
+    spec.insert(QStringLiteral("duplexMode"), m_settings.manualDuplexMode ? 1 : 0);
+    spec.insert(QStringLiteral("autoDeskew"), m_settings.autoDeskew ? 1 : 0);
+    spec.insert(QStringLiteral("autoCrop"), m_settings.autoCrop ? 1 : 0);
+    spec.insert(QStringLiteral("skipBlankPages"), m_settings.skipBlankPages ? 1 : 0);
+    spec.insert(QStringLiteral("enhanceMode"), PageEnhancer::normalizeEnhanceMode(m_settings.defaultEnhanceMode));
+    saveScanProfile(spec);
+}
+
+void Backend::deleteScanProfile(const QString &profileId) {
+    const QString cleanId = profileId.trimmed();
+    for (int i = 0; i < m_settings.customScanProfiles.size(); ++i) {
+        if (m_settings.customScanProfiles.at(i).id == cleanId) {
+            const QString removedName = m_settings.customScanProfiles.at(i).name;
+            m_settings.customScanProfiles.removeAt(i);
+            if (m_settings.activeScanProfileId == cleanId)
+                m_settings.activeScanProfileId.clear();
+            persistSettings();
+            emit settingsChanged();
+            setStatus(tr("Removed scan preset \"%1\".").arg(removedName));
+            return;
+        }
+    }
 }
 
 void Backend::refreshScanners() {
@@ -498,20 +888,27 @@ void Backend::scan() {
 
     clearMessages();
     const bool useAdf = (m_settings.scanSource == QStringLiteral("ADF")) && m_currentOptions.hasAdf;
-    const QString sourceOption = useAdf ? m_currentOptions.adfOption : m_currentOptions.flatbedOption;
+    const bool useHwDuplex = useAdf && m_settings.manualDuplexMode &&
+                             m_currentOptions.hasHardwareDuplex &&
+                             !m_currentOptions.adfDuplexOption.isEmpty();
+    const QString sourceOption = useAdf
+                                     ? (useHwDuplex ? m_currentOptions.adfDuplexOption : m_currentOptions.adfOption)
+                                     : m_currentOptions.flatbedOption;
     const QString modeOption = (m_settings.scanMode == QStringLiteral("Gray"))
                                    ? m_currentOptions.grayOption
                                    : m_currentOptions.colorOption;
 
     m_pendingBackFrontCount = -1;
-    m_scanningDuplexFronts = m_settings.manualDuplexMode && useAdf;
+    m_scanningDuplexFronts = m_settings.manualDuplexMode && useAdf && !useHwDuplex;
     m_streamedScanPaths.clear();
     m_streamedScanSnapshotPushed = false;
     m_streamedScannedTotal = 0;
     m_streamedSkippedBlanks = 0;
     m_scanFinishedWhileAnalyzing = false;
     m_pendingAiPrefetchAfterAnalysis = false;
-    setBusyState(true, useAdf ? tr("Starting feeder scan...") : tr("Scanning flatbed page..."));
+    setBusyState(true, useHwDuplex
+                           ? tr("Starting 2-sided feeder scan...")
+                           : (useAdf ? tr("Starting feeder scan...") : tr("Scanning flatbed page...")));
     m_scanner.scanPages(m_settings.selectedScannerId, sourceOption, useAdf, modeOption,
                         m_settings.scanDpi, m_settings.pageSize, m_currentOptions, m_workDir.path());
 }
@@ -679,6 +1076,12 @@ void Backend::applySplitsForTesting(const QList<AiDocSplit> &splits) {
     notifyWorkspaceChanged(NotifyPages | NotifyDocuments | NotifyNaming | NotifySubfolder | NotifyHistory | NotifyState);
 }
 
+bool Backend::applyAiSuggestionForTesting(const AiSuggestion &suggestion, bool automatic) {
+    if (m_workspace.isEmpty())
+        return false;
+    return applyAiSuggestionToAnchor(m_workspace.activeDocAnchorId(), suggestion, automatic);
+}
+
 void Backend::simulateStreamedScanForTesting(const QStringList &paths) {
     m_streamedScanPaths.clear();
     m_streamedScanSnapshotPushed = false;
@@ -745,13 +1148,15 @@ QString Backend::selectedPreviewUrl() const {
     const QString enh = PageEnhancer::normalizeEnhanceMode(item.enhanceMode);
     const QString cropQuery = PageEnhancer::formatCropQuery(item.cropRect);
     const QString cropParam = cropQuery.isEmpty() ? QStringLiteral("none") : cropQuery;
-    return QStringLiteral("image://page/%1?rot=%2&angle=%3&enh=%4&thumb=0&v=%5&crop=%6")
+    const QString redactQuery = PageEnhancer::formatRedactionsQuery(item.redactions);
+    const QString redactParam = redactQuery.isEmpty() ? QStringLiteral("none") : redactQuery;
+    return QStringLiteral("image://page/%1?rot=%2&angle=%3&enh=%4&thumb=0&v=%5&crop=%6&redact=%7")
         .arg(item.id)
         .arg(item.rotation)
         .arg(QString::number(angle, 'f', 1))
         .arg(enh)
         .arg(m_workspace.revision())
-        .arg(cropParam);
+        .arg(cropParam, redactParam);
 }
 
 QString Backend::selectedUncroppedPreviewUrl() const {
@@ -761,11 +1166,29 @@ QString Backend::selectedUncroppedPreviewUrl() const {
     const PageItem &item = m_workspace.pages().at(idx);
     const double angle = PageEnhancer::clampFineAngle(item.fineAngle);
     const QString enh = PageEnhancer::normalizeEnhanceMode(item.enhanceMode);
-    return QStringLiteral("image://page/%1?rot=%2&angle=%3&enh=%4&thumb=0&crop=none")
+    const QString redactQuery = PageEnhancer::formatRedactionsQuery(item.redactions);
+    const QString redactParam = redactQuery.isEmpty() ? QStringLiteral("none") : redactQuery;
+    return QStringLiteral("image://page/%1?rot=%2&angle=%3&enh=%4&thumb=0&crop=none&redact=%5")
         .arg(item.id)
         .arg(item.rotation)
         .arg(QString::number(angle, 'f', 1))
-        .arg(enh);
+        .arg(enh, redactParam);
+}
+
+QString Backend::selectedUnredactedPreviewUrl() const {
+    const int idx = m_workspace.selectedPageIndex();
+    if (idx < 0 || idx >= m_workspace.pageCount())
+        return {};
+    const PageItem &item = m_workspace.pages().at(idx);
+    const double angle = PageEnhancer::clampFineAngle(item.fineAngle);
+    const QString enh = PageEnhancer::normalizeEnhanceMode(item.enhanceMode);
+    const QString cropQuery = PageEnhancer::formatCropQuery(item.cropRect);
+    const QString cropParam = cropQuery.isEmpty() ? QStringLiteral("none") : cropQuery;
+    return QStringLiteral("image://page/%1?rot=%2&angle=%3&enh=%4&thumb=0&crop=%5&redact=none")
+        .arg(item.id)
+        .arg(item.rotation)
+        .arg(QString::number(angle, 'f', 1))
+        .arg(enh, cropParam);
 }
 
 int Backend::selectedPageRotation() const {
@@ -807,6 +1230,31 @@ bool Backend::selectedPageHasCrop() const {
     if (idx < 0 || idx >= m_workspace.pageCount())
         return false;
     return PageEnhancer::hasCrop(m_workspace.pages().at(idx).cropRect);
+}
+
+QVariantList Backend::selectedPageRedactions() const {
+    QVariantList list;
+    const int idx = m_workspace.selectedPageIndex();
+    if (idx < 0 || idx >= m_workspace.pageCount())
+        return list;
+    const QList<QRectF> rects = PageEnhancer::normalizeRedactions(m_workspace.pages().at(idx).redactions);
+    list.reserve(rects.size());
+    for (const QRectF &r : rects) {
+        QVariantMap m;
+        m.insert(QStringLiteral("x"), r.x());
+        m.insert(QStringLiteral("y"), r.y());
+        m.insert(QStringLiteral("width"), r.width());
+        m.insert(QStringLiteral("height"), r.height());
+        list.append(m);
+    }
+    return list;
+}
+
+bool Backend::selectedPageHasRedactions() const {
+    const int idx = m_workspace.selectedPageIndex();
+    if (idx < 0 || idx >= m_workspace.pageCount())
+        return false;
+    return !PageEnhancer::normalizeRedactions(m_workspace.pages().at(idx).redactions).isEmpty();
 }
 
 QSize Backend::orientedPagePixelSize(const PageItem &page) const {
@@ -863,6 +1311,7 @@ void Backend::selectPage(int index) {
     m_workspace.setSelectedPageIndex(index);
     const int nextDoc = m_workspace.activeDocumentIndex();
     emit selectedPageChanged();
+    emit mergeStateChanged();
     if (!samePage) {
         emit documentsChanged();
         if (prevDoc != nextDoc) {
@@ -971,6 +1420,9 @@ void Backend::autoDeskewPage(int index) {
                     setPageFineAngle(curIdx, 0.0);
                     setStatus(tr("Reset tilt on page %1.").arg(pageNumber));
                 } else {
+                    m_workspace.setPageFineAngle(curIdx, 0.0);
+                    if (m_pipelineArmed)
+                        enqueueBackgroundWorkForPage(m_workspace.pages().at(curIdx));
                     setStatus(tr("Page %1 is already straight.").arg(pageNumber));
                 }
                 return;
@@ -1006,6 +1458,8 @@ void Backend::autoDeskewAllPages() {
                 return;
             const QList<int> changedIndices = m_workspace.applyFineAngles(angles);
             if (changedIndices.isEmpty()) {
+                if (m_settings.ocrDeskew && m_pipelineArmed)
+                    enqueueBackgroundWorkForAllPages();
                 setStatus(tr("All pages are already straight."));
                 return;
             }
@@ -1139,6 +1593,276 @@ void Backend::autoCropAllPages() {
     });
 }
 
+void Backend::addPageRedaction(int index, double x, double y, double width, double height) {
+    if (!m_workspace.addPageRedaction(index, QRectF(x, y, width, height)))
+        return;
+    finishCropUpdate({index});
+}
+
+void Backend::removePageRedaction(int index, int redactIndex) {
+    if (!m_workspace.removePageRedaction(index, redactIndex))
+        return;
+    finishCropUpdate({index});
+}
+
+void Backend::clearPageRedactions(int index) {
+    if (!m_workspace.clearPageRedactions(index))
+        return;
+    finishCropUpdate({index});
+}
+
+void Backend::mergePagesTwoUp(int firstIndex, int secondIndex) {
+    if (m_busy || firstIndex < 0 || firstIndex >= m_workspace.pageCount() ||
+        secondIndex < 0 || secondIndex >= m_workspace.pageCount() || firstIndex == secondIndex) {
+        return;
+    }
+    clearMessages();
+
+    const PageItem p1 = m_workspace.pages().at(firstIndex);
+    const PageItem p2 = m_workspace.pages().at(secondIndex);
+    const bool useLetter = (m_settings.pageSize.compare(QStringLiteral("Letter"), Qt::CaseInsensitive) == 0) ||
+                           (m_settings.pageSize.compare(QStringLiteral("Auto"), Qt::CaseInsensitive) == 0 &&
+                            AppSettings::normalizeCropUnit(m_settings.cropUnit) == QStringLiteral("in"));
+    const int outDpi = qBound(150, qMax(p1.dpi, p2.dpi), 600);
+    const QString workPath = m_workDir.path();
+    const int wsGen = m_workspaceGeneration.load();
+
+    startWorker(tr("Combining two pages onto one sheet..."), [this, p1, p2, useLetter, outDpi, workPath, wsGen]() {
+        QString error;
+        QImage raw1(p1.imagePath);
+        QImage raw2(p2.imagePath);
+        if (raw1.isNull() || raw2.isNull()) {
+            error = tr("Failed to read source pages for 2-up merge.");
+            QMetaObject::invokeMethod(this, [this, error, wsGen]() {
+                setBusyState(false);
+                if (!m_shuttingDown.load() && wsGen == m_workspaceGeneration.load())
+                    setError(error);
+            }, Qt::QueuedConnection);
+            return;
+        }
+
+        const QImage prep1 = PageEnhancer::applyEnhancements(raw1, p1.rotation, p1.fineAngle,
+                                                             p1.enhanceMode, p1.cropRect, p1.redactions);
+        const QImage prep2 = PageEnhancer::applyEnhancements(raw2, p2.rotation, p2.fineAngle,
+                                                             p2.enhanceMode, p2.cropRect, p2.redactions);
+        const QImage merged = PageEnhancer::mergePagesTwoUp(prep1, p1.dpi, prep2, p2.dpi, outDpi, useLetter);
+
+        QDir().mkpath(workPath);
+        const QString outPath = workPath + QStringLiteral("/merged_2up_%1_%2.png")
+                                               .arg(QDateTime::currentMSecsSinceEpoch())
+                                               .arg(p1.id);
+        const QString tmpOut = outPath + QStringLiteral(".part.png");
+        QFile::remove(tmpOut);
+        bool saved = !merged.isNull() && merged.save(tmpOut, "PNG");
+        if (saved) {
+            QFile::remove(outPath);
+            saved = QFile::rename(tmpOut, outPath);
+        }
+        if (!saved) {
+            QFile::remove(tmpOut);
+            error = tr("Failed to save merged 2-up image.");
+        }
+
+        QMetaObject::invokeMethod(this, [this, p1Id = p1.id, p2Id = p2.id, outPath, outDpi, saved, error, wsGen]() {
+            setBusyState(false);
+            if (m_shuttingDown.load() || wsGen != m_workspaceGeneration.load()) {
+                QFile::remove(outPath);
+                return;
+            }
+            if (!saved) {
+                setError(error);
+                return;
+            }
+            const int idx1 = m_workspace.indexOfPageId(p1Id);
+            const int idx2 = m_workspace.indexOfPageId(p2Id);
+            if (idx1 < 0 || idx2 < 0 || idx1 == idx2) {
+                QFile::remove(outPath);
+                return;
+            }
+            if (!m_workspace.replacePagesWithMerged(idx1, idx2, outPath, outDpi))
+                return;
+
+            m_pipelineArmed = true;
+            m_pipelineWasArmed = true;
+            notifyWorkspaceChanged(NotifyAllDoc | ResetDuplexIfEmpty);
+            const int sel = m_workspace.selectedPageIndex();
+            if (sel >= 0 && sel < m_workspace.pageCount())
+                enqueueBackgroundWorkForPage(m_workspace.pages().at(sel));
+            setStatus(tr("Merged 2 pages onto one sheet."));
+        }, Qt::QueuedConnection);
+    });
+}
+
+void Backend::mergeSelectedWithAdjacentTwoUp() {
+    const int count = m_workspace.pageCount();
+    const int sel = m_workspace.selectedPageIndex();
+    if (count < 2 || sel < 0 || sel >= count)
+        return;
+    const int other = (sel + 1 < count) ? (sel + 1) : (sel - 1);
+    mergePagesTwoUp(sel, other);
+}
+
+void Backend::splitMultiItemsOnPage(int index) {
+    if (m_busy || index < 0 || index >= m_workspace.pageCount())
+        return;
+    clearMessages();
+
+    const PageItem target = m_workspace.pages().at(index);
+    const int pageNumber = index + 1;
+    const int wsGen = m_workspaceGeneration.load();
+
+    startWorker(tr("Detecting multiple items on flatbed..."), [this, target, pageNumber, wsGen]() {
+        const QImage img(target.imagePath);
+        const QList<MultiItemDetection> detected =
+            img.isNull() ? QList<MultiItemDetection>()
+                         : PageEnhancer::detectMultiItemCropRects(img, target.rotation, target.dpi);
+
+        QMetaObject::invokeMethod(this, [this, targetId = target.id, pageNumber, detected, wsGen]() {
+            setBusyState(false);
+            if (m_shuttingDown.load() || wsGen != m_workspaceGeneration.load())
+                return;
+            const int curIdx = m_workspace.indexOfPageId(targetId);
+            if (curIdx < 0)
+                return;
+            if (detected.size() < 2) {
+                setStatus(tr("Fewer than 2 separate items detected on page %1.").arg(pageNumber));
+                return;
+            }
+            if (!m_workspace.splitPageIntoCroppedItems(curIdx, detected)) {
+                setStatus(tr("Unable to split page %1 into multiple items.").arg(pageNumber));
+                return;
+            }
+            m_pipelineArmed = true;
+            m_pipelineWasArmed = true;
+            notifyWorkspaceChanged(NotifyAllDoc);
+            const auto &allPages = m_workspace.pages();
+            for (int k = 0; k < detected.size() && curIdx + k < allPages.size(); ++k)
+                enqueueBackgroundWorkForPage(allPages.at(curIdx + k));
+            setStatus(tr("Split flatbed scan into %n pages.", "", detected.size()));
+        }, Qt::QueuedConnection);
+    });
+}
+
+void Backend::copyPageOcrText(int index) {
+    if (m_busy || index < 0 || index >= m_workspace.pageCount())
+        return;
+    clearMessages();
+
+    const PageItem target = m_workspace.pages().at(index);
+    const QString lang = m_settings.ocrLanguage.trimmed().isEmpty()
+                             ? Archiver::detectDefaultOcrLang()
+                             : m_settings.ocrLanguage.trimmed();
+    const QString cacheKey = AiNamer::pageOcrCacheKey(target, lang);
+    const QString cached = m_pageOcrCache.value(cacheKey);
+    const int pageNumber = index + 1;
+
+    if (!cached.isEmpty()) {
+        if (QClipboard *cb = QGuiApplication::clipboard())
+            cb->setText(cached);
+        setStatus(tr("Copied OCR text from page %1.").arg(pageNumber));
+        return;
+    }
+
+    const int wsGen = m_workspaceGeneration.load();
+    startWorker(tr("Extracting page text..."), [this, target, lang, cacheKey, pageNumber, wsGen]() {
+        QString err;
+        const QString text = AiNamer::extractPageText(target, lang, &err);
+        QMetaObject::invokeMethod(this, [this, text, err, cacheKey, pageNumber, wsGen]() {
+            setBusyState(false);
+            if (m_shuttingDown.load() || wsGen != m_workspaceGeneration.load())
+                return;
+            if (text.isEmpty()) {
+                setError(err.isEmpty() ? tr("No readable text found on page %1.").arg(pageNumber) : err);
+                return;
+            }
+            m_pageOcrCache.insert(cacheKey, text);
+            if (QClipboard *cb = QGuiApplication::clipboard())
+                cb->setText(text);
+            setStatus(tr("Copied OCR text from page %1 (%2 chars).").arg(pageNumber).arg(text.size()));
+        }, Qt::QueuedConnection);
+    });
+}
+
+void Backend::copyDocumentOcrText() {
+    if (m_busy || m_workspace.isEmpty())
+        return;
+    clearMessages();
+
+    const QList<DocRange> ranges = m_workspace.computeDocumentRanges();
+    const int docIdx = qBound(0, m_workspace.activeDocumentIndex(), ranges.size() - 1);
+    const DocRange targetRange = ranges.at(docIdx);
+    const QList<PageItem> pagesCopy = m_workspace.pages().mid(targetRange.startPage,
+                                                              targetRange.endPage - targetRange.startPage + 1);
+    const QString pdfCopy = (ranges.size() == 1) ? m_workspace.unmodifiedSourcePdf() : QString();
+    const QString langCopy = m_settings.ocrLanguage;
+    const QHash<QString, QString> cacheSnapshot = m_pageOcrCache;
+    const int wsGen = m_workspaceGeneration.load();
+
+    startWorker(tr("Extracting document text..."), [this, pagesCopy, pdfCopy, langCopy, cacheSnapshot, wsGen]() {
+        QHash<QString, QString> newCache;
+        const QStringList pageTexts = AiNamer::extractPagesTextParallel(pagesCopy, pdfCopy, langCopy,
+                                                                        &cacheSnapshot, &newCache);
+        QStringList nonEmpty;
+        for (const QString &t : pageTexts) {
+            const QString trimmed = t.trimmed();
+            if (!trimmed.isEmpty())
+                nonEmpty.append(trimmed);
+        }
+        const QString joined = nonEmpty.join(QStringLiteral("\n\n"));
+
+        QMetaObject::invokeMethod(this, [this, joined, newCache, wsGen]() {
+            for (auto it = newCache.cbegin(); it != newCache.cend(); ++it)
+                m_pageOcrCache.insert(it.key(), it.value());
+            setBusyState(false);
+            if (m_shuttingDown.load() || wsGen != m_workspaceGeneration.load())
+                return;
+            if (joined.isEmpty()) {
+                setError(tr("No readable text found in the current document."));
+                return;
+            }
+            if (QClipboard *cb = QGuiApplication::clipboard())
+                cb->setText(joined);
+            setStatus(tr("Copied document OCR text (%1 chars).").arg(joined.size()));
+        }, Qt::QueuedConnection);
+    });
+}
+
+void Backend::savePageImageAs(int index) {
+    if (m_busy || index < 0 || index >= m_workspace.pageCount())
+        return;
+    clearMessages();
+    QString base = previewFilename();
+    if (base.endsWith(QStringLiteral(".pdf"), Qt::CaseInsensitive))
+        base.chop(4);
+    const QString suggested = QStringLiteral("%1_p%2.png").arg(base).arg(index + 1);
+    m_saveImagePageIndex = index;
+    m_pickerPurpose = PickerPurpose::SavePageImageAs;
+    m_picker->pickSaveFile(tr("Save Page Image As"), suggested);
+}
+
+void Backend::savePageImageToPath(int pageIndex, const QString &targetPath) {
+    const QString clean = targetPath.trimmed();
+    if (clean.isEmpty() || m_busy || pageIndex < 0 || pageIndex >= m_workspace.pageCount())
+        return;
+
+    const PageItem target = m_workspace.pages().at(pageIndex);
+    const int wsGen = m_workspaceGeneration.load();
+    startWorker(tr("Exporting page image..."), [this, target, clean, wsGen]() {
+        QString error;
+        const bool ok = Archiver::exportPageImage(target, clean, &error);
+        QMetaObject::invokeMethod(this, [this, ok, clean, error, wsGen]() {
+            setBusyState(false);
+            if (m_shuttingDown.load() || wsGen != m_workspaceGeneration.load())
+                return;
+            if (!ok) {
+                setError(error);
+                return;
+            }
+            setStatus(tr("Saved page image to %1").arg(clean), clean);
+        }, Qt::QueuedConnection);
+    });
+}
+
 void Backend::removeBlankPages() {
     if (m_busy || m_workspace.isEmpty())
         return;
@@ -1238,6 +1962,7 @@ void Backend::clearDocument() {
     m_pipelineArmed = false;
 
     m_workspace.clear();
+    m_selectedSubfolder = m_settings.defaultSubfolder;
     m_pageOcrCache.clear();
     m_pagePreOcrPdfCache.clear();
     m_pagePixelSizeCache.clear();
@@ -1247,6 +1972,8 @@ void Backend::clearDocument() {
         emit duplexStateChanged();
     }
     setAiBusyState(false);
+    clearSessionStorage();
+    clearMessages();
     notifyWorkspaceChanged(NotifyAllDoc);
 }
 
@@ -1265,6 +1992,8 @@ void Backend::setDateText(const QString &date) {
     meta.dateEdited = true;
     emit namingChanged();
     emit documentsChanged();
+    if (m_workspace.hasUnsavedWork())
+        scheduleSessionSave();
 }
 
 void Backend::setSubject(const QString &subject) {
@@ -1274,6 +2003,8 @@ void Backend::setSubject(const QString &subject) {
     meta.title = subject;
     emit namingChanged();
     emit documentsChanged();
+    if (m_workspace.hasUnsavedWork())
+        scheduleSessionSave();
 }
 
 void Backend::setSender(const QString &sender) {
@@ -1283,6 +2014,22 @@ void Backend::setSender(const QString &sender) {
     meta.party = sender;
     emit namingChanged();
     emit documentsChanged();
+    if (m_workspace.hasUnsavedWork())
+        scheduleSessionSave();
+}
+
+void Backend::setPdfEncryptEnabled(bool enabled) {
+    if (m_pdfEncryptEnabled == enabled)
+        return;
+    m_pdfEncryptEnabled = enabled;
+    emit encryptionChanged();
+}
+
+void Backend::setPdfPassword(const QString &password) {
+    if (m_pdfPassword == password)
+        return;
+    m_pdfPassword = password;
+    emit encryptionChanged();
 }
 
 void Backend::resetDateToToday() {
@@ -1333,19 +2080,204 @@ void Backend::setSelectedSubfolder(const QString &subfolder) {
 
     DocMeta &meta = m_workspace.activeDocMeta();
     const QString currentEffective = Workspace::effectiveSubfolder(meta, m_selectedSubfolder);
-    if (currentEffective == subfolder && m_selectedSubfolder == subfolder)
+    if (currentEffective == subfolder && meta.hasCustomSubfolder)
         return;
 
-    if (documentCount() <= 1) {
-        m_selectedSubfolder = subfolder;
-        meta.subfolder = subfolder;
-        meta.hasCustomSubfolder = false;
-    } else {
-        meta.subfolder = subfolder;
-        meta.hasCustomSubfolder = true;
-    }
+    meta.subfolder = subfolder;
+    meta.hasCustomSubfolder = true;
     emit subfolderChanged();
     emit documentsChanged();
+    if (m_workspace.hasUnsavedWork())
+        scheduleSessionSave();
+}
+
+QString Backend::sessionDirPath() const {
+    if (m_customConfigDir)
+        return QDir(m_configDir).filePath(QStringLiteral("session"));
+    const QString cache = QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
+    if (!cache.trimmed().isEmpty())
+        return QDir(cache).filePath(QStringLiteral("session"));
+    return QDir(m_configDir).filePath(QStringLiteral("session"));
+}
+
+void Backend::loadRecoverableSessionInfo() {
+    m_hasRecoverableSession = false;
+    m_recoverablePageCount = 0;
+    m_recoverableTimestamp.clear();
+
+    const QString sessDir = sessionDirPath();
+    const QString jsonPath = QDir(sessDir).filePath(QStringLiteral("session.json"));
+    const QString pagesDir = QDir(sessDir).filePath(QStringLiteral("pages"));
+    QFile file(jsonPath);
+    if (!file.exists() || !file.open(QIODevice::ReadOnly)) {
+        emit recoverableSessionChanged();
+        return;
+    }
+
+    const QJsonDocument doc = QJsonDocument::fromJson(file.readAll());
+    if (!doc.isObject()) {
+        emit recoverableSessionChanged();
+        return;
+    }
+
+    Workspace probe;
+    if (probe.loadFromSessionJson(doc.object(), pagesDir)) {
+        m_hasRecoverableSession = true;
+        m_recoverablePageCount = probe.pageCount();
+        m_recoverableTimestamp = doc.object().value(QStringLiteral("timestamp")).toString();
+    }
+    emit recoverableSessionChanged();
+}
+
+void Backend::scheduleSessionSave() {
+    if (!m_shuttingDown.load())
+        m_sessionSaveTimer.start();
+}
+
+void Backend::saveSessionToDisk() {
+    m_sessionSaveTimer.stop();
+    if (!m_workspace.hasUnsavedWork() || m_workspace.isEmpty())
+        return;
+
+    const QString sessDir = sessionDirPath();
+    const QString pagesDir = QDir(sessDir).filePath(QStringLiteral("pages"));
+    QDir().mkpath(pagesDir);
+
+    QHash<int, QString> relFiles;
+    QSet<QString> keepNames;
+    for (const PageItem &p : m_workspace.pages()) {
+        if (p.imagePath.isEmpty() || !QFileInfo::exists(p.imagePath))
+            continue;
+        QString ext = QFileInfo(p.imagePath).suffix().toLower();
+        if (ext.isEmpty())
+            ext = QStringLiteral("png");
+        const QString fileName = QStringLiteral("page_%1.%2").arg(p.id).arg(ext);
+        const QString targetPath = QDir(pagesDir).filePath(fileName);
+        if (QFileInfo(p.imagePath).canonicalFilePath() != QFileInfo(targetPath).canonicalFilePath() &&
+            !QFileInfo::exists(targetPath)) {
+            if (!Archiver::copyFileAtomically(p.imagePath, targetPath, true, nullptr))
+                continue;
+        }
+        relFiles.insert(p.id, fileName);
+        keepNames.insert(fileName);
+    }
+
+    if (relFiles.isEmpty())
+        return;
+
+    const QStringList existingPages = QDir(pagesDir).entryList(QDir::Files | QDir::NoDotAndDotDot);
+    for (const QString &f : existingPages) {
+        if (!keepNames.contains(f))
+            QFile::remove(QDir(pagesDir).filePath(f));
+    }
+
+    const QJsonObject payload = m_workspace.toSessionJson(relFiles, m_selectedSubfolder);
+    const QString jsonPath = QDir(sessDir).filePath(QStringLiteral("session.json"));
+    const QString tmpPath = jsonPath + QStringLiteral(".%1.tmp").arg(QDateTime::currentMSecsSinceEpoch());
+    QFile out(tmpPath);
+    if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate))
+        return;
+    const QByteArray bytes = QJsonDocument(payload).toJson(QJsonDocument::Compact);
+    if (out.write(bytes) != bytes.size() || !out.flush()) {
+        out.close();
+        QFile::remove(tmpPath);
+        return;
+    }
+    out.close();
+    QFile::remove(jsonPath);
+    if (!QFile::rename(tmpPath, jsonPath))
+        QFile::remove(tmpPath);
+
+    if (m_hasRecoverableSession) {
+        m_hasRecoverableSession = false;
+        m_recoverablePageCount = 0;
+        m_recoverableTimestamp.clear();
+        emit recoverableSessionChanged();
+    }
+}
+
+void Backend::clearSessionStorage() {
+    m_sessionSaveTimer.stop();
+    QDir(sessionDirPath()).removeRecursively();
+    if (m_hasRecoverableSession) {
+        m_hasRecoverableSession = false;
+        m_recoverablePageCount = 0;
+        m_recoverableTimestamp.clear();
+        emit recoverableSessionChanged();
+    }
+}
+
+void Backend::restoreRecoverableSession() {
+    if (m_busy || !m_workspace.isEmpty())
+        return;
+
+    const QString sessDir = sessionDirPath();
+    const QString jsonPath = QDir(sessDir).filePath(QStringLiteral("session.json"));
+    const QString pagesDir = QDir(sessDir).filePath(QStringLiteral("pages"));
+    QFile file(jsonPath);
+    if (!file.open(QIODevice::ReadOnly)) {
+        clearSessionStorage();
+        return;
+    }
+
+    const QJsonDocument doc = QJsonDocument::fromJson(file.readAll());
+    file.close();
+    if (!doc.isObject()) {
+        clearSessionStorage();
+        return;
+    }
+
+    const QString restoredDir =
+        m_workDir.path() + QStringLiteral("/restored_%1").arg(QDateTime::currentMSecsSinceEpoch());
+    QDir().mkpath(restoredDir);
+    const QStringList cachedPages = QDir(pagesDir).entryList(QDir::Files | QDir::NoDotAndDotDot);
+    for (const QString &f : cachedPages) {
+        if (!Archiver::copyFileAtomically(QDir(pagesDir).filePath(f), QDir(restoredDir).filePath(f), true, nullptr)) {
+            QDir(restoredDir).removeRecursively();
+            clearSessionStorage();
+            return;
+        }
+    }
+
+    QString restoredSubfolder;
+    if (!m_workspace.loadFromSessionJson(doc.object(), restoredDir, &restoredSubfolder)) {
+        QDir(restoredDir).removeRecursively();
+        clearSessionStorage();
+        return;
+    }
+
+    m_selectedSubfolder = restoredSubfolder;
+    m_hasRecoverableSession = false;
+    m_recoverablePageCount = 0;
+    m_recoverableTimestamp.clear();
+    emit recoverableSessionChanged();
+
+    m_pageOcrCache.clear();
+    m_pagePreOcrPdfCache.clear();
+    m_pagePixelSizeCache.clear();
+    m_pipelineArmed = true;
+    m_pipelineWasArmed = true;
+    notifyWorkspaceChanged(NotifyAllDoc | NotifyDuplex);
+    enqueueBackgroundWorkForAllPages();
+    setStatus(tr("Restored %n unarchived page(s) from previous session.", "", m_workspace.pageCount()));
+}
+
+void Backend::discardRecoverableSession() {
+    clearSessionStorage();
+}
+
+void Backend::discardUnsavedSession() {
+    m_workspace.setArchivedCleanly(true);
+    clearSessionStorage();
+    emit documentStateChanged();
+}
+
+void Backend::saveSessionNowForTesting() {
+    saveSessionToDisk();
+}
+
+void Backend::checkRecoverableSessionForTesting() {
+    loadRecoverableSessionInfo();
 }
 
 void Backend::pickArchiveFolder() {
@@ -1355,6 +2287,17 @@ void Backend::pickArchiveFolder() {
 }
 
 void Backend::finalizeSettingsUpdate() {
+    clearProfileIf(m_settings, [&](const ScanProfile &active) {
+        const QString ae = active.enhanceMode.trimmed();
+        const bool enhMismatch =
+            !ae.isEmpty() &&
+            PageEnhancer::normalizeEnhanceMode(ae) !=
+                PageEnhancer::normalizeEnhanceMode(m_settings.defaultEnhanceMode);
+        return (active.autoDeskew >= 0 && (active.autoDeskew != 0) != m_settings.autoDeskew) ||
+               (active.autoCrop >= 0 && (active.autoCrop != 0) != m_settings.autoCrop) ||
+               (active.skipBlankPages >= 0 && (active.skipBlankPages != 0) != m_settings.skipBlankPages) ||
+               enhMismatch;
+    });
     m_selectedSubfolder = m_settings.defaultSubfolder;
     persistSettings();
     emit settingsChanged();
@@ -1433,7 +2376,7 @@ void Backend::refreshSubfolders() {
 void Backend::createSubfolder(const QString &name) {
     if (m_busy)
         return;
-    const QString cleanName = Archiver::sanitizeSegment(name);
+    const QString cleanName = Archiver::sanitizeSubfolderPath(name);
     if (cleanName.isEmpty()) {
         setError(tr("Folder name cannot be empty."));
         return;
@@ -1636,8 +2579,8 @@ QString Backend::preOcrCacheKey(const PageItem &page, const OcrOptions &opts) {
 QString Backend::preOcrCacheKey(const PageItem &page, const QString &ocrLang, bool ocrClean) {
     OcrOptions opts;
     opts.language = ocrLang;
-    opts.autoRotate = true;
-    opts.deskew = std::abs(PageEnhancer::clampFineAngle(page.fineAngle)) < 0.05;
+    opts.autoRotate = false;
+    opts.deskew = false;
     opts.cleanMode = ocrClean ? QStringLiteral("ocr") : QStringLiteral("off");
     opts.optimizeLevel = 1;
     return Archiver::preOcrCacheKey(page, opts);
@@ -1753,6 +2696,8 @@ void Backend::pumpAnalyzeQueue() {
                         }
 
                         bool modified = false;
+                        if (task.checkSkew)
+                            m_workspace.pagesMutable()[idx].autoDeskewChecked = true;
                         const double minSkew = task.checkCrop ? 0.2 : 0.3;
                         if ((task.checkSkew || task.checkCrop) && std::abs(res.skewAngle) >= minSkew &&
                             std::abs(m_workspace.pages().at(idx).fineAngle) < 0.05) {
@@ -1967,6 +2912,70 @@ void Backend::scheduleBackgroundAiPrefetch() {
     runAiNamingForActiveDoc(true);
 }
 
+bool Backend::applyAiSuggestionToAnchor(int anchorPageId, const AiSuggestion &suggestion, bool automatic) {
+    const QList<DocRange> curRanges = m_workspace.computeDocumentRanges();
+    const bool anchorValid = std::any_of(curRanges.cbegin(), curRanges.cend(),
+                                         [&](const DocRange &r) { return r.anchorPageId == anchorPageId; });
+    if (!anchorValid)
+        return false;
+
+    const int prevSel = m_workspace.selectedPageIndex();
+    const bool isSelectedAnchor = (m_workspace.activeDocAnchorId() == anchorPageId);
+    DocMeta updated = m_workspace.metaForAnchor(anchorPageId);
+    bool filledAny = false;
+    bool subfolderUpdated = false;
+    auto maybeSet = [&](QString &field, const QString &val, bool guardEmpty, bool editedGuard = false) {
+        if (val.isEmpty())
+            return;
+        if (automatic && (editedGuard || (guardEmpty && !field.trimmed().isEmpty())))
+            return;
+        field = val;
+        filledAny = true;
+    };
+    maybeSet(updated.date, suggestion.date, false, updated.dateEdited);
+    maybeSet(updated.title, suggestion.title, true);
+    maybeSet(updated.party, suggestion.party, true);
+
+    const bool userCustomizedSubfolder =
+        updated.hasCustomSubfolder ||
+        (m_selectedSubfolder.trimmed() != m_settings.defaultSubfolder.trimmed());
+    if (!suggestion.subfolder.isEmpty() && (!automatic || !userCustomizedSubfolder)) {
+        updated.subfolder = suggestion.subfolder;
+        updated.hasCustomSubfolder = true;
+        subfolderUpdated = true;
+        filledAny = true;
+    }
+
+    if (!filledAny)
+        return false;
+
+    const auto &pages = m_workspace.pages();
+    for (const DocRange &r : curRanges) {
+        if (r.anchorPageId == anchorPageId && r.startPage < pages.size()) {
+            m_workspace.setSelectedPageIndex(r.startPage);
+            DocMeta &targetMeta = m_workspace.activeDocMeta();
+            targetMeta.date = updated.date;
+            targetMeta.title = updated.title;
+            targetMeta.party = updated.party;
+            if (subfolderUpdated) {
+                targetMeta.subfolder = updated.subfolder;
+                targetMeta.hasCustomSubfolder = updated.hasCustomSubfolder;
+            }
+            break;
+        }
+    }
+    m_workspace.setSelectedPageIndex(prevSel);
+    if (isSelectedAnchor) {
+        emit namingChanged();
+        if (subfolderUpdated)
+            emit subfolderChanged();
+    }
+    emit documentsChanged();
+    if (m_workspace.hasUnsavedWork())
+        scheduleSessionSave();
+    return true;
+}
+
 void Backend::runAiNamingForActiveDoc(bool automatic) {
     const QList<DocRange> ranges = m_workspace.computeDocumentRanges();
     if (ranges.isEmpty())
@@ -1980,10 +2989,14 @@ void Backend::runAiNamingForActiveDoc(bool automatic) {
     const QString langCopy = m_settings.ocrLanguage;
     const AiConfig cfg{m_settings.aiProvider, m_settings.aiEndpoint, m_settings.aiModel, m_settings.aiApiKey};
     const QHash<QString, QString> cacheSnapshot = m_pageOcrCache;
+    const QStringList subfoldersSnapshot = m_subfolders;
+    const QStringList recentSendersSnapshot = m_settings.recentSenders;
+    const QString destCopy = m_settings.archiveDestination;
     const int anchorPageId = targetRange.anchorPageId;
 
     startAiWorker(automatic ? tr("Auto-reading title and party...") : tr("Reading text for AI naming..."),
-                  [this, pagesCopy, pdfCopy, langCopy, cfg, cacheSnapshot, anchorPageId, automatic](int gen) {
+                  [this, pagesCopy, pdfCopy, langCopy, cfg, cacheSnapshot, subfoldersSnapshot, recentSendersSnapshot,
+                   destCopy, anchorPageId, automatic](int gen) {
         QString error;
         QHash<QString, QString> newCache;
         const QString docText = AiNamer::extractDocumentText(pagesCopy, pdfCopy, langCopy, &error,
@@ -2009,12 +3022,27 @@ void Backend::runAiNamingForActiveDoc(bool automatic) {
             }, Qt::QueuedConnection);
         }
 
-        AiSuggestion suggestion;
-        const bool ok = AiNamer::suggestMetadata(docText, cfg, &suggestion, &error);
+        QStringList effectiveSubfolders = subfoldersSnapshot;
+        bool discoveredLocalSubfolders = false;
+        if (effectiveSubfolders.isEmpty() && !destCopy.trimmed().isEmpty() && !Archiver::isSmbDestination(destCopy)) {
+            effectiveSubfolders = Archiver::listSubfolders(destCopy, nullptr, nullptr);
+            discoveredLocalSubfolders = !effectiveSubfolders.isEmpty();
+        }
 
-        QMetaObject::invokeMethod(this, [this, gen, ok, suggestion, error, anchorPageId, automatic, newCache]() {
+        AiSuggestion suggestion;
+        const bool ok = AiNamer::suggestMetadata(docText, cfg, &suggestion, &error,
+                                                 effectiveSubfolders, recentSendersSnapshot);
+
+        QMetaObject::invokeMethod(this, [this, gen, ok, suggestion, error, anchorPageId, automatic, newCache,
+                                         destCopy, effectiveSubfolders, discoveredLocalSubfolders]() {
             for (auto it = newCache.cbegin(); it != newCache.cend(); ++it)
                 m_pageOcrCache.insert(it.key(), it.value());
+
+            if (discoveredLocalSubfolders && m_subfolders.isEmpty() &&
+                destCopy == m_settings.archiveDestination && !effectiveSubfolders.isEmpty()) {
+                m_subfolders = effectiveSubfolders;
+                emit subfoldersChanged();
+            }
 
             if (gen != m_aiGeneration.load())
                 return;
@@ -2026,48 +3054,9 @@ void Backend::runAiNamingForActiveDoc(bool automatic) {
                 return;
             }
 
-            const QList<DocRange> curRanges = m_workspace.computeDocumentRanges();
-            const bool anchorValid = std::any_of(curRanges.cbegin(), curRanges.cend(),
-                                                 [&](const DocRange &r) { return r.anchorPageId == anchorPageId; });
-            if (!anchorValid)
-                return;
-
-            const int prevSel = m_workspace.selectedPageIndex();
-            const bool isSelectedAnchor = (m_workspace.activeDocAnchorId() == anchorPageId);
-            DocMeta updated = m_workspace.metaForAnchor(anchorPageId);
-            bool filledAny = false;
-            auto maybeSet = [&](QString &field, const QString &val, bool guardEmpty, bool editedGuard = false) {
-                if (val.isEmpty())
-                    return;
-                if (automatic && (editedGuard || (guardEmpty && !field.trimmed().isEmpty())))
-                    return;
-                field = val;
-                filledAny = true;
-            };
-            maybeSet(updated.date, suggestion.date, false, updated.dateEdited);
-            maybeSet(updated.title, suggestion.title, true);
-            maybeSet(updated.party, suggestion.party, true);
-
-            if (filledAny) {
-                // Temporarily direct updates via the target doc's first page only if needed;
-                // select target briefly without changing user selection or lookup via anchor.
-                const auto &pages = m_workspace.pages();
-                for (const DocRange &r : curRanges) {
-                    if (r.anchorPageId == anchorPageId && r.startPage < pages.size()) {
-                        m_workspace.setSelectedPageIndex(r.startPage);
-                        DocMeta &targetMeta = m_workspace.activeDocMeta();
-                        targetMeta.date = updated.date;
-                        targetMeta.title = updated.title;
-                        targetMeta.party = updated.party;
-                        break;
-                    }
-                }
-                m_workspace.setSelectedPageIndex(prevSel);
-                if (isSelectedAnchor)
-                    emit namingChanged();
-                emit documentsChanged();
-                if (!automatic || m_errorMessage.isEmpty())
-                    setStatus(tr("AI filled details via %1").arg(suggestion.usedProvider));
+            if (applyAiSuggestionToAnchor(anchorPageId, suggestion, automatic) &&
+                (!automatic || m_errorMessage.isEmpty())) {
+                setStatus(tr("AI filled details via %1").arg(suggestion.usedProvider));
             }
         }, Qt::QueuedConnection);
     });
@@ -2109,9 +3098,13 @@ void Backend::autoSplitWithAi() {
     const QString langCopy = m_settings.ocrLanguage;
     const AiConfig cfg{m_settings.aiProvider, m_settings.aiEndpoint, m_settings.aiModel, m_settings.aiApiKey};
     const QHash<QString, QString> cacheSnapshot = m_pageOcrCache;
+    const QStringList subfoldersSnapshot = m_subfolders;
+    const QStringList recentSendersSnapshot = m_settings.recentSenders;
+    const QString destCopy = m_settings.archiveDestination;
 
     startAiWorker(tr("Reading pages in parallel for AI split..."),
-                  [this, pagesCopy, pageIds, pdfCopy, langCopy, cfg, cacheSnapshot](int gen) {
+                  [this, pagesCopy, pageIds, pdfCopy, langCopy, cfg, cacheSnapshot, subfoldersSnapshot,
+                   recentSendersSnapshot, destCopy](int gen) {
         QHash<QString, QString> newCache;
         const QStringList pageTexts = AiNamer::extractPagesTextParallel(pagesCopy, pdfCopy, langCopy,
                                                                         &cacheSnapshot, &newCache);
@@ -2139,13 +3132,28 @@ void Backend::autoSplitWithAi() {
             }, Qt::QueuedConnection);
         }
 
+        QStringList effectiveSubfolders = subfoldersSnapshot;
+        bool discoveredLocalSubfolders = false;
+        if (effectiveSubfolders.isEmpty() && !destCopy.trimmed().isEmpty() && !Archiver::isSmbDestination(destCopy)) {
+            effectiveSubfolders = Archiver::listSubfolders(destCopy, nullptr, nullptr);
+            discoveredLocalSubfolders = !effectiveSubfolders.isEmpty();
+        }
+
         QList<AiDocSplit> splits;
         QString usedProvider, error;
-        const bool ok = AiNamer::suggestDocumentSplits(pageTexts, cfg, &splits, &usedProvider, &error);
+        const bool ok = AiNamer::suggestDocumentSplits(pageTexts, cfg, &splits, &usedProvider, &error,
+                                                       effectiveSubfolders, recentSendersSnapshot);
 
-        QMetaObject::invokeMethod(this, [this, gen, ok, splits, usedProvider, error, pageIds, newCache]() {
+        QMetaObject::invokeMethod(this, [this, gen, ok, splits, usedProvider, error, pageIds, newCache,
+                                         destCopy, effectiveSubfolders, discoveredLocalSubfolders]() {
             for (auto it = newCache.cbegin(); it != newCache.cend(); ++it)
                 m_pageOcrCache.insert(it.key(), it.value());
+
+            if (discoveredLocalSubfolders && m_subfolders.isEmpty() &&
+                destCopy == m_settings.archiveDestination && !effectiveSubfolders.isEmpty()) {
+                m_subfolders = effectiveSubfolders;
+                emit subfoldersChanged();
+            }
 
             if (gen != m_aiGeneration.load())
                 return;
@@ -2183,6 +3191,29 @@ void Backend::recordRecentSender(const QString &senderName) {
     emit settingsChanged();
 }
 
+void Backend::removeRecentSender(const QString &senderName) {
+    if (!m_settings.removeRecentSender(senderName))
+        return;
+    persistSettings();
+    emit settingsChanged();
+}
+
+void Backend::clearRecentSenders() {
+    if (!m_settings.clearRecentSenders())
+        return;
+    persistSettings();
+    emit settingsChanged();
+}
+
+PdfMetadata Backend::metadataForDocMeta(const DocMeta &meta) const {
+    PdfMetadata pm;
+    pm.title = meta.title.trimmed();
+    pm.author = meta.party.trimmed();
+    pm.subject = meta.title.trimmed();
+    pm.creationDate = meta.date.trimmed();
+    return pm;
+}
+
 Backend::ArchiveJobItem Backend::buildActiveArchiveJob(bool includeDestination) const {
     const QList<DocRange> ranges = m_workspace.computeDocumentRanges();
     const int docIdx = qBound(0, m_workspace.activeDocumentIndex(), ranges.size() - 1);
@@ -2199,6 +3230,7 @@ Backend::ArchiveJobItem Backend::buildActiveArchiveJob(bool includeDestination) 
     }
     job.filename = Archiver::formatFilename(m_settings.namingTemplate, meta.date, meta.title, meta.party);
     job.sender = meta.party;
+    job.pdfMeta = metadataForDocMeta(meta);
     return job;
 }
 
@@ -2282,6 +3314,11 @@ void Backend::runSingleDocumentExport(ExportMode mode, const QString &saveTarget
     if (m_busy || m_workspace.isEmpty())
         return;
 
+    if (m_pdfEncryptEnabled && m_pdfPassword.isEmpty()) {
+        setError(tr("Enter a password to encrypt the PDF, or disable PDF encryption."));
+        return;
+    }
+
     clearMessages();
 
     const int docCount = documentCount();
@@ -2292,10 +3329,11 @@ void Backend::runSingleDocumentExport(ExportMode mode, const QString &saveTarget
     const QHash<QString, QString> preOcrCache = m_pagePreOcrPdfCache;
     const QString workPath = m_workDir.path();
     const QString cleanTarget = saveTargetPath.trimmed();
+    const QString passwordCopy = m_pdfEncryptEnabled ? m_pdfPassword : QString();
 
     m_archiving = true;
     startWorker(tr("Preparing PDF..."),
-                [this, mode, job, removeAfterArchive, doOcr, baseOcrOpts, preOcrCache, workPath, cleanTarget]() {
+                [this, mode, job, removeAfterArchive, doOcr, baseOcrOpts, preOcrCache, workPath, cleanTarget, passwordCopy]() {
         QString error;
         bool authNeeded = false;
 
@@ -2322,7 +3360,7 @@ void Backend::runSingleDocumentExport(ExportMode mode, const QString &saveTarget
                     setBusyState(true, stageMsg);
                 }, Qt::QueuedConnection);
             },
-            &builtPdf, &builtIsTemp, &error);
+            &builtPdf, &builtIsTemp, &error, job.pdfMeta, passwordCopy);
 
         QString resultLocation;
         QString localCopy;
@@ -2401,6 +3439,7 @@ void Backend::runSingleDocumentExport(ExportMode mode, const QString &saveTarget
                         m_duplexFrontCount = 0;
                         emit duplexStateChanged();
                     }
+                    clearSessionStorage();
                     emit documentStateChanged();
                     setStatus(tr("Archived to %1").arg(resultLocation), resultLocation);
                 }
@@ -2426,6 +3465,10 @@ void Backend::saveDocumentPdfAs() {
         return;
     if (m_workspace.isEmpty()) {
         setError(tr("Scan or import at least one page before saving."));
+        return;
+    }
+    if (m_pdfEncryptEnabled && m_pdfPassword.isEmpty()) {
+        setError(tr("Enter a password to encrypt the PDF, or disable PDF encryption."));
         return;
     }
 
@@ -2457,6 +3500,10 @@ void Backend::archiveAllDocuments() {
         setError(tr("Scan or import at least one page before archiving."));
         return;
     }
+    if (m_pdfEncryptEnabled && m_pdfPassword.isEmpty()) {
+        setError(tr("Enter a password to encrypt the PDF, or disable PDF encryption."));
+        return;
+    }
 
     const QList<DocRange> ranges = m_workspace.computeDocumentRanges();
     if (ranges.size() <= 1) {
@@ -2478,6 +3525,7 @@ void Backend::archiveAllDocuments() {
                                                 Workspace::effectiveSubfolder(meta, m_selectedSubfolder));
         job.filename = Archiver::formatFilename(m_settings.namingTemplate, meta.date, meta.title, meta.party);
         job.sender = meta.party;
+        job.pdfMeta = metadataForDocMeta(meta);
         jobs.append(job);
     }
 
@@ -2485,10 +3533,11 @@ void Backend::archiveAllDocuments() {
     const OcrOptions baseOcrOpts = m_settings.baseOcrOptions(0);
     const QHash<QString, QString> preOcrCache = m_pagePreOcrPdfCache;
     const QString workPath = m_workDir.path();
+    const QString passwordCopy = m_pdfEncryptEnabled ? m_pdfPassword : QString();
 
     m_archiving = true;
     startWorker(tr("Preparing %1 documents...").arg(jobs.size()),
-                [this, jobs, doOcr, baseOcrOpts, preOcrCache, workPath]() {
+                [this, jobs, doOcr, baseOcrOpts, preOcrCache, workPath, passwordCopy]() {
         QString error;
         bool authNeeded = false;
 
@@ -2537,7 +3586,7 @@ void Backend::archiveAllDocuments() {
                             setBusyState(true, tr("Document %1/%2: %3").arg(docNum).arg(totalDocs).arg(stageMsg));
                         }, Qt::QueuedConnection);
                     },
-                    &uploadPdf, &uploadIsTemp, &error)) {
+                    &uploadPdf, &uploadIsTemp, &error, job.pdfMeta, passwordCopy)) {
                 failedDocNumber = docNum;
                 break;
             }
@@ -2606,6 +3655,7 @@ void Backend::archiveAllDocuments() {
                 m_duplexFrontCount = 0;
                 emit duplexStateChanged();
             }
+            clearSessionStorage();
             emit documentStateChanged();
 
             const QString lastLoc = archivedLocations.last();
@@ -2614,7 +3664,7 @@ void Backend::archiveAllDocuments() {
                                           : QFileInfo(lastLoc).absolutePath();
             setStatus(tr("Archived %n PDFs to %1", "", archivedLocations.size())
                           .arg(Archiver::displayDestination(folderLoc)),
-                      lastLoc);
+                      lastLoc, archivedLocations);
             emit archiveSucceeded(lastLoc);
             pumpPreOcrQueue();
         }, Qt::QueuedConnection);
@@ -2624,16 +3674,28 @@ void Backend::archiveAllDocuments() {
 void Backend::openLastArchived() {
     if (m_lastArchivedLocation.isEmpty())
         return;
-    QString folder = m_lastArchivedLocation;
-    if (!Archiver::isSmbDestination(folder)) {
-        folder = QFileInfo(folder).absolutePath();
-    } else {
-        const int slash = folder.lastIndexOf(QLatin1Char('/'));
-        if (slash > 6)
-            folder = folder.left(slash);
+    const QStringList targets = m_lastArchivedBatchLocations.isEmpty()
+                                    ? QStringList{m_lastArchivedLocation}
+                                    : m_lastArchivedBatchLocations;
+    QString error;
+    if (!Archiver::revealInFileManager(targets, &error))
+        setError(error);
+}
+
+void Backend::openLastArchivedFile() {
+    QString target;
+    if (!m_lastArchivedLocation.isEmpty()) {
+        if (Archiver::isSmbDestination(m_lastArchivedLocation) || QFileInfo::exists(m_lastArchivedLocation))
+            target = m_lastArchivedLocation;
+    }
+    if (target.isEmpty() && !m_lastExportedPdfPath.isEmpty() && QFileInfo::exists(m_lastExportedPdfPath))
+        target = m_lastExportedPdfPath;
+    if (target.isEmpty()) {
+        setError(tr("Archived file was not found."));
+        return;
     }
     QString error;
-    if (!Archiver::openLocation(folder, &error))
+    if (!Archiver::openLocation(target, &error))
         setError(error);
 }
 
@@ -2675,12 +3737,17 @@ void Backend::setError(const QString &message, bool authNeeded) {
     emit statusChanged();
 }
 
-void Backend::setStatus(const QString &message, const QString &archivedLocation) {
+void Backend::setStatus(const QString &message, const QString &archivedLocation,
+                        const QStringList &archivedBatchLocations) {
     m_errorMessage.clear();
     m_smbAuthNeeded = false;
     m_statusMessage = message;
-    if (!archivedLocation.isEmpty())
+    if (!archivedLocation.isEmpty()) {
         m_lastArchivedLocation = archivedLocation;
+        m_lastArchivedBatchLocations = archivedBatchLocations.isEmpty()
+                                           ? QStringList{archivedLocation}
+                                           : archivedBatchLocations;
+    }
     emit statusChanged();
 }
 

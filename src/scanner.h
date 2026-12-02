@@ -18,6 +18,8 @@ struct ScannerOptions {
     QString flatbedOption = QStringLiteral("Flatbed");
     bool hasAdf = false;
     QString adfOption = QStringLiteral("ADF");
+    bool hasHardwareDuplex = false;
+    QString adfDuplexOption;
     bool supportsColor = true;
     QString colorOption = QStringLiteral("Color");
     bool supportsGray = true;

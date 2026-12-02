@@ -69,14 +69,82 @@ bool runTextProcess(const QString &program, const QStringList &args, const QByte
     return proc.exitStatus() == QProcess::NormalExit && proc.exitCode() == 0;
 }
 
-QString buildPrompt(const QString &docText) {
+QString subfolderPromptBlock(const QStringList &availableSubfolders) {
+    QStringList clean;
+    clean.reserve(qMin(200, availableSubfolders.size()));
+    for (const QString &f : availableSubfolders) {
+        const QString t = f.trimmed();
+        if (!t.isEmpty() && !clean.contains(t)) {
+            clean.append(t);
+            if (clean.size() >= 200)
+                break;
+        }
+    }
+    if (clean.isEmpty())
+        return {};
+    return QStringLiteral("\nAvailable archive folders (exact relative paths):\n- %1\n")
+        .arg(clean.join(QStringLiteral("\n- ")));
+}
+
+QString subfolderFieldPrompt(const QString &indent) {
+    return QStringLiteral(",\n%1\"subfolder\": \"exact relative folder path from Available archive folders that best fits this document, else empty string\"")
+        .arg(indent);
+}
+
+QString subfolderRoutingRules() {
+    return QStringLiteral(
+        "\n- For subfolder, choose the single MOST APPROPRIATE exact path from Available archive folders when confident; otherwise return empty string."
+        "\n- Prefer a deeper child folder (e.g. \"Medical/Dental\" or \"Taxes/2025\") ONLY when the document specifically matches that child's topic, party, or year."
+        "\n- Do NOT force a document into an ill-fitting leaf folder: if it fits a broader category (e.g. \"Medical\" or \"Taxes\") without clearly matching any child folder, choose that parent folder instead."
+        "\n- Never invent folder paths that are not listed in Available archive folders.");
+}
+
+QString recentPartiesPromptBlock(const QStringList &knownParties) {
+    QStringList clean;
+    clean.reserve(qMin(20, knownParties.size()));
+    for (const QString &raw : knownParties) {
+        const QString sanitized = raw.simplified();
+        if (sanitized.isEmpty())
+            continue;
+        const bool seen = std::any_of(clean.cbegin(), clean.cend(), [&](const QString &existing) {
+            return existing.compare(sanitized, Qt::CaseInsensitive) == 0;
+        });
+        if (!seen) {
+            clean.append(sanitized);
+            if (clean.size() >= 20)
+                break;
+        }
+    }
+    if (clean.isEmpty())
+        return {};
+    return QStringLiteral(
+        "\nPreviously used party names (reuse exact spelling ONLY when the document is from that same organization or person):\n- %1\n")
+        .arg(clean.join(QStringLiteral("\n- ")));
+}
+
+QString recentPartiesRule() {
+    return QStringLiteral(
+        "\n- If the document is clearly from one of the Previously used party names (including abbreviations, variants, or branch names), "
+        "reuse that exact spelling verbatim; otherwise extract the new party name normally and never force an unrelated name from the list.");
+}
+
+} // namespace
+
+QString AiNamer::buildMetadataPrompt(const QString &docText, const QStringList &availableSubfolders,
+                                     const QStringList &knownParties) {
+    const QString folderBlock = subfolderPromptBlock(availableSubfolders);
+    const QString folderField = folderBlock.isEmpty() ? QString() : subfolderFieldPrompt(QStringLiteral("  "));
+    const QString folderRule = folderBlock.isEmpty() ? QString() : subfolderRoutingRules();
+    const QString partyBlock = recentPartiesPromptBlock(knownParties);
+    const QString partyRule = partyBlock.isEmpty() ? QString() : recentPartiesRule();
+    const QString contextBlocks = partyBlock + folderBlock;
     return QStringLiteral(
                "Extract filing metadata from the scanned letter or contract text below.\n"
                "Return ONLY a single JSON object with these exact keys:\n"
                "{\n"
                "  \"date\": \"YYYY-MM-DD or empty string if unclear\",\n"
                "  \"title\": \"concise 2-5 word document title in the document's primary language\",\n"
-               "  \"party\": \"short brand or organization name (1-3 words, no legal suffixes) in the document's primary language\"\n"
+               "  \"party\": \"short brand or organization name (1-3 words, no legal suffixes) in the document's primary language\"%1\n"
                "}\n"
                "Rules:\n"
                "- No markdown code fences, no explanation, no file extension, no underscores.\n"
@@ -84,12 +152,13 @@ QString buildPrompt(const QString &docText) {
                "- Keep title concise without repeating the party name or date.\n"
                "- For party, use the short common/brand name without legal suffixes, branch names, or addresses "
                "(e.g. \"Charles Schwab & Co., Inc.\" -> \"Charles Schwab\", \"JPMorgan Chase Bank, N.A.\" -> \"Chase\", "
-               "\"招商银行股份有限公司北京分行\" -> \"招商银行\").\n\n"
-               "Document text:\n---\n%1\n---")
-        .arg(docText.left(3000));
+               "\"招商银行股份有限公司北京分行\" -> \"招商银行\").%2%3\n%4\n"
+               "Document text:\n---\n%5\n---")
+        .arg(folderField, partyRule, folderRule, contextBlocks, docText.left(3000));
 }
 
-QString buildSplitPrompt(const QStringList &pageTexts) {
+QString AiNamer::buildSplitPrompt(const QStringList &pageTexts, const QStringList &availableSubfolders,
+                                  const QStringList &knownParties) {
     QStringList blocks;
     const int limit = qMin(pageTexts.size(), 30);
     for (int i = 0; i < limit; ++i) {
@@ -98,6 +167,13 @@ QString buildSplitPrompt(const QStringList &pageTexts) {
                           .arg(i + 1)
                           .arg(txt.isEmpty() ? QStringLiteral("(blank or unreadable page)") : txt));
     }
+
+    const QString folderBlock = subfolderPromptBlock(availableSubfolders);
+    const QString folderField = folderBlock.isEmpty() ? QString() : subfolderFieldPrompt(QStringLiteral("      "));
+    const QString folderRule = folderBlock.isEmpty() ? QString() : subfolderRoutingRules();
+    const QString partyBlock = recentPartiesPromptBlock(knownParties);
+    const QString partyRule = partyBlock.isEmpty() ? QString() : recentPartiesRule();
+    const QString contextBlocks = partyBlock + folderBlock;
 
     return QStringLiteral(
                "You are given OCR text previews from %1 scanned pages stacked together.\n"
@@ -110,7 +186,7 @@ QString buildSplitPrompt(const QStringList &pageTexts) {
                "      \"start_page\": 1,\n"
                "      \"date\": \"YYYY-MM-DD or empty string if unclear\",\n"
                "      \"title\": \"concise 2-5 word document title in that document's primary language\",\n"
-               "      \"party\": \"short brand or organization name (1-3 words, no legal suffixes) in that document's primary language\"\n"
+               "      \"party\": \"short brand or organization name (1-3 words, no legal suffixes) in that document's primary language\"%2\n"
                "    }\n"
                "  ]\n"
                "}\n"
@@ -118,12 +194,14 @@ QString buildSplitPrompt(const QStringList &pageTexts) {
                "- Always start with start_page 1, strictly increasing.\n"
                "- Keep continuation pages in the same document when unsure.\n"
                "- For party, use the short common/brand name without legal suffixes, branch names, or addresses "
-               "(e.g. \"Charles Schwab & Co., Inc.\" -> \"Charles Schwab\", \"JPMorgan Chase Bank, N.A.\" -> \"Chase\").\n"
-               "- No markdown code fences, no explanation, no file extension, no underscores.\n\n"
-               "%2")
+               "(e.g. \"Charles Schwab & Co., Inc.\" -> \"Charles Schwab\", \"JPMorgan Chase Bank, N.A.\" -> \"Chase\").%3%4\n"
+               "- No markdown code fences, no explanation, no file extension, no underscores.\n%5\n"
+               "%6")
         .arg(limit)
-        .arg(blocks.join(QStringLiteral("\n\n")));
+        .arg(folderField, partyRule, folderRule, contextBlocks, blocks.join(QStringLiteral("\n\n")));
 }
+
+namespace {
 
 QString normalizeChatCompletionsUrl(const QString &rawEndpoint) {
     QString base = rawEndpoint.trimmed();
@@ -621,12 +699,17 @@ bool extractSuggestionFromObject(const QJsonObject &obj, AiSuggestion *out) {
         party = obj.value(QStringLiteral("sender")).toString();
     party = AiNamer::shortenPartyName(party);
 
+    QString subfolder = obj.value(QStringLiteral("subfolder")).toString().trimmed();
+    if (subfolder.isEmpty())
+        subfolder = obj.value(QStringLiteral("folder")).toString().trimmed();
+
     if (date.isEmpty() && title.isEmpty() && party.isEmpty())
         return false;
 
     out->date = date;
     out->title = title;
     out->party = party;
+    out->subfolder = subfolder;
     return true;
 }
 
@@ -660,6 +743,10 @@ bool extractSplitsFromArray(const QJsonArray &arr, int totalPages, QList<AiDocSp
         if (party.trimmed().isEmpty())
             party = item.value(QStringLiteral("sender")).toString();
         split.party = AiNamer::shortenPartyName(party);
+        QString subfolder = item.value(QStringLiteral("subfolder")).toString().trimmed();
+        if (subfolder.isEmpty())
+            subfolder = item.value(QStringLiteral("folder")).toString().trimmed();
+        split.subfolder = subfolder;
         items.append(split);
     }
 
@@ -677,7 +764,7 @@ bool extractSplitsFromArray(const QJsonArray &arr, int totalPages, QList<AiDocSp
     }
 
     if (deduped.first().startPage != 1)
-        deduped.prepend(AiDocSplit{1, {}, {}, {}});
+        deduped.prepend(AiDocSplit{1, {}, {}, {}, {}});
 
     *out = deduped;
     return true;
@@ -807,11 +894,13 @@ QString AiNamer::pageOcrCacheKey(const PageItem &page, const QString &ocrLang) {
     const QString enh = PageEnhancer::normalizeEnhanceMode(page.enhanceMode);
     const QString cropQuery = PageEnhancer::formatCropQuery(page.cropRect);
     const QString cropTag = cropQuery.isEmpty() ? QStringLiteral("full") : cropQuery;
-    return QStringLiteral("%1:%2:%3:%4:%5:%6")
+    const QString redactQuery = PageEnhancer::formatRedactionsQuery(page.redactions);
+    const QString redactTag = redactQuery.isEmpty() ? QStringLiteral("none") : redactQuery;
+    return QStringLiteral("%1:%2:%3:%4:%5:%6:%7")
         .arg(page.id)
         .arg(page.rotation)
         .arg(angleTenths)
-        .arg(enh, lang, cropTag);
+        .arg(enh, lang, cropTag, redactTag);
 }
 
 QString AiNamer::extractPageText(const PageItem &page, const QString &ocrLang, QString *errorOut) {
@@ -827,7 +916,8 @@ QString AiNamer::extractPageText(const PageItem &page, const QString &ocrLang, Q
         return {};
     }
 
-    img = PageEnhancer::applyEnhancements(img, page.rotation, page.fineAngle, page.enhanceMode, page.cropRect);
+    img = PageEnhancer::applyEnhancements(img, page.rotation, page.fineAngle, page.enhanceMode,
+                                          page.cropRect, page.redactions);
 
     // Downscale high-DPI archival scans to ~150 DPI and convert to grayscale in memory for fast preview OCR.
     if (qMax(img.width(), img.height()) > 1600)
@@ -1046,6 +1136,111 @@ QString AiNamer::shortenPartyName(const QString &raw) {
     }
 
     return Archiver::sanitizeSegment(text);
+}
+
+QString AiNamer::matchKnownParty(const QString &candidate, const QStringList &knownParties) {
+    const QString normCand = candidate.simplified();
+    if (normCand.isEmpty())
+        return {};
+    if (knownParties.isEmpty())
+        return shortenPartyName(normCand);
+
+    // 1. Exact normalized match
+    for (const QString &known : knownParties) {
+        const QString t = known.simplified();
+        if (!t.isEmpty() && t == normCand)
+            return t;
+    }
+
+    // 2. Case-insensitive normalized match
+    for (const QString &known : knownParties) {
+        const QString t = known.simplified();
+        if (!t.isEmpty() && t.compare(normCand, Qt::CaseInsensitive) == 0)
+            return t;
+    }
+
+    // 3. Suffix-stripped canonical match
+    const QString shortCand = shortenPartyName(normCand);
+    if (!shortCand.isEmpty()) {
+        for (const QString &known : knownParties) {
+            const QString t = known.simplified();
+            if (t.isEmpty())
+                continue;
+            const QString shortKnown = shortenPartyName(t);
+            if (!shortKnown.isEmpty() && shortKnown.compare(shortCand, Qt::CaseInsensitive) == 0)
+                return t;
+        }
+    }
+
+    return shortCand;
+}
+
+QString AiNamer::matchSubfolder(const QString &candidate, const QStringList &availableSubfolders) {
+    auto normalizeRelPath = [](const QString &raw) {
+        QString s = raw;
+        s.replace(QLatin1Char('\\'), QLatin1Char('/'));
+        QStringList parts;
+        for (const QString &part : s.split(QLatin1Char('/'), Qt::SkipEmptyParts)) {
+            const QString t = part.trimmed();
+            if (!t.isEmpty() && t != QStringLiteral(".") && t != QStringLiteral(".."))
+                parts.append(t);
+        }
+        return parts.join(QLatin1Char('/'));
+    };
+
+    const QString clean = normalizeRelPath(candidate);
+    if (clean.isEmpty() || availableSubfolders.isEmpty())
+        return {};
+
+    // 1. Exact normalized match
+    for (const QString &folder : availableSubfolders) {
+        if (normalizeRelPath(folder) == clean)
+            return folder;
+    }
+
+    // 2. Case-insensitive normalized full-path match
+    for (const QString &folder : availableSubfolders) {
+        if (normalizeRelPath(folder).compare(clean, Qt::CaseInsensitive) == 0)
+            return folder;
+    }
+
+    // 3. Unique leaf-segment match (only when candidate has no '/')
+    if (!clean.contains(QLatin1Char('/'))) {
+        QString uniqueMatch;
+        int matchCount = 0;
+        for (const QString &folder : availableSubfolders) {
+            const QString norm = normalizeRelPath(folder);
+            const QString leaf = norm.section(QLatin1Char('/'), -1);
+            if (!leaf.isEmpty() && leaf.compare(clean, Qt::CaseInsensitive) == 0) {
+                if (matchCount == 0)
+                    uniqueMatch = folder;
+                ++matchCount;
+                if (matchCount > 1)
+                    break;
+            }
+        }
+        if (matchCount == 1)
+            return uniqueMatch;
+        return {};
+    }
+
+    // 4. Deepest existing ancestor fallback when nested candidate path doesn't exist verbatim
+    QString probe = clean;
+    while (true) {
+        const int slash = probe.lastIndexOf(QLatin1Char('/'));
+        if (slash <= 0)
+            break;
+        probe = probe.left(slash);
+        for (const QString &folder : availableSubfolders) {
+            if (normalizeRelPath(folder) == probe)
+                return folder;
+        }
+        for (const QString &folder : availableSubfolders) {
+            if (normalizeRelPath(folder).compare(probe, Qt::CaseInsensitive) == 0)
+                return folder;
+        }
+    }
+    return {};
 }
 
 bool AiNamer::parseAiJson(const QString &raw, AiSuggestion *out) {
@@ -1276,12 +1471,14 @@ QStringList AiNamer::autoProviderOrder(const AiConfig &cfg, const OmarchyAgentCo
 }
 
 bool AiNamer::suggestMetadata(const QString &docText, const AiConfig &cfg,
-                              AiSuggestion *out, QString *errorOut) {
+                              AiSuggestion *out, QString *errorOut,
+                              const QStringList &availableSubfolders,
+                              const QStringList &knownParties) {
     if (!out)
         return false;
 
-    const QString prompt = buildPrompt(docText);
-    return dispatchAiRequest(
+    const QString prompt = buildMetadataPrompt(docText, availableSubfolders, knownParties);
+    const bool ok = dispatchAiRequest(
         prompt, cfg,
         [out](const QString &raw, const QString &src, QString *err) {
             if (parseAiJson(raw, out))
@@ -1294,18 +1491,25 @@ bool AiNamer::suggestMetadata(const QString &docText, const AiConfig &cfg,
             return parseAgyEnvelope(raw, out, err);
         },
         &out->usedProvider, errorOut);
+    if (ok) {
+        out->party = matchKnownParty(out->party, knownParties);
+        out->subfolder = matchSubfolder(out->subfolder, availableSubfolders);
+    }
+    return ok;
 }
 
 bool AiNamer::suggestDocumentSplits(const QStringList &pageTexts, const AiConfig &cfg,
-                                    QList<AiDocSplit> *out, QString *usedProviderOut, QString *errorOut) {
+                                    QList<AiDocSplit> *out, QString *usedProviderOut, QString *errorOut,
+                                    const QStringList &availableSubfolders,
+                                    const QStringList &knownParties) {
     if (!out || pageTexts.isEmpty()) {
         if (errorOut) *errorOut = QObject::tr("No pages available to split.");
         return false;
     }
 
     const int totalPages = pageTexts.size();
-    const QString prompt = buildSplitPrompt(pageTexts);
-    return dispatchAiRequest(
+    const QString prompt = buildSplitPrompt(pageTexts, availableSubfolders, knownParties);
+    const bool ok = dispatchAiRequest(
         prompt, cfg,
         [out, totalPages](const QString &raw, const QString &src, QString *err) {
             if (parseSplitJson(raw, totalPages, out))
@@ -1318,4 +1522,11 @@ bool AiNamer::suggestDocumentSplits(const QStringList &pageTexts, const AiConfig
             return parseAgySplitEnvelope(raw, totalPages, out, err);
         },
         usedProviderOut, errorOut);
+    if (ok) {
+        for (AiDocSplit &sp : *out) {
+            sp.party = matchKnownParty(sp.party, knownParties);
+            sp.subfolder = matchSubfolder(sp.subfolder, availableSubfolders);
+        }
+    }
+    return ok;
 }

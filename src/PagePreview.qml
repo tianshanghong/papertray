@@ -4,27 +4,154 @@ import QtQuick.Layouts
 
 Rectangle {
     id: stage
+    objectName: "pagePreview"
     color: "#0b0b0e"
 
     property bool compact: false
     property bool dropHighlighted: false
     property bool enhanceBarOpen: false
     property bool cropMode: false
+    property bool redactMode: false
+    property real zoomLevel: 1.0
+    property int lastZoomPageIndex: -1
+    readonly property real canvasMargin: stage.compact ? 14 : 22
     property string cropPreset: "free"
+    property string cropPresetSearch: ""
     property real draftX: 0.0
     property real draftY: 0.0
     property real draftW: 1.0
     property real draftH: 1.0
 
-    readonly property var cropPresetDefs: [
-        { key: "free",     wMm: 0,     hMm: 0 },
-        { key: "env10",    wMm: 241.3, hMm: 104.8 },
-        { key: "dl",       wMm: 220.0, hMm: 110.0 },
-        { key: "check",    wMm: 152.4, hMm: 69.9 },
-        { key: "photo4x6", wMm: 152.4, hMm: 101.6 },
-        { key: "a5",       wMm: 148.0, hMm: 210.0 },
-        { key: "custom",   wMm: 0,     hMm: 0 }
-    ]
+    Component.onCompleted: lastZoomPageIndex = backend.selectedPageIndex
+
+    function closeOpenPopups() {
+        var closed = false
+        if (cropPresetPopup.visible) {
+            cropPresetPopup.close()
+            closed = true
+        }
+        if (pageToolsMenu.visible) {
+            pageToolsMenu.close()
+            closed = true
+        }
+        return closed
+    }
+
+    function presetCategoryTitle(cat) {
+        if (cat === "cards") return qsTr("Cards & IDs")
+        if (cat === "passports") return qsTr("Passports")
+        if (cat === "checks") return qsTr("Checks & Receipts")
+        if (cat === "envelopes") return qsTr("Envelopes")
+        if (cat === "photos") return qsTr("Photos & Cards")
+        if (cat === "paper") return qsTr("Standard Paper")
+        return cat
+    }
+
+    function formatMmScalar(v) {
+        return Math.abs(v - Math.round(v)) < 0.05 ? Math.round(v).toString() : v.toFixed(1)
+    }
+
+    function formatPresetSize(wMm, hMm) {
+        if (backend.cropUnit === "in")
+            return (wMm / 25.4).toFixed(2) + " × " + (hMm / 25.4).toFixed(2) + " in"
+        return formatMmScalar(wMm) + " × " + formatMmScalar(hMm) + " mm"
+    }
+
+    function activeCropPresetLabel() {
+        var _l = translator.language
+        if (cropPreset === "free")
+            return qsTr("Free")
+        if (cropPreset === "custom")
+            return qsTr("Custom")
+        var list = backend.cropSizePresets
+        for (var i = 0; i < list.length; ++i) {
+            if (list[i].key === cropPreset)
+                return qsTr(list[i].name)
+        }
+        return qsTr("Free")
+    }
+
+    function groupedCropPresetModel() {
+        var _l = translator.language
+        var _u = backend.cropUnit
+        var q = (cropPresetSearch || "").trim().toLowerCase().replace(/×/g, "x")
+        var tokens = q.length > 0 ? q.split(/\s+/) : []
+        var list = backend.cropSizePresets
+        var out = []
+        var pendingHeader = null
+        var lastCat = ""
+        for (var i = 0; i < list.length; ++i) {
+            var p = list[i]
+            if (p.category !== lastCat) {
+                lastCat = p.category
+                pendingHeader = { isHeader: true, title: presetCategoryTitle(lastCat) }
+            }
+            var locName = qsTr(p.name)
+            var mmStr = formatMmScalar(p.widthMm) + "x" + formatMmScalar(p.heightMm) + " " +
+                        formatMmScalar(p.widthMm) + " × " + formatMmScalar(p.heightMm) + " mm"
+            var inW = (p.widthMm / 25.4).toFixed(2)
+            var inH = (p.heightMm / 25.4).toFixed(2)
+            var inStr = inW + "x" + inH + " " + inW + " × " + inH + " in"
+            if (tokens.length > 0) {
+                var hay = (locName + " " + p.name + " " + p.key + " " + p.standard + " " +
+                           presetCategoryTitle(p.category) + " " + p.category + " " +
+                           mmStr + " " + inStr).toLowerCase().replace(/×/g, "x")
+                var matched = true
+                for (var t = 0; t < tokens.length; ++t) {
+                    if (hay.indexOf(tokens[t]) < 0) {
+                        matched = false
+                        break
+                    }
+                }
+                if (!matched)
+                    continue
+            }
+            if (pendingHeader) {
+                out.push(pendingHeader)
+                pendingHeader = null
+            }
+            out.push({
+                isHeader: false,
+                key: p.key,
+                name: locName,
+                standard: p.standard,
+                dims: formatPresetSize(p.widthMm, p.heightMm),
+                widthMm: p.widthMm,
+                heightMm: p.heightMm
+            })
+        }
+        return out
+    }
+
+    function setZoom(newZoom, focusX, focusY) {
+        var z = Math.max(1.0, Math.min(5.0, newZoom))
+        if (z < 1.03)
+            z = 1.0
+        var vpW = Math.max(1, canvasFlick.width)
+        var vpH = Math.max(1, canvasFlick.height)
+        var fx = (focusX !== undefined && focusX !== null) ? focusX : vpW * 0.5
+        var fy = (focusY !== undefined && focusY !== null) ? focusY : vpH * 0.5
+        var oldCW = Math.max(vpW, canvasFlick.contentWidth)
+        var oldCH = Math.max(vpH, canvasFlick.contentHeight)
+        var relX = (canvasFlick.contentX + fx) / oldCW
+        var relY = (canvasFlick.contentY + fy) / oldCH
+
+        stage.zoomLevel = z
+
+        var newCW = vpW * z
+        var newCH = vpH * z
+        if (z <= 1.01) {
+            canvasFlick.contentX = 0
+            canvasFlick.contentY = 0
+        } else {
+            canvasFlick.contentX = Math.max(0, Math.min(newCW - vpW, relX * newCW - fx))
+            canvasFlick.contentY = Math.max(0, Math.min(newCH - vpH, relY * newCH - fy))
+        }
+    }
+
+    function zoomIn() { setZoom(stage.zoomLevel * 1.25) }
+    function zoomOut() { setZoom(stage.zoomLevel / 1.25) }
+    function fitZoom() { setZoom(1.0) }
 
     function cropWidthMm() {
         return draftW * backend.selectedPageWidthMm
@@ -117,8 +244,10 @@ Rectangle {
     function toggleEnhanceBar() {
         if (backend.pageCount > 0) {
             enhanceBarOpen = !enhanceBarOpen
-            if (enhanceBarOpen)
+            if (enhanceBarOpen) {
                 cropMode = false
+                redactMode = false
+            }
         }
     }
 
@@ -127,7 +256,18 @@ Rectangle {
             cropMode = !cropMode
             if (cropMode) {
                 enhanceBarOpen = false
+                redactMode = false
                 syncDraftFromBackend()
+            }
+        }
+    }
+
+    function toggleRedactMode() {
+        if (backend.pageCount > 0) {
+            redactMode = !redactMode
+            if (redactMode) {
+                enhanceBarOpen = false
+                cropMode = false
             }
         }
     }
@@ -138,7 +278,14 @@ Rectangle {
             if (backend.pageCount === 0) {
                 stage.cropMode = false
                 stage.enhanceBarOpen = false
+                stage.redactMode = false
+                stage.lastZoomPageIndex = -1
+                stage.fitZoom()
                 return
+            }
+            if (backend.selectedPageIndex !== stage.lastZoomPageIndex) {
+                stage.lastZoomPageIndex = backend.selectedPageIndex
+                stage.fitZoom()
             }
             if (stage.cropMode && !cropDragArea.pressed)
                 stage.syncDraftFromBackend()
@@ -147,6 +294,9 @@ Rectangle {
             if (backend.pageCount === 0) {
                 stage.cropMode = false
                 stage.enhanceBarOpen = false
+                stage.redactMode = false
+                stage.lastZoomPageIndex = -1
+                stage.fitZoom()
             }
         }
         function onSettingsChanged() {
@@ -242,23 +392,184 @@ Rectangle {
                 }
 
                 AppButton {
-                    text: stage.compact ? "↺" : qsTr("Rotate Left")
+                    text: {
+                        var _l = translator.language
+                        return stage.compact ? "▬" : qsTr("Redact")
+                    }
                     variant: "secondary"
                     compact: true
                     iconOnly: stage.compact
-                    tooltipText: qsTr("Rotate Left")
+                    active: stage.redactMode || backend.selectedPageHasRedactions
+                    tooltipText: qsTr("Black out sensitive areas permanently (R)")
+                    enabled: !backend.busy && backend.selectedPageIndex >= 0
+                    onClicked: stage.toggleRedactMode()
+                }
+
+                AppButton {
+                    text: "↺"
+                    variant: "secondary"
+                    compact: true
+                    iconOnly: true
+                    tooltipText: qsTr("Rotate Left ([)")
                     enabled: !backend.busy && backend.selectedPageIndex >= 0
                     onClicked: backend.rotatePage(backend.selectedPageIndex, -90)
                 }
 
                 AppButton {
-                    text: stage.compact ? "↻" : qsTr("Rotate Right")
+                    text: "↻"
                     variant: "secondary"
                     compact: true
-                    iconOnly: stage.compact
-                    tooltipText: qsTr("Rotate Right")
+                    iconOnly: true
+                    tooltipText: qsTr("Rotate Right (])")
                     enabled: !backend.busy && backend.selectedPageIndex >= 0
                     onClicked: backend.rotatePage(backend.selectedPageIndex, 90)
+                }
+
+                Item {
+                    implicitWidth: moreToolsBtn.implicitWidth
+                    implicitHeight: moreToolsBtn.implicitHeight
+
+                    AppButton {
+                        id: moreToolsBtn
+                        objectName: "moreToolsBtn"
+                        text: "⋯"
+                        variant: "secondary"
+                        compact: true
+                        iconOnly: true
+                        active: pageToolsMenu.visible
+                        tooltipText: qsTr("More page tools")
+                        enabled: !backend.busy && backend.selectedPageIndex >= 0
+                        onClicked: pageToolsMenu.visible ? pageToolsMenu.close() : pageToolsMenu.open()
+                    }
+
+                    Popup {
+                        id: pageToolsMenu
+                        objectName: "pageToolsMenu"
+                        y: moreToolsBtn.height + 4
+                        width: Math.min(256, Math.max(220, stage.width - 24))
+                        padding: 4
+                        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
+
+                        onAboutToShow: {
+                            var pos = moreToolsBtn.mapToItem(stage, 0, 0)
+                            var desiredX = moreToolsBtn.width - width
+                            if (pos.x + desiredX < 8)
+                                desiredX = 8 - pos.x
+                            if (pos.x + desiredX + width > stage.width - 8)
+                                desiredX = stage.width - 8 - pos.x - width
+                            x = desiredX
+                        }
+
+                        background: Rectangle {
+                            color: "#16171f"
+                            border.width: 1
+                            border.color: "#323444"
+                            radius: Math.min(6, theme.radius)
+                        }
+
+                        component ToolMenuItem : ItemDelegate {
+                            id: menuItem
+                            property string shortcutText: ""
+                            Layout.fillWidth: true
+                            implicitHeight: 30
+                            leftPadding: 10
+                            rightPadding: 10
+                            topPadding: 0
+                            bottomPadding: 0
+                            hoverEnabled: true
+
+                            contentItem: RowLayout {
+                                spacing: 8
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: menuItem.text
+                                    font.pixelSize: 12
+                                    color: !menuItem.enabled ? "#5d606e" : (menuItem.hovered ? "#ffffff" : "#dcdee6")
+                                    elide: Text.ElideRight
+                                    verticalAlignment: Text.AlignVCenter
+                                }
+                                Label {
+                                    visible: menuItem.shortcutText.length > 0
+                                    text: menuItem.shortcutText
+                                    font.pixelSize: 10
+                                    font.family: "monospace"
+                                    color: !menuItem.enabled ? "#4a4d5a" : "#7f8294"
+                                    verticalAlignment: Text.AlignVCenter
+                                }
+                            }
+
+                            background: Rectangle {
+                                radius: Math.min(4, theme.radius)
+                                color: (menuItem.enabled && menuItem.hovered) ? "#232533" : "transparent"
+                            }
+                        }
+
+                        contentItem: ColumnLayout {
+                            spacing: 2
+
+                            ToolMenuItem {
+                                text: qsTr("Combine 2-Up (ID Front + Back)")
+                                shortcutText: "M"
+                                enabled: !backend.busy && backend.canMergeTwoUp
+                                onClicked: {
+                                    pageToolsMenu.close()
+                                    backend.mergeSelectedWithAdjacentTwoUp()
+                                }
+                            }
+
+                            ToolMenuItem {
+                                text: qsTr("Split Flatbed Items")
+                                enabled: !backend.busy && backend.selectedPageIndex >= 0
+                                onClicked: {
+                                    pageToolsMenu.close()
+                                    backend.splitMultiItemsOnPage(backend.selectedPageIndex)
+                                }
+                            }
+
+                            Rectangle {
+                                Layout.fillWidth: true
+                                Layout.topMargin: 2
+                                Layout.bottomMargin: 2
+                                height: 1
+                                color: "#242531"
+                            }
+
+                            ToolMenuItem {
+                                text: qsTr("Copy Page Text (OCR)")
+                                enabled: !backend.busy && backend.selectedPageIndex >= 0
+                                onClicked: {
+                                    pageToolsMenu.close()
+                                    backend.copyPageOcrText(backend.selectedPageIndex)
+                                }
+                            }
+
+                            ToolMenuItem {
+                                text: qsTr("Copy Document Text (OCR)")
+                                enabled: !backend.busy && backend.pageCount > 0
+                                onClicked: {
+                                    pageToolsMenu.close()
+                                    backend.copyDocumentOcrText()
+                                }
+                            }
+
+                            Rectangle {
+                                Layout.fillWidth: true
+                                Layout.topMargin: 2
+                                Layout.bottomMargin: 2
+                                height: 1
+                                color: "#242531"
+                            }
+
+                            ToolMenuItem {
+                                text: qsTr("Export Page Image...")
+                                enabled: !backend.busy && backend.selectedPageIndex >= 0
+                                onClicked: {
+                                    pageToolsMenu.close()
+                                    backend.savePageImageAs(backend.selectedPageIndex)
+                                }
+                            }
+                        }
+                    }
                 }
 
                 AppButton {
@@ -571,44 +882,388 @@ Rectangle {
                     onClicked: backend.autoCropAllPages()
                 }
 
-                AppCombo {
-                    id: cropPresetCombo
+                AppButton {
+                    text: qsTr("Split Items")
+                    variant: "secondary"
                     compact: true
-                    width: 132
+                    tooltipText: qsTr("Detect and split multiple cards, receipts, or photos on one flatbed scan")
                     enabled: !backend.busy && backend.selectedPageIndex >= 0
-                    readonly property var presetKeys: ["free", "env10", "dl", "check", "photo4x6", "a5", "custom"]
-                    model: {
-                        var _l = translator.language
-                        return [
-                            qsTr("Free"),
-                            qsTr("#10 Envelope"),
-                            qsTr("DL Envelope"),
-                            qsTr("Check"),
-                            qsTr("4×6\" Photo"),
-                            "A5",
-                            qsTr("Custom")
-                        ]
+                    onClicked: backend.splitMultiItemsOnPage(backend.selectedPageIndex)
+                }
+
+                AbstractButton {
+                    id: cropPresetTrigger
+                    objectName: "cropPresetTrigger"
+                    width: 176
+                    height: 28
+                    hoverEnabled: true
+                    leftPadding: 10
+                    rightPadding: 8
+                    topPadding: 0
+                    bottomPadding: 0
+                    enabled: !backend.busy && backend.selectedPageIndex >= 0
+                    onClicked: cropPresetPopup.visible ? cropPresetPopup.close() : cropPresetPopup.open()
+
+                    background: Rectangle {
+                        radius: Math.min(5, theme.radius)
+                        color: cropPresetTrigger.enabled ? (cropPresetTrigger.hovered ? "#20222d" : "#191a22") : "#14151b"
+                        border.width: 1
+                        border.color: (cropPresetTrigger.activeFocus || cropPresetTrigger.pressed || cropPresetPopup.visible)
+                                      ? theme.accent
+                                      : (cropPresetTrigger.hovered ? "#3a3d4e" : "#2b2d39")
                     }
-                    function syncIndex() {
-                        var idx = presetKeys.indexOf(stage.cropPreset)
-                        currentIndex = idx >= 0 ? idx : 0
+
+                    contentItem: RowLayout {
+                        spacing: 4
+
+                        Label {
+                            Layout.fillWidth: true
+                            text: stage.activeCropPresetLabel()
+                            font.pixelSize: 12
+                            color: cropPresetTrigger.enabled ? "#ececf2" : "#6d6f7b"
+                            elide: Text.ElideRight
+                            verticalAlignment: Text.AlignVCenter
+                        }
+
+                        Label {
+                            text: "▾"
+                            font.pixelSize: 11
+                            color: cropPresetTrigger.enabled ? "#9a9ca8" : "#555763"
+                            verticalAlignment: Text.AlignVCenter
+                        }
                     }
-                    onModelChanged: syncIndex()
-                    Component.onCompleted: syncIndex()
-                    Connections {
-                        target: stage
-                        function onCropPresetChanged() { cropPresetCombo.syncIndex() }
-                    }
-                    onActivated: function(idx) {
-                        if (idx < 0 || idx >= stage.cropPresetDefs.length)
-                            return
-                        var def = stage.cropPresetDefs[idx]
-                        stage.cropPreset = def.key
-                        if (def.key === "custom") {
-                            cropWidthInput.forceActiveFocus()
-                            cropWidthInput.selectAll()
-                        } else if (def.wMm > 0 && def.hMm > 0) {
-                            stage.applyPhysicalDimensions(def.wMm, def.hMm, true)
+
+                    Popup {
+                        id: cropPresetPopup
+                        objectName: "cropPresetPopup"
+                        y: cropPresetTrigger.height + 4
+                        width: Math.min(Math.max(stage.width - 24, 300), 390)
+                        height: Math.min(Math.max(stage.height - 120, 240), 430)
+                        padding: 8
+                        focus: true
+                        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
+
+                        property int highlightedPresetIndex: -1
+
+                        function firstSelectableIndex(modelList) {
+                            if (!modelList)
+                                return -1
+                            for (var i = 0; i < modelList.length; ++i) {
+                                if (modelList[i] && !modelList[i].isHeader)
+                                    return i
+                            }
+                            return -1
+                        }
+
+                        function resetHighlight() {
+                            highlightedPresetIndex = firstSelectableIndex(presetListView.model)
+                        }
+
+                        function moveHighlight(delta) {
+                            var list = presetListView.model
+                            if (!list || list.length === 0) {
+                                highlightedPresetIndex = -1
+                                return
+                            }
+                            var cur = highlightedPresetIndex
+                            if (cur < 0 || cur >= list.length) {
+                                highlightedPresetIndex = firstSelectableIndex(list)
+                                if (highlightedPresetIndex >= 0)
+                                    presetListView.positionViewAtIndex(highlightedPresetIndex, ListView.Contain)
+                                return
+                            }
+                            var next = cur + delta
+                            while (next >= 0 && next < list.length && list[next] && list[next].isHeader)
+                                next += delta
+                            if (next >= 0 && next < list.length && list[next] && !list[next].isHeader) {
+                                highlightedPresetIndex = next
+                                presetListView.positionViewAtIndex(next, ListView.Contain)
+                            }
+                        }
+
+                        function applyPresetEntry(item) {
+                            if (!item || item.isHeader)
+                                return
+                            stage.cropPreset = item.key
+                            stage.applyPhysicalDimensions(item.widthMm, item.heightMm, true)
+                            cropPresetPopup.close()
+                        }
+
+                        function activateHighlighted() {
+                            var list = presetListView.model
+                            if (!list || list.length === 0)
+                                return
+                            var idx = highlightedPresetIndex
+                            if (idx < 0 || idx >= list.length || (list[idx] && list[idx].isHeader))
+                                idx = firstSelectableIndex(list)
+                            if (idx >= 0 && idx < list.length)
+                                applyPresetEntry(list[idx])
+                        }
+
+                        onAboutToShow: {
+                            var pos = cropPresetTrigger.mapToItem(stage, 0, 0)
+                            var desiredX = 0
+                            if (pos.x + width > stage.width - 8)
+                                desiredX = stage.width - 8 - pos.x - width
+                            if (pos.x + desiredX < 8)
+                                desiredX = 8 - pos.x
+                            x = desiredX
+                            stage.cropPresetSearch = ""
+                            cropPresetSearchInput.text = ""
+                            resetHighlight()
+                        }
+
+                        onOpened: Qt.callLater(function() {
+                            cropPresetSearchInput.forceActiveFocus()
+                        })
+
+                        background: Rectangle {
+                            color: "#181922"
+                            border.width: 1
+                            border.color: "#323444"
+                            radius: Math.min(6, theme.radius)
+                        }
+
+                        contentItem: ColumnLayout {
+                            spacing: 6
+
+                            Rectangle {
+                                Layout.fillWidth: true
+                                height: 28
+                                radius: Math.min(5, theme.radius)
+                                color: "#101116"
+                                border.width: 1
+                                border.color: cropPresetSearchInput.activeFocus ? theme.accent : "#272934"
+
+                                RowLayout {
+                                    anchors.fill: parent
+                                    anchors.leftMargin: 9
+                                    anchors.rightMargin: 6
+                                    spacing: 4
+
+                                    TextInput {
+                                        id: cropPresetSearchInput
+                                        objectName: "cropPresetSearchInput"
+                                        Layout.fillWidth: true
+                                        Layout.fillHeight: true
+                                        verticalAlignment: TextInput.AlignVCenter
+                                        font.pixelSize: 12
+                                        color: "#f0f1f6"
+                                        selectionColor: theme.accent
+                                        selectedTextColor: theme.accentForeground
+                                        clip: true
+                                        selectByMouse: true
+                                        onTextChanged: {
+                                            stage.cropPresetSearch = text
+                                            cropPresetPopup.resetHighlight()
+                                            presetListView.positionViewAtBeginning()
+                                        }
+                                        Keys.onDownPressed: function(event) {
+                                            cropPresetPopup.moveHighlight(1)
+                                            event.accepted = true
+                                        }
+                                        Keys.onUpPressed: function(event) {
+                                            cropPresetPopup.moveHighlight(-1)
+                                            event.accepted = true
+                                        }
+                                        Keys.onReturnPressed: function(event) {
+                                            cropPresetPopup.activateHighlighted()
+                                            event.accepted = true
+                                        }
+                                        Keys.onEnterPressed: function(event) {
+                                            cropPresetPopup.activateHighlighted()
+                                            event.accepted = true
+                                        }
+                                        Keys.onEscapePressed: function(event) {
+                                            if (text.length > 0)
+                                                text = ""
+                                            else
+                                                cropPresetPopup.close()
+                                            event.accepted = true
+                                        }
+
+                                        Label {
+                                            anchors.fill: parent
+                                            verticalAlignment: Text.AlignVCenter
+                                            text: qsTr("Search size (Letter, A4, ID, 4×6)...")
+                                            font.pixelSize: 12
+                                            color: "#5d5f6c"
+                                            elide: Text.ElideRight
+                                            visible: cropPresetSearchInput.text.length === 0
+                                        }
+                                    }
+
+                                    AppButton {
+                                        visible: cropPresetSearchInput.text.length > 0
+                                        text: "✕"
+                                        variant: "ghost"
+                                        compact: true
+                                        iconOnly: true
+                                        implicitWidth: 20
+                                        implicitHeight: 20
+                                        onClicked: {
+                                            cropPresetSearchInput.text = ""
+                                            cropPresetSearchInput.forceActiveFocus()
+                                        }
+                                    }
+                                }
+                            }
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 6
+
+                                AppButton {
+                                    text: qsTr("Free")
+                                    variant: "secondary"
+                                    compact: true
+                                    active: stage.cropPreset === "free"
+                                    onClicked: {
+                                        stage.cropPreset = "free"
+                                        cropPresetPopup.close()
+                                    }
+                                }
+
+                                AppButton {
+                                    text: qsTr("Custom")
+                                    variant: "secondary"
+                                    compact: true
+                                    active: stage.cropPreset === "custom"
+                                    onClicked: {
+                                        stage.cropPreset = "custom"
+                                        cropPresetPopup.close()
+                                        cropWidthInput.forceActiveFocus()
+                                        cropWidthInput.selectAll()
+                                    }
+                                }
+
+                                Item { Layout.fillWidth: true }
+
+                                Label {
+                                    text: backend.cropUnit === "in" ? "in" : "mm"
+                                    font.pixelSize: 11
+                                    font.family: "monospace"
+                                    color: "#7f8294"
+                                }
+                            }
+
+                            Rectangle {
+                                Layout.fillWidth: true
+                                height: 1
+                                color: "#252734"
+                            }
+
+                            ListView {
+                                id: presetListView
+                                Layout.fillWidth: true
+                                Layout.fillHeight: true
+                                clip: true
+                                spacing: 1
+                                model: cropPresetPopup.visible ? stage.groupedCropPresetModel() : []
+                                ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+
+                                Label {
+                                    visible: presetListView.count === 0
+                                    anchors.centerIn: parent
+                                    text: qsTr("No matching size presets")
+                                    font.pixelSize: 12
+                                    color: "#7f8294"
+                                }
+
+                                delegate: Item {
+                                    id: presetRow
+                                    width: ListView.view ? ListView.view.width : 300
+                                    readonly property bool isHdr: modelData ? Boolean(modelData.isHeader) : false
+                                    readonly property bool isCur: !isHdr && modelData && stage.cropPreset === modelData.key
+                                    readonly property bool isHl: !isHdr && (index === cropPresetPopup.highlightedPresetIndex)
+                                    height: isHdr ? 24 : 40
+
+                                    Label {
+                                        visible: presetRow.isHdr
+                                        anchors.left: parent.left
+                                        anchors.right: parent.right
+                                        anchors.bottom: parent.bottom
+                                        anchors.leftMargin: 8
+                                        anchors.rightMargin: 8
+                                        anchors.bottomMargin: 3
+                                        text: modelData && modelData.title ? modelData.title : ""
+                                        font.pixelSize: 10
+                                        font.weight: Font.DemiBold
+                                        font.capitalization: Font.AllUppercase
+                                        color: "#7f8294"
+                                        elide: Text.ElideRight
+                                    }
+
+                                    Rectangle {
+                                        visible: !presetRow.isHdr
+                                        anchors.fill: parent
+                                        radius: Math.min(4, theme.radius)
+                                        color: presetRow.isCur
+                                               ? "#1e2436"
+                                               : ((presetMouse.containsMouse || presetRow.isHl) ? "#232533" : "transparent")
+
+                                        Rectangle {
+                                            visible: presetRow.isCur
+                                            anchors.left: parent.left
+                                            anchors.top: parent.top
+                                            anchors.bottom: parent.bottom
+                                            anchors.topMargin: 6
+                                            anchors.bottomMargin: 6
+                                            width: 2
+                                            radius: 1
+                                            color: theme.accent
+                                        }
+
+                                        RowLayout {
+                                            anchors.fill: parent
+                                            anchors.leftMargin: 10
+                                            anchors.rightMargin: 10
+                                            spacing: 8
+
+                                            ColumnLayout {
+                                                Layout.fillWidth: true
+                                                spacing: 1
+
+                                                Label {
+                                                    Layout.fillWidth: true
+                                                    text: modelData && modelData.name ? modelData.name : ""
+                                                    font.pixelSize: 12
+                                                    font.weight: presetRow.isCur ? Font.DemiBold : Font.Medium
+                                                    color: presetRow.isCur ? "#ffffff" : "#ececf2"
+                                                    elide: Text.ElideRight
+                                                }
+
+                                                Label {
+                                                    Layout.fillWidth: true
+                                                    text: modelData && modelData.standard ? modelData.standard : ""
+                                                    font.pixelSize: 10
+                                                    color: "#848696"
+                                                    elide: Text.ElideRight
+                                                }
+                                            }
+
+                                            Label {
+                                                text: modelData && modelData.dims ? modelData.dims : ""
+                                                font.pixelSize: 11
+                                                font.family: "monospace"
+                                                color: presetRow.isCur ? theme.accent : "#a6a8b8"
+                                            }
+                                        }
+
+                                        MouseArea {
+                                            id: presetMouse
+                                            anchors.fill: parent
+                                            hoverEnabled: true
+                                            cursorShape: Qt.PointingHandCursor
+                                            onEntered: {
+                                                if (!presetRow.isHdr)
+                                                    cropPresetPopup.highlightedPresetIndex = index
+                                            }
+                                            onClicked: cropPresetPopup.applyPresetEntry(modelData)
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -926,6 +1581,78 @@ Rectangle {
             }
         }
 
+        // Collapsible redaction toolbar
+        Rectangle {
+            Layout.fillWidth: true
+            visible: stage.redactMode && backend.pageCount > 0
+            implicitHeight: redactFlow.implicitHeight + 12
+            color: "#111115"
+
+            Rectangle {
+                anchors.bottom: parent.bottom
+                anchors.left: parent.left
+                anchors.right: parent.right
+                height: 1
+                color: "#20212a"
+            }
+
+            Flow {
+                id: redactFlow
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                anchors.leftMargin: 12
+                anchors.rightMargin: 12
+                spacing: 8
+
+                Label {
+                    text: qsTr("Drag on page to black out sensitive info (burned before OCR & export)")
+                    font.pixelSize: 12
+                    color: "#c8c9d4"
+                    height: 28
+                    verticalAlignment: Text.AlignVCenter
+                }
+
+                Rectangle {
+                    visible: backend.selectedPageHasRedactions
+                    height: 28
+                    width: redactCountLabel.implicitWidth + 14
+                    radius: Math.min(5, theme.radius)
+                    color: "#22161c"
+                    border.width: 1
+                    border.color: "#6e2c39"
+
+                    Label {
+                        id: redactCountLabel
+                        anchors.centerIn: parent
+                        text: {
+                            var _l = translator.language
+                            return qsTr("%n redacted", "", backend.selectedPageRedactions.length)
+                        }
+                        font.pixelSize: 11
+                        font.family: "monospace"
+                        color: "#f792a6"
+                    }
+                }
+
+                AppButton {
+                    visible: backend.selectedPageHasRedactions
+                    text: qsTr("Clear All")
+                    variant: "danger"
+                    compact: true
+                    enabled: !backend.busy
+                    onClicked: backend.clearPageRedactions(backend.selectedPageIndex)
+                }
+
+                AppButton {
+                    text: qsTr("Done")
+                    variant: "primary"
+                    compact: true
+                    onClicked: stage.redactMode = false
+                }
+            }
+        }
+
         // Guided Step 2 Manual Duplex banner
         Rectangle {
             Layout.fillWidth: true
@@ -986,36 +1713,69 @@ Rectangle {
             }
         }
 
-        // Document page canvas
+        // Document page canvas (zoomable & pannable)
         Item {
+            id: canvasContainer
             Layout.fillWidth: true
             Layout.fillHeight: true
             clip: true
 
-            Image {
-                id: pageImage
+            Flickable {
+                id: canvasFlick
                 anchors.fill: parent
-                anchors.margins: stage.compact ? 14 : 22
-                fillMode: Image.PreserveAspectFit
-                asynchronous: true
-                cache: false
-                smooth: true
-                transformOrigin: Item.Center
-                rotation: tiltSlider.pressed
-                          ? (tiltSlider.value - backend.selectedPageFineAngle)
-                          : (cropTiltSlider.pressed ? (cropTiltSlider.value - backend.selectedPageFineAngle) : 0)
-                source: stage.cropMode ? backend.selectedUncroppedPreviewUrl : backend.selectedPreviewUrl
-            }
+                clip: true
+                contentWidth: zoomStage.width
+                contentHeight: zoomStage.height
+                interactive: !stage.cropMode && !stage.redactMode && stage.zoomLevel > 1.01
+                boundsBehavior: Flickable.StopAtBounds
 
-            // Interactive crop overlay aligned strictly to pageImage's painted bounds
-            Item {
-                id: cropOverlay
-                visible: stage.cropMode && pageImage.status === Image.Ready &&
-                         pageImage.paintedWidth > 10 && pageImage.paintedHeight > 10
-                x: pageImage.x + (pageImage.width - pageImage.paintedWidth) * 0.5
-                y: pageImage.y + (pageImage.height - pageImage.paintedHeight) * 0.5
-                width: pageImage.paintedWidth
-                height: pageImage.paintedHeight
+                ScrollBar.vertical: ScrollBar { policy: stage.zoomLevel > 1.01 ? ScrollBar.AsNeeded : ScrollBar.AlwaysOff }
+                ScrollBar.horizontal: ScrollBar { policy: stage.zoomLevel > 1.01 ? ScrollBar.AsNeeded : ScrollBar.AlwaysOff }
+
+                Item {
+                    id: zoomStage
+                    width: Math.max(1, canvasFlick.width * stage.zoomLevel)
+                    height: Math.max(1, canvasFlick.height * stage.zoomLevel)
+
+                    TapHandler {
+                        acceptedButtons: Qt.LeftButton
+                        enabled: !stage.cropMode && !stage.redactMode
+                        onDoubleTapped: function(eventPoint) {
+                            if (stage.zoomLevel <= 1.01) {
+                                var p = zoomStage.mapToItem(canvasContainer, eventPoint.position.x, eventPoint.position.y)
+                                stage.setZoom(2.0, p.x, p.y)
+                            } else {
+                                stage.fitZoom()
+                            }
+                        }
+                    }
+
+                    Image {
+                        id: pageImage
+                        anchors.fill: parent
+                        anchors.margins: stage.canvasMargin
+                        fillMode: Image.PreserveAspectFit
+                        asynchronous: true
+                        cache: false
+                        smooth: true
+                        transformOrigin: Item.Center
+                        rotation: tiltSlider.pressed
+                                  ? (tiltSlider.value - backend.selectedPageFineAngle)
+                                  : (cropTiltSlider.pressed ? (cropTiltSlider.value - backend.selectedPageFineAngle) : 0)
+                        source: stage.redactMode
+                                ? backend.selectedUnredactedPreviewUrl
+                                : (stage.cropMode ? backend.selectedUncroppedPreviewUrl : backend.selectedPreviewUrl)
+                    }
+
+                    // Interactive crop overlay aligned strictly to pageImage's painted bounds
+                    Item {
+                        id: cropOverlay
+                        visible: stage.cropMode && pageImage.status === Image.Ready &&
+                                 pageImage.paintedWidth > 10 && pageImage.paintedHeight > 10
+                        x: pageImage.x + (pageImage.width - pageImage.paintedWidth) * 0.5
+                        y: pageImage.y + (pageImage.height - pageImage.paintedHeight) * 0.5
+                        width: pageImage.paintedWidth
+                        height: pageImage.paintedHeight
 
                 readonly property real bx: stage.draftX * width
                 readonly property real by: stage.draftY * height
@@ -1329,8 +2089,226 @@ Rectangle {
                 }
             }
 
+                    // Interactive redaction overlay aligned strictly to pageImage's painted bounds
+                    Item {
+                        id: redactOverlay
+                        objectName: "redactOverlay"
+                        visible: stage.redactMode && pageImage.status === Image.Ready &&
+                                 pageImage.paintedWidth > 10 && pageImage.paintedHeight > 10
+                        x: pageImage.x + (pageImage.width - pageImage.paintedWidth) * 0.5
+                        y: pageImage.y + (pageImage.height - pageImage.paintedHeight) * 0.5
+                        width: pageImage.paintedWidth
+                        height: pageImage.paintedHeight
+
+                        MouseArea {
+                            id: redactDrawArea
+                            anchors.fill: parent
+                            z: 1
+                            cursorShape: Qt.CrossCursor
+
+                            property bool drawing: false
+                            property real startX: 0
+                            property real startY: 0
+                            property real curX: 0
+                            property real curY: 0
+
+                            onPressed: function(mouse) {
+                                drawing = true
+                                startX = Math.max(0, Math.min(redactOverlay.width, mouse.x))
+                                startY = Math.max(0, Math.min(redactOverlay.height, mouse.y))
+                                curX = startX
+                                curY = startY
+                            }
+
+                            onPositionChanged: function(mouse) {
+                                if (!drawing)
+                                    return
+                                curX = Math.max(0, Math.min(redactOverlay.width, mouse.x))
+                                curY = Math.max(0, Math.min(redactOverlay.height, mouse.y))
+                            }
+
+                            onReleased: {
+                                if (drawing && redactOverlay.width > 1 && redactOverlay.height > 1 &&
+                                        Math.abs(curX - startX) >= 4 && Math.abs(curY - startY) >= 4 &&
+                                        backend.selectedPageIndex >= 0) {
+                                    var dl = Math.min(startX, curX) / redactOverlay.width
+                                    var dt = Math.min(startY, curY) / redactOverlay.height
+                                    var dw = Math.abs(curX - startX) / redactOverlay.width
+                                    var dh = Math.abs(curY - startY) / redactOverlay.height
+                                    var cr = backend.selectedPageCropRect
+                                    var fullX = cr.x + dl * cr.width
+                                    var fullY = cr.y + dt * cr.height
+                                    var fullW = dw * cr.width
+                                    var fullH = dh * cr.height
+                                    backend.addPageRedaction(backend.selectedPageIndex, fullX, fullY, fullW, fullH)
+                                }
+                                drawing = false
+                            }
+
+                            onCanceled: drawing = false
+                        }
+
+                        Rectangle {
+                            z: 3
+                            visible: redactDrawArea.drawing
+                            x: Math.min(redactDrawArea.startX, redactDrawArea.curX)
+                            y: Math.min(redactDrawArea.startY, redactDrawArea.curY)
+                            width: Math.abs(redactDrawArea.curX - redactDrawArea.startX)
+                            height: Math.abs(redactDrawArea.curY - redactDrawArea.startY)
+                            color: "#cc000000"
+                            border.width: 2
+                            border.color: theme.accent
+                        }
+
+                        Repeater {
+                            z: 2
+                            model: stage.redactMode ? backend.selectedPageRedactions : []
+
+                            delegate: Rectangle {
+                                id: redactBox
+                                readonly property rect cr: backend.selectedPageCropRect
+                                readonly property real cw: Math.max(0.0001, cr.width)
+                                readonly property real ch: Math.max(0.0001, cr.height)
+                                readonly property real rx: modelData ? modelData.x : 0
+                                readonly property real ry: modelData ? modelData.y : 0
+                                readonly property real rw: modelData ? modelData.width : 0
+                                readonly property real rh: modelData ? modelData.height : 0
+                                readonly property real vx0: (rx - cr.x) / cw
+                                readonly property real vy0: (ry - cr.y) / ch
+                                readonly property real vx1: (rx + rw - cr.x) / cw
+                                readonly property real vy1: (ry + rh - cr.y) / ch
+                                readonly property real cl: Math.max(0.0, Math.min(1.0, vx0))
+                                readonly property real ct: Math.max(0.0, Math.min(1.0, vy0))
+                                readonly property real crx: Math.max(0.0, Math.min(1.0, vx1))
+                                readonly property real cb: Math.max(0.0, Math.min(1.0, vy1))
+
+                                visible: crx > cl + 0.002 && cb > ct + 0.002
+                                x: cl * redactOverlay.width
+                                y: ct * redactOverlay.height
+                                width: Math.max(6, (crx - cl) * redactOverlay.width)
+                                height: Math.max(6, (cb - ct) * redactOverlay.height)
+                                color: "#f2000000"
+                                border.width: 1.5
+                                border.color: "#f7768e"
+
+                                Rectangle {
+                                    width: 18
+                                    height: 18
+                                    radius: 3
+                                    anchors.top: parent.top
+                                    anchors.right: parent.right
+                                    anchors.margins: 2
+                                    color: delArea.containsMouse ? "#c83b4a" : "#cc24161c"
+                                    border.width: 1
+                                    border.color: "#f7768e"
+
+                                    Label {
+                                        anchors.centerIn: parent
+                                        text: "✕"
+                                        font.pixelSize: 10
+                                        font.weight: Font.Bold
+                                        color: "#ffffff"
+                                    }
+
+                                    MouseArea {
+                                        id: delArea
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: backend.removePageRedaction(backend.selectedPageIndex, index)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Ctrl+Wheel zoom & Wheel pan overlay
+            MouseArea {
+                anchors.fill: parent
+                acceptedButtons: Qt.NoButton
+                z: 5
+                onWheel: function(wheel) {
+                    if (wheel.modifiers & Qt.ControlModifier) {
+                        wheel.accepted = true
+                        var factor = wheel.angleDelta.y > 0 ? 1.18 : (1.0 / 1.18)
+                        stage.setZoom(stage.zoomLevel * factor, wheel.x, wheel.y)
+                    } else if (stage.zoomLevel > 1.01) {
+                        wheel.accepted = true
+                        var dx = (wheel.modifiers & Qt.ShiftModifier) ? wheel.angleDelta.y : wheel.angleDelta.x
+                        var dy = (wheel.modifiers & Qt.ShiftModifier) ? 0 : wheel.angleDelta.y
+                        var maxX = Math.max(0, canvasFlick.contentWidth - canvasFlick.width)
+                        var maxY = Math.max(0, canvasFlick.contentHeight - canvasFlick.height)
+                        canvasFlick.contentX = Math.max(0, Math.min(maxX, canvasFlick.contentX - dx * 0.6))
+                        canvasFlick.contentY = Math.max(0, Math.min(maxY, canvasFlick.contentY - dy * 0.6))
+                    } else {
+                        wheel.accepted = false
+                    }
+                }
+            }
+
+            // Floating bottom-right Zoom HUD pill
+            Rectangle {
+                id: zoomHud
+                objectName: "zoomHud"
+                anchors.right: parent.right
+                anchors.bottom: parent.bottom
+                anchors.margins: 12
+                z: 20
+                height: 30
+                width: zoomHudRow.implicitWidth + 8
+                radius: Math.min(6, theme.radius)
+                color: "#dd15161e"
+                border.width: 1
+                border.color: "#2f3140"
+
+                Row {
+                    id: zoomHudRow
+                    anchors.centerIn: parent
+                    spacing: 2
+
+                    AppButton {
+                        text: "−"
+                        variant: "ghost"
+                        compact: true
+                        iconOnly: true
+                        implicitHeight: 24
+                        enabled: stage.zoomLevel > 1.01
+                        tooltipText: qsTr("Zoom out (Ctrl+-)")
+                        onClicked: stage.zoomOut()
+                    }
+
+                    AppButton {
+                        variant: "ghost"
+                        compact: true
+                        implicitHeight: 24
+                        font.family: "monospace"
+                        font.pixelSize: 11
+                        text: {
+                            var _l = translator.language
+                            return stage.zoomLevel <= 1.01 ? qsTr("Fit") : Math.round(stage.zoomLevel * 100) + "%"
+                        }
+                        tooltipText: stage.zoomLevel <= 1.01 ? qsTr("Zoom to 200%") : qsTr("Fit page (Ctrl+0)")
+                        onClicked: stage.zoomLevel <= 1.01 ? stage.setZoom(2.0) : stage.fitZoom()
+                    }
+
+                    AppButton {
+                        text: "+"
+                        variant: "ghost"
+                        compact: true
+                        iconOnly: true
+                        implicitHeight: 24
+                        enabled: stage.zoomLevel < 4.99
+                        tooltipText: qsTr("Zoom in (Ctrl+=)")
+                        onClicked: stage.zoomIn()
+                    }
+                }
+            }
+
             BusyIndicator {
                 anchors.centerIn: parent
+                z: 25
                 running: pageImage.status === Image.Loading
                 visible: running
             }

@@ -90,6 +90,8 @@ ScannerOptions Scanner::parseDeviceOptions(const QString &output) {
         const QStringList choices = sourceMatch.captured(1).trimmed().split(QLatin1Char('|'), Qt::SkipEmptyParts);
         opts.hasFlatbed = false;
         opts.hasAdf = false;
+        opts.hasHardwareDuplex = false;
+        opts.adfDuplexOption.clear();
         QString firstNonAdf;
         QString fallbackAdf;
         for (const QString &raw : choices) {
@@ -99,9 +101,15 @@ ScannerOptions Scanner::parseDeviceOptions(const QString &output) {
                 opts.hasAdf = true;
                 if (fallbackAdf.isEmpty())
                     fallbackAdf = c;
-                if (!lower.contains(QStringLiteral("duplex")) &&
-                    (opts.adfOption == QStringLiteral("ADF") || opts.adfOption.isEmpty() ||
-                     lower == QStringLiteral("adf") || lower.contains(QStringLiteral("front")))) {
+                const bool isDuplexChoice = lower.contains(QStringLiteral("duplex")) ||
+                                            lower.contains(QStringLiteral("both")) ||
+                                            lower.contains(QStringLiteral("double"));
+                if (isDuplexChoice) {
+                    opts.hasHardwareDuplex = true;
+                    if (opts.adfDuplexOption.isEmpty() || lower.contains(QStringLiteral("adf")))
+                        opts.adfDuplexOption = c;
+                } else if (opts.adfOption == QStringLiteral("ADF") || opts.adfOption.isEmpty() ||
+                           lower == QStringLiteral("adf") || lower.contains(QStringLiteral("front"))) {
                     opts.adfOption = c;
                 }
             } else {

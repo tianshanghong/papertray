@@ -10,6 +10,7 @@
 #include <QEventLoop>
 #include <QFile>
 #include <QFileInfo>
+#include <QImageReader>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -44,14 +45,17 @@ void printUsage() {
         "  scan [options] [--json]             Scan pages, OCR, and archive to destination\n"
         "    --device <id>                     Scanner device ID (defaults to saved/first)\n"
         "    --source <Flatbed|ADF>            Paper source\n"
+        "    --duplex                          Use hardware 2-sided ADF feeder when supported\n"
         "    --mode <Color|Gray>               Color mode\n"
         "    --resolution <dpi>                Scan resolution in DPI\n"
         "    --size <Auto|Letter|A4|A5|Legal>  Page size crop\n"
+        "    --crop-preset <key>               Center-crop to ISO/standard size (e.g. id1, passport_page, dl)\n"
         "    --date <YYYY-MM-DD>               Document date (default today)\n"
         "    --subject <text>                  Document subject\n"
         "    --sender <text>                   Document sender\n"
         "    --subfolder <name>                Archive subfolder\n"
         "    --dest <path|smb://...>           Override archive destination\n"
+        "    --password <pw>                   Encrypt output PDF with AES-256 password\n"
         "    --ocr / --no-ocr                  Enable or disable OCR\n"
         "    --lang <codes>                    Tesseract OCR languages (e.g. eng, deu+eng)\n"
         "    --enhance <none|document|bw>      Page tone enhancement mode\n"
@@ -60,7 +64,7 @@ void printUsage() {
         "    --skip-blank / --no-skip-blank    Skip blank pages when scanning\n"
         "    --optimize <0-3>                  OCR PDF compression level\n"
         "  archive <pdf> [options] [--json]    OCR and archive an existing PDF\n"
-        "    (supports --date, --subject, --sender, --subfolder, --dest, --ocr/--no-ocr, --lang, --optimize)\n"
+        "    (supports --date, --subject, --sender, --subfolder, --dest, --password, --ocr/--no-ocr, --lang, --optimize)\n"
         "  skill [install]                     Print agent skill or install to ~/.agents/skills/papertray"));
 }
 
@@ -71,15 +75,18 @@ struct CliOptions {
     bool allScanners = false;
     QString device;
     QString source;
+    bool duplex = false;
     QString mode;
     int resolution = 0;
     QString pageSize;
+    QString cropPreset;
     QString date;
     QString subject;
     QString sender;
     QString subfolder;
     bool subfolderSet = false;
     QString dest;
+    QString password;
     bool ocrSet = false;
     bool ocrEnabled = true;
     QString lang;
@@ -149,6 +156,8 @@ bool parseCliArgs(const QStringList &args, CliOptions *out, QString *errorOut) {
         } else if (arg == QStringLiteral("--source")) {
             out->source = requireValue(arg);
             if (!errorOut->isEmpty()) return false;
+        } else if (arg == QStringLiteral("--duplex")) {
+            out->duplex = true;
         } else if (arg == QStringLiteral("--mode")) {
             out->mode = requireValue(arg);
             if (!errorOut->isEmpty()) return false;
@@ -164,6 +173,22 @@ bool parseCliArgs(const QStringList &args, CliOptions *out, QString *errorOut) {
         } else if (arg == QStringLiteral("--size")) {
             out->pageSize = requireValue(arg);
             if (!errorOut->isEmpty()) return false;
+        } else if (arg == QStringLiteral("--crop-preset")) {
+            const QString val = requireValue(arg);
+            if (!errorOut->isEmpty()) return false;
+            const CropSizePreset preset = PageEnhancer::findCropPreset(val);
+            if (preset.key.isEmpty()) {
+                *errorOut = QStringLiteral("Unknown crop preset: %1").arg(val);
+                return false;
+            }
+            out->cropPreset = preset.key;
+        } else if (arg == QStringLiteral("--password")) {
+            out->password = requireValue(arg);
+            if (!errorOut->isEmpty()) return false;
+            if (out->password.isEmpty()) {
+                *errorOut = QStringLiteral("PDF password cannot be empty.");
+                return false;
+            }
         } else if (arg == QStringLiteral("--date")) {
             out->date = requireValue(arg);
             if (!errorOut->isEmpty()) return false;
@@ -367,6 +392,8 @@ int cmdArchive(const CliOptions &opts) {
 
     QTemporaryDir tempDir;
     QString uploadPdf = inputPdf;
+    const PdfMetadata meta{opts.subject.trimmed(), opts.sender.trimmed(), opts.subject.trimmed(), date};
+
     if (doOcr) {
         const QString ocrPdf = tempDir.filePath(QStringLiteral("ocr.pdf"));
         OcrOptions ocrOpts = settings.baseOcrOptions(0);
@@ -376,11 +403,27 @@ int cmdArchive(const CliOptions &opts) {
             ocrOpts.deskew = opts.deskewEnabled;
         if (opts.optimizeLevel >= 0)
             ocrOpts.optimizeLevel = opts.optimizeLevel;
-        if (!Archiver::runOcr(inputPdf, ocrPdf, ocrOpts, &error)) {
+        if (!Archiver::runOcr(inputPdf, ocrPdf, ocrOpts, &error, meta)) {
             printErr(error);
             return 1;
         }
         uploadPdf = ocrPdf;
+    }
+
+    if (!meta.isEmpty() && !Archiver::findExecutable(QStringLiteral("qpdf")).isEmpty()) {
+        const QString metaPdf = tempDir.filePath(QStringLiteral("meta.pdf"));
+        QString metaErr;
+        if (Archiver::applyPdfMetadata(uploadPdf, metaPdf, meta, &metaErr))
+            uploadPdf = metaPdf;
+    }
+
+    if (!opts.password.isEmpty()) {
+        const QString encPdf = tempDir.filePath(QStringLiteral("enc.pdf"));
+        if (!Archiver::encryptPdf(uploadPdf, encPdf, opts.password, &error)) {
+            printErr(error);
+            return 1;
+        }
+        uploadPdf = encPdf;
     }
 
     QString archivedLocation;
@@ -451,7 +494,11 @@ int cmdScan(const CliOptions &opts) {
 
     const QString reqSource = opts.source.isEmpty() ? settings.scanSource : opts.source;
     const bool useAdf = reqSource.compare(QStringLiteral("ADF"), Qt::CaseInsensitive) == 0 && scanOpts.hasAdf;
-    const QString sourceOpt = useAdf ? scanOpts.adfOption : scanOpts.flatbedOption;
+    const bool useHwDuplex = opts.duplex && useAdf && scanOpts.hasHardwareDuplex &&
+                             !scanOpts.adfDuplexOption.isEmpty();
+    const QString sourceOpt = useAdf
+                                  ? (useHwDuplex ? scanOpts.adfDuplexOption : scanOpts.adfOption)
+                                  : scanOpts.flatbedOption;
     const QString reqMode = opts.mode.isEmpty() ? settings.scanMode : opts.mode;
     const QString modeOpt = reqMode.compare(QStringLiteral("Gray"), Qt::CaseInsensitive) == 0
                                 ? scanOpts.grayOption
@@ -485,8 +532,10 @@ int cmdScan(const CliOptions &opts) {
                                     ? PageEnhancer::normalizeEnhanceMode(settings.defaultEnhanceMode)
                                     : opts.enhanceMode;
     const bool doAutoDeskew = opts.deskewSet ? opts.deskewEnabled : settings.autoDeskew;
-    const bool doAutoCrop = opts.autoCropSet ? opts.autoCropEnabled : settings.autoCrop;
+    const bool doAutoCrop = opts.cropPreset.isEmpty() && (opts.autoCropSet ? opts.autoCropEnabled : settings.autoCrop);
     const bool doSkipBlank = opts.skipBlankSet ? opts.skipBlankEnabled : settings.skipBlankPages;
+    const CropSizePreset cliPreset = opts.cropPreset.isEmpty() ? CropSizePreset{}
+                                                               : PageEnhancer::findCropPreset(opts.cropPreset);
 
     QList<PageItem> pages;
     int skippedBlanks = 0;
@@ -504,23 +553,32 @@ int cmdScan(const CliOptions &opts) {
                 ++skippedBlanks;
                 continue;
             }
+            if (doAutoDeskew)
+                item.autoDeskewChecked = true;
             if (doAutoDeskew || (doAutoCrop && PageEnhancer::hasCrop(res.cropRect) && std::abs(res.skewAngle) >= 0.2))
                 item.fineAngle = res.skewAngle;
             if (doAutoCrop && PageEnhancer::hasCrop(res.cropRect))
                 item.cropRect = PageEnhancer::normalizeCropRect(res.cropRect);
+        }
+        if (!cliPreset.key.isEmpty() && cliPreset.widthMm > 0.0 && cliPreset.heightMm > 0.0) {
+            QImageReader rdr(item.imagePath);
+            rdr.setAutoTransform(true);
+            const QSize px = rdr.size();
+            const double pageW = px.isValid() ? (px.width() * 25.4 / dpi) : 210.0;
+            const double pageH = px.isValid() ? (px.height() * 25.4 / dpi) : 297.0;
+            double tw = cliPreset.widthMm;
+            double th = cliPreset.heightMm;
+            if ((tw > pageW || th > pageH) && th <= pageW && tw <= pageH)
+                std::swap(tw, th);
+            const double nw = qBound(0.03, tw / qMax(1.0, pageW), 1.0);
+            const double nh = qBound(0.03, th / qMax(1.0, pageH), 1.0);
+            item.cropRect = PageEnhancer::normalizeCropRect(QRectF(0.5 - 0.5 * nw, 0.5 - 0.5 * nh, nw, nh));
         }
         pages.append(item);
     }
 
     if (pages.isEmpty()) {
         printErr(QStringLiteral("All scanned pages were blank and skipped."));
-        return 1;
-    }
-
-    const QString rawPdf = tempDir.filePath(QStringLiteral("raw.pdf"));
-    QString error;
-    if (!Archiver::assemblePdf(pages, rawPdf, &error)) {
-        printErr(error);
         return 1;
     }
 
@@ -531,26 +589,25 @@ int cmdScan(const CliOptions &opts) {
     const QString filename = Archiver::formatFilename(settings.namingTemplate, date, opts.subject, opts.sender);
     const bool doOcr = opts.ocrSet ? opts.ocrEnabled : settings.ocrEnabled;
 
-    QString uploadPdf = rawPdf;
-    if (doOcr) {
-        const QString ocrPdf = tempDir.filePath(QStringLiteral("ocr.pdf"));
-        OcrOptions ocrOpts = settings.ocrOptionsForPages(pages, 0);
-        if (!opts.lang.isEmpty())
-            ocrOpts.language = opts.lang;
-        if (opts.deskewSet) {
-            const bool anyFineAngle = std::any_of(pages.cbegin(), pages.cend(), [](const PageItem &p) {
-                return std::abs(PageEnhancer::clampFineAngle(p.fineAngle)) >= 0.05;
-            });
-            ocrOpts.deskew = opts.deskewEnabled && !anyFineAngle;
-        }
-        if (opts.optimizeLevel >= 0)
-            ocrOpts.optimizeLevel = opts.optimizeLevel;
-        if (!Archiver::runOcr(rawPdf, ocrPdf, ocrOpts, &error)) {
-            printErr(error);
-            return 1;
-        }
-        uploadPdf = ocrPdf;
+    OcrOptions ocrOpts = settings.ocrOptionsForPages(pages, 0);
+    if (!opts.lang.isEmpty())
+        ocrOpts.language = opts.lang;
+    if (opts.deskewSet && !opts.deskewEnabled)
+        ocrOpts.deskew = false;
+    if (opts.optimizeLevel >= 0)
+        ocrOpts.optimizeLevel = opts.optimizeLevel;
+
+    const PdfMetadata meta{opts.subject.trimmed(), opts.sender.trimmed(), opts.subject.trimmed(), date};
+    QString error;
+    QString uploadPdf;
+    bool ownedTemp = false;
+    if (!Archiver::buildDocumentPdf(pages, {}, doOcr, ocrOpts, {}, tempDir.path(),
+                                    QStringLiteral("cli"), nullptr, &uploadPdf, &ownedTemp, &error,
+                                    meta, opts.password)) {
+        printErr(error);
+        return 1;
     }
+    Q_UNUSED(ownedTemp);
 
     QString archivedLocation;
     if (!Archiver::archiveFile(uploadPdf, destDir, filename, &archivedLocation, &error)) {

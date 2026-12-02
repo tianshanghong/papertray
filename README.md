@@ -16,8 +16,8 @@ Built in C++17 & Qt 6 to bridge the gap between minimal utilities like Simple Sc
 |---|---|---|---|---|
 | **Architecture** | Native C++17 / Qt 6 GUI + CLI | GTK desktop app | .NET desktop app | Web server (Docker / DB) |
 | **Streaming ADF scan + pre-OCR** | Yes (pages usable & OCR'd live) | Basic | No | Server-side queue only |
-| **Manual 2-sided ADF interleaving** | Guided 2-step + auto-interleave | Manual reorder | Yes | No hardware scanner UI |
-| **AI auto-naming & batch letter split** | Built-in (`agy`/`claude`/`codex`/Ollama/API) | No | No | Server-side AI plugins |
+| **Duplex ADF & card workflows** | Auto hardware duplex + 2-step manual interleave + 2-up ID merge | Manual reorder | Yes | No hardware scanner UI |
+| **AI auto-naming, routing & batch split** | Built-in (`agy`/`claude`/`codex`/Ollama/API) + subfolder routing | No | No | Server-side AI plugins |
 | **NAS / SMB & Paperless consume push** | Native `gio` mount + keyring | Save Locally only | Save Locally only | Is the archive server |
 | **Agent / scriptable `--json` CLI** | Yes (`papertray skill install`) | No | Partial (`naps2.console`) | REST API only |
 
@@ -72,14 +72,12 @@ Then install `build/papertray`, `pkgbuild/papertray.desktop`, and `pkgbuild/pape
 
 ## Features
 
-- **Direct SANE scanning & streaming pipeline**: Discovers USB and driverless network (`sane-airscan` / eSCL / WSD) scanners with Flatbed, ADF batch scanning, Color/Gray mode, DPI, and Page Size (`Auto`, `Letter`, `A4`, `A5`, `Legal`) selection. Each ADF page appears immediately while background workers extract preview text, run early AI naming on Page 1, and pre-OCR pages into searchable PDFs.
-- **Guided 2-step manual duplex**: Switch to **2-Sided** for single-sided ADF feeders — scan front pages, flip the stack, and follow the on-screen prompt to scan backs and interleave pages automatically (reversed or forward order).
-- **Page preparation, cropping, & scan enhancements**: Drag-and-drop or import existing PDFs and images; rotate, reorder, delete, and undo/redo (`Ctrl+Z` / `Ctrl+Shift+Z`). Toggle non-destructive **Crop** mode (`C`) for 8-handle interactive selection, auto-crop with paper-edge straightening (zero-border envelopes, checks, receipts), physical presets (`#10 Envelope`, `DL Envelope`, `Check`, `4×6" Photo`, `A5`, custom `mm`/`in` `W × H`), integrated live `0.1°` tilt grid, and batch apply (`Apply to Doc` / `Apply All`) outputting exact physical PDF page sizes. Includes automatic/manual **Deskew** (`-10°..+10°`), **Whiten Paper**, **Crisp B&W**, and smart **Blank Page Removal**.
-- **Searchable PDF/A OCR & in-app language manager**: Uses `ocrmypdf` with auto-rotation, OCR tilt fix, configurable **Dust & Shadow Cleanup** (`Off`, `Hidden OCR copy only`, `Apply to saved PDF pages too`), and compression presets (`0..3`). Toggle languages with readable chips or download extra `tessdata_fast` languages in one click inside Settings without root; merges pre-OCR'd pages nearly instantaneously via `qpdf` / `pdfunite`.
-- **Fast non-blocking AI auto-naming**: Runs downscaled local preview OCR (or `pdftotext` for imported PDFs), then fills **Date**, **Title**, and **From / Party** in the background after scanning/importing (or on demand via **✦ AI** / `Ctrl+G`). Supports `Auto (System / Local)` (installed AI CLIs, optional Omarchy Agents config, and local Ollama), `Antigravity CLI (agy)`, `Claude CLI`, `Codex CLI`, and any `OpenAI / Ollama API`.
-- **Batch multi-letter splitting**: Feed a mixed stack of letters at once, then split manually (`S` / `✂`) or with **✦ Split** (`Ctrl+Shift+G` — parallel preview OCR + single AI call to split and pre-fill every document). Each document holds independent metadata and subfolder, archived one at a time (**This Only**) or together (**Archive All PDFs**).
-- **Local & SMB archiving, Clipboard Copy, & Save As**: Save to any local directory or `smb://server/share/folder` (auto-mounting via `gio` and desktop keyring credentials; GVFS FUSE paths normalize cleanly to `smb://...`), copy the generated PDF file to clipboard (**Copy PDF** / `Ctrl+Shift+C`), or export a copy (**Save As...** / `Ctrl+Shift+S`).
-- **Linux & Omarchy integration**: Runs natively on Wayland and X11 with `xdg-desktop-portal` file dialogs, and automatically follows live theme accents, Hyprland corner rounding, language switching, and Agents config on [Omarchy](https://omarchy.org/).
+- **Direct SANE scanning, live auto-process bar & scan profiles**: Discovers USB and driverless network (`sane-airscan` / eSCL / WSD) scanners with Flatbed, ADF batch streaming, hardware **2-Sided (Auto)** duplex detection alongside guided 2-step manual duplex interleaving, Color/Gray mode, DPI, Page Size (`Auto`, `Letter`, `A4`, `A5`, `Legal`), a live scan-bar **Auto-Process** popover (`Whiten` / `Crisp B&W`, `Auto-Crop`, `Deskew`, `Skip Blanks`), and transparent **Scan Profiles** (`Document`, `Card / Receipt`, `Photo / High-Res`, plus creating, editing, and duplicating custom presets that selectively override only checked capture or processing parameters).
+- **Zoom, pan, cropping, international size presets, flatbed multi-item split, 2-up & pixel-burned redaction**: Drag-and-drop or import PDFs/images; rotate, reorder, undo/redo (`Ctrl+Z` / `Ctrl+Shift+Z`), and zoom/pan smoothly (`Ctrl+Wheel`, `Ctrl+=`/`-`/`0`, double-click Fit ↔ 200%). Non-destructive **Crop** mode (`C`) provides 8-handle editing, zero-border auto-crop with edge straightening, live `0.1°` tilt grid, and **27 searchable international standard physical size presets** (`ISO/IEC 7810 ID-1` driver's license/bank/medical card, `ICAO 9303 TD3` passport single/2-page spread, `ANSI X9.100` personal/business checks, 80/58 mm POS receipts, `ISO 269` / `USPS` envelopes, photo/passport photos, `US Letter` / `US Legal` / `ISO 216` A4/A5/A6/B5 paper with instant keyboard filtering) plus **Multi-Item Flatbed Auto-Split** (`Split Items`) and **ID Card Front+Back 2-Up Merge** (`M`). Use **Redact** mode (`R`) to draw irreversible black boxes burned directly into raster pixels before OCR and PDF/image export, alongside automatic/manual **Deskew**, **Whiten Paper**, **Crisp B&W**, and **Blank Page Removal**.
+- **Searchable PDF/A OCR & in-app language manager**: Uses `ocrmypdf` with opt-in OCR auto-rotation and OCR tilt fix (off by default so exported PDFs strictly match Papertray's live preview), configurable **Dust & Shadow Cleanup** (`Off`, `Hidden OCR copy only`, `Apply to saved PDF pages too`), compression presets (`0..3`), and one-click `tessdata_fast` language downloads inside Settings without root; merges pre-OCR'd pages nearly instantaneously via `qpdf` / `pdfunite`.
+- **Non-blocking AI auto-naming, multi-level subfolder routing & batch letter splitting**: Runs local preview OCR / `pdftotext` and fills **Date**, **Title**, **From / Party** (consistently reusing saved recent party names when matching recurring organizations), and best-fitting **Subfolder** across nested parent/child/grandchild archive folders (`Medical`, `Medical/Dental`, `Taxes/2025`, selectable via a searchable tree picker or nested `A/B` creation) in the background (`✦ AI` / `Ctrl+G`) via `Auto`, `Antigravity CLI (agy)`, `Claude CLI`, `Codex CLI`, or `OpenAI / Ollama API`. Feed a mixed stack of letters and split manually (`S`) or with **✦ Split** (`Ctrl+Shift+G`) — each split document carries its own metadata and subfolder.
+- **Local & SMB archiving, AES-256 encryption, metadata, OCR text & crash recovery**: Save to local folders or `smb://server/share/folder` (auto-mounting via `gio`), write standard PDF `/Info` metadata (`Title`, `Author`, `Subject`, `Creator`, `CreationDate`), optionally protect exported PDFs with a session-only **AES-256 password** (never persisted to disk), **Open File** / **Open Archive Folder** (revealing and selecting the generated PDF via `org.freedesktop.FileManager1`), **Copy PDF** (`Ctrl+Shift+C`), **Save As...** (`Ctrl+Shift+S`), **Copy Page / Document OCR Text**, **Export Page Image...** (PNG/JPEG), and recover unarchived drafts seamlessly after an unexpected close.
+- **Linux & Omarchy integration**: Runs natively on Wayland and X11 with `xdg-desktop-portal` file dialogs, and automatically follows live theme accents, Hyprland corner rounding, language switching across 10 languages, and Agents config on [Omarchy](https://omarchy.org/).
 
 ## Tested Scanners
 
@@ -99,15 +97,19 @@ Confirmed Papertray works with your scanner (or hit a quirk)? [Submit a Scanner 
 | `Space` | Scan pages (or scan backs in Step 2 of 2-Sided mode) |
 | `Shift + Space` | Scan back sides and interleave |
 | `Ctrl + O` | Import PDF or images |
-| `Ctrl + G` | Auto-fill Date, Title, and From / Party with AI |
+| `Ctrl + G` | Auto-fill Date, Title, From / Party, and Subfolder with AI |
 | `Ctrl + Shift + G` | Auto-split stacked pages into documents with AI |
 | `Ctrl + Return` | Archive PDF (or Archive All when split) |
 | `Ctrl + Shift + C` | Copy generated PDF file to clipboard |
 | `Ctrl + Shift + S` | Save a PDF copy as... |
+| `Ctrl + N` | Start new document (clear workspace) |
 | `S` | Split / merge document at selected page |
 | `D` | Auto-deskew selected page |
 | `E` | Toggle scan enhance toolbar |
-| `C` | Toggle crop mode (interactive drag, presets, auto-crop & straighten) |
+| `C` | Toggle crop mode (interactive drag, ISO/standard presets, auto-crop & split items) |
+| `R` | Toggle redact mode (irreversible pixel-burned blackouts) |
+| `M` | Combine 2 pages side-by-side onto one sheet (2-up ID front + back) |
+| `Ctrl + / - / 0` | Zoom in / out / fit preview (`Ctrl+Wheel` & double-click supported) |
 | `[` / `]` | Rotate selected page left / right |
 | `Up` / `Down` | Select previous / next page |
 | `I` | Combine front & back sides |
@@ -125,7 +127,7 @@ Open **Settings** (`Ctrl+,`) to configure:
 - **Destination & Default Subfolder**: Local path (`~/...`) or SMB URI (`smb://server/share/folder`), plus an optional default subfolder pre-selected on startup.
 - **Filename Template**: Defaults to `{date}_{subject}_{sender}` with live preview and presets (`{date}`, `{title}` / `{subject}`, `{party}` / `{sender}`).
 - **Scan Enhancements**: Auto-deskew, auto-crop scanned pages (non-standard envelopes/receipts), blank-page skipping during scan, and default tone (`Original`, `Whiten Paper`, or `Crisp B&W`).
-- **OCR & PDF Output**: PDF/A OCR toggle, readable language chips + in-app `tessdata_fast` installer, sideways auto-rotation, OCR tilt fix, dust & shadow cleanup (`Off`, `Hidden OCR copy only`, `Apply to saved PDF pages too`), and PDF compression (`No compression`, `Lossless`, `Balanced`, `Compact`).
+- **OCR & PDF Output**: PDF/A OCR toggle, readable language chips + in-app `tessdata_fast` installer, opt-in OCR-stage sideways auto-rotation and extra OCR tilt fix (off by default for strict preview-to-PDF fidelity), dust & shadow cleanup (`Off`, `Hidden OCR copy only`, `Apply to saved PDF pages too`), and PDF compression (`No compression`, `Lossless`, `Balanced`, `Compact`).
 - **AI Auto-Naming**: Provider (`Auto (System / Local)`, `Antigravity CLI (agy)`, `Claude CLI`, `Codex CLI`, or `OpenAI / Ollama API`), optional model, auto-fill on scan, and endpoint/key.
 
 ## Headless CLI & AI Agents
@@ -135,8 +137,8 @@ Papertray exposes scriptable CLI commands without opening a window, including an
 ```sh
 papertray scanners --json
 papertray status --json
-papertray scan --source ADF --size Letter --enhance document --deskew --auto-crop --skip-blank --subject "Lease Agreement" --sender "Northwind Properties" --json
-papertray archive ./scan.pdf --date 2026-11-29 --subject "Invoice" --sender "City Water" --optimize 2 --json
+papertray scan --source ADF --duplex --size Letter --crop-preset id1 --enhance document --deskew --auto-crop --skip-blank --subject "Lease Agreement" --sender "Northwind Properties" --password "secret" --json
+papertray archive ./scan.pdf --date 2026-11-29 --subject "Invoice" --sender "City Water" --optimize 2 --password "secret" --json
 papertray skill install
 ```
 
@@ -144,7 +146,7 @@ papertray skill install
 
 - **Build**: `g++`, `make`, Qt 6 (`qmake6`, `qt6-base`, `qt6-declarative`, `qt6-svg`)
 - **Runtime**: Qt 6 (`qt6-base`, `qt6-declarative`, `qt6-svg`, `qt6-wayland`), `sane` (`scanimage`), `poppler` (`pdftoppm` / `pdftotext` / `pdfunite`), `glib2` (`gio`), `xdg-desktop-portal`
-- **Optional (Recommended)**: `sane-airscan` (driverless eSCL/WSD network scanning), `ocrmypdf` & `tesseract` (searchable PDF/A OCR), `qpdf` (fast merging of pre-OCR pages), `gvfs-smb` (SMB/CIFS mounting)
+- **Optional (Recommended)**: `sane-airscan` (driverless eSCL/WSD network scanning), `ocrmypdf` & `tesseract` (searchable PDF/A OCR), `qpdf` (fast pre-OCR merging, PDF `/Info` metadata, and AES-256 PDF encryption), `gvfs-smb` (SMB/CIFS mounting)
 
 ## Contributing
 

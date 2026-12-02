@@ -13,6 +13,30 @@
 #include <algorithm>
 #include <cmath>
 
+namespace {
+
+QString normalizeLegacyProfileId(const QString &id) {
+    if (id == QStringLiteral("mail_adf") || id == QStringLiteral("contract_duplex"))
+        return QStringLiteral("document");
+    if (id == QStringLiteral("envelope_receipt"))
+        return QStringLiteral("card_receipt");
+    if (id == QStringLiteral("photo_id"))
+        return QStringLiteral("photo");
+    return id;
+}
+
+int parseTriStateBool(const QJsonValue &val) {
+    if (val.isBool())
+        return val.toBool() ? 1 : 0;
+    if (val.isDouble()) {
+        const int n = val.toInt(-1);
+        return (n < 0) ? -1 : (n > 0 ? 1 : 0);
+    }
+    return -1;
+}
+
+} // namespace
+
 QString AppSettings::defaultConfigDirectory() {
     return QStandardPaths::writableLocation(QStandardPaths::ConfigLocation) + QStringLiteral("/papertray");
 }
@@ -53,8 +77,8 @@ void AppSettings::resetToDefaults() {
 
     ocrEnabled = true;
     ocrLanguage = Archiver::detectDefaultOcrLang();
-    ocrAutoRotate = true;
-    ocrDeskew = true;
+    ocrAutoRotate = false;
+    ocrDeskew = false;
     ocrCleanMode = QStringLiteral("ocr");
     ocrOptimize = 1;
 
@@ -73,6 +97,8 @@ void AppSettings::resetToDefaults() {
     aiAutoFillOnScan = true;
 
     recentSenders.clear();
+    customScanProfiles.clear();
+    activeScanProfileId.clear();
 }
 
 bool AppSettings::loadFromFile(const QString &filePath) {
@@ -114,9 +140,9 @@ bool AppSettings::loadFromFile(const QString &filePath) {
     if (!lang.isEmpty())
         ocrLanguage = lang;
     if (obj.contains(QStringLiteral("ocrAutoRotate")))
-        ocrAutoRotate = obj.value(QStringLiteral("ocrAutoRotate")).toBool(true);
+        ocrAutoRotate = obj.value(QStringLiteral("ocrAutoRotate")).toBool(false);
     if (obj.contains(QStringLiteral("ocrDeskew")))
-        ocrDeskew = obj.value(QStringLiteral("ocrDeskew")).toBool(true);
+        ocrDeskew = obj.value(QStringLiteral("ocrDeskew")).toBool(false);
     if (obj.contains(QStringLiteral("ocrCleanMode"))) {
         ocrCleanMode = normalizeCleanMode(obj.value(QStringLiteral("ocrCleanMode")).toString());
     } else if (obj.contains(QStringLiteral("ocrClean"))) {
@@ -157,8 +183,51 @@ bool AppSettings::loadFromFile(const QString &filePath) {
     const QJsonArray arr = obj.value(QStringLiteral("recentSenders")).toArray();
     for (const QJsonValue &v : arr) {
         const QString s = v.toString().trimmed();
-        if (!s.isEmpty() && !recentSenders.contains(s) && recentSenders.size() < 12)
+        if (!s.isEmpty() && !recentSenders.contains(s) && recentSenders.size() < kMaxRecentSenders)
             recentSenders.append(s);
+    }
+
+    activeScanProfileId = normalizeLegacyProfileId(obj.value(QStringLiteral("activeScanProfileId")).toString().trimmed());
+    const QList<ScanProfile> builtins = builtInScanProfiles();
+    const QJsonArray profArr = obj.value(QStringLiteral("scanProfiles")).toArray();
+    for (const QJsonValue &pv : profArr) {
+        if (!pv.isObject() || customScanProfiles.size() >= 20)
+            continue;
+        const QJsonObject po = pv.toObject();
+        ScanProfile p;
+        p.id = po.value(QStringLiteral("id")).toString().trimmed();
+        p.name = po.value(QStringLiteral("name")).toString().trimmed();
+        p.builtIn = false;
+        if (p.id.isEmpty() || p.name.isEmpty())
+            continue;
+        const bool collides = std::any_of(builtins.cbegin(), builtins.cend(),
+                                          [&](const ScanProfile &b) { return b.id == p.id; }) ||
+                              std::any_of(customScanProfiles.cbegin(), customScanProfiles.cend(),
+                                          [&](const ScanProfile &c) { return c.id == p.id; });
+        if (collides)
+            continue;
+        const QString src = po.value(QStringLiteral("scanSource")).toString().trimmed();
+        p.scanSource = src.isEmpty()
+                           ? QString()
+                           : (src.compare(QStringLiteral("Flatbed"), Qt::CaseInsensitive) == 0
+                                  ? QStringLiteral("Flatbed")
+                                  : QStringLiteral("ADF"));
+        const QString mod = po.value(QStringLiteral("scanMode")).toString().trimmed();
+        p.scanMode = mod.isEmpty()
+                         ? QString()
+                         : (mod.compare(QStringLiteral("Gray"), Qt::CaseInsensitive) == 0
+                                ? QStringLiteral("Gray")
+                                : QStringLiteral("Color"));
+        const int dpi = po.value(QStringLiteral("scanDpi")).toInt(0);
+        p.scanDpi = dpi > 0 ? dpi : 0;
+        p.pageSize = po.value(QStringLiteral("pageSize")).toString().trimmed();
+        p.duplexMode = parseTriStateBool(po.value(QStringLiteral("duplexMode")));
+        p.autoDeskew = parseTriStateBool(po.value(QStringLiteral("autoDeskew")));
+        p.autoCrop = parseTriStateBool(po.value(QStringLiteral("autoCrop")));
+        p.skipBlankPages = parseTriStateBool(po.value(QStringLiteral("skipBlankPages")));
+        const QString enh = po.value(QStringLiteral("enhanceMode")).toString().trimmed();
+        p.enhanceMode = enh.isEmpty() ? QString() : PageEnhancer::normalizeEnhanceMode(enh);
+        customScanProfiles.append(p);
     }
     return true;
 }
@@ -200,6 +269,27 @@ bool AppSettings::saveToFile(const QString &filePath) const {
     for (const QString &s : recentSenders)
         senders.append(s);
     obj.insert(QStringLiteral("recentSenders"), senders);
+    obj.insert(QStringLiteral("activeScanProfileId"), activeScanProfileId);
+
+    QJsonArray profilesArr;
+    for (const ScanProfile &p : customScanProfiles) {
+        QJsonObject po;
+        po.insert(QStringLiteral("id"), p.id);
+        po.insert(QStringLiteral("name"), p.name);
+        po.insert(QStringLiteral("scanSource"), p.scanSource);
+        po.insert(QStringLiteral("scanMode"), p.scanMode);
+        po.insert(QStringLiteral("scanDpi"), p.scanDpi);
+        po.insert(QStringLiteral("pageSize"), p.pageSize);
+        po.insert(QStringLiteral("duplexMode"), p.duplexMode);
+        po.insert(QStringLiteral("autoDeskew"), p.autoDeskew);
+        po.insert(QStringLiteral("autoCrop"), p.autoCrop);
+        po.insert(QStringLiteral("skipBlankPages"), p.skipBlankPages);
+        const QString cleanEnh = p.enhanceMode.trimmed();
+        po.insert(QStringLiteral("enhanceMode"),
+                  cleanEnh.isEmpty() ? QString() : PageEnhancer::normalizeEnhanceMode(cleanEnh));
+        profilesArr.append(po);
+    }
+    obj.insert(QStringLiteral("scanProfiles"), profilesArr);
 
     const QString tmp = filePath + QStringLiteral(".%1.tmp").arg(QDateTime::currentMSecsSinceEpoch());
     QFile file(tmp);
@@ -282,8 +372,22 @@ void AppSettings::recordRecentSender(const QString &senderName) {
         return;
     recentSenders.removeAll(clean);
     recentSenders.prepend(clean);
-    while (recentSenders.size() > 12)
+    while (recentSenders.size() > kMaxRecentSenders)
         recentSenders.removeLast();
+}
+
+bool AppSettings::removeRecentSender(const QString &senderName) {
+    const QString clean = senderName.trimmed();
+    if (clean.isEmpty())
+        return false;
+    return recentSenders.removeAll(clean) > 0;
+}
+
+bool AppSettings::clearRecentSenders() {
+    if (recentSenders.isEmpty())
+        return false;
+    recentSenders.clear();
+    return true;
 }
 
 OcrOptions AppSettings::baseOcrOptions(int jobs) const {
@@ -299,15 +403,36 @@ OcrOptions AppSettings::baseOcrOptions(int jobs) const {
 
 OcrOptions AppSettings::ocrOptionsForPage(const PageItem &page, int jobs) const {
     OcrOptions opts = baseOcrOptions(jobs);
-    opts.deskew = ocrDeskew && (std::abs(PageEnhancer::clampFineAngle(page.fineAngle)) < 0.05);
+    opts.deskew = ocrDeskew && !page.autoDeskewChecked &&
+                  (std::abs(PageEnhancer::clampFineAngle(page.fineAngle)) < 0.05);
     return opts;
 }
 
 OcrOptions AppSettings::ocrOptionsForPages(const QList<PageItem> &pages, int jobs) const {
     OcrOptions opts = baseOcrOptions(jobs);
-    const bool anyFineAngle = std::any_of(pages.cbegin(), pages.cend(), [](const PageItem &p) {
-        return std::abs(PageEnhancer::clampFineAngle(p.fineAngle)) >= 0.05;
+    const bool anyHandled = std::any_of(pages.cbegin(), pages.cend(), [](const PageItem &p) {
+        return p.autoDeskewChecked || std::abs(PageEnhancer::clampFineAngle(p.fineAngle)) >= 0.05;
     });
-    opts.deskew = ocrDeskew && !anyFineAngle;
+    opts.deskew = ocrDeskew && !anyHandled;
     return opts;
+}
+
+QList<ScanProfile> AppSettings::builtInScanProfiles() {
+    return {
+        ScanProfile{QStringLiteral("document"), QStringLiteral("Document"), true,
+                    QString(), QString(), 300, QString(), -1,
+                    1, 0, 1, QStringLiteral("document")},
+        ScanProfile{QStringLiteral("card_receipt"), QStringLiteral("Card / Receipt"), true,
+                    QStringLiteral("Flatbed"), QStringLiteral("Color"), 300, QStringLiteral("Auto"), -1,
+                    1, 1, 0, QStringLiteral("none")},
+        ScanProfile{QStringLiteral("photo"), QStringLiteral("Photo / High-Res"), true,
+                    QStringLiteral("Flatbed"), QStringLiteral("Color"), 600, QStringLiteral("Auto"), -1,
+                    0, 1, 0, QStringLiteral("none")},
+    };
+}
+
+QList<ScanProfile> AppSettings::allScanProfiles() const {
+    QList<ScanProfile> all = builtInScanProfiles();
+    all.append(customScanProfiles);
+    return all;
 }
