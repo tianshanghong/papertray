@@ -19,6 +19,15 @@ struct PageItem {
     QRectF cropRect;     // normalized 0..1 post-rotation/deskew rect; null = full page
     QList<QRectF> redactions; // normalized 0..1 pre-crop rects burned pure black before export & OCR
     bool autoDeskewChecked = false;
+    QString sourcePdfPath = {}; // immutable snapshot PDF path if imported from a PDF
+    int sourcePdfPage = 0;     // 1-based page index inside sourcePdfPath; 0 if not from a PDF
+    bool sourcePdfHasText = false;
+};
+
+struct PdfPageSpec {
+    QString pdfPath;
+    int startPage = 1; // 1-based inclusive
+    int endPage = 1;   // 1-based inclusive; <= 0 means 1-z (all pages)
 };
 
 struct PdfMetadata {
@@ -97,6 +106,12 @@ public:
 
     static bool assemblePdf(const QList<PageItem> &pages, const QString &outputPath,
                             QString *errorOut, const PdfMetadata &meta = {});
+    static bool isPageLosslessNativePdf(const PageItem &page);
+    static QHash<int, QString> extractPdfPagesText(const QString &pdfPath, int expectedPages = 0);
+    static bool extractPdfPage(const QString &sourcePdfPath, int oneBasedPage, int rotationDegrees,
+                               const QString &outputPath, QString *errorOut);
+    static bool mergePdfSpecs(const QList<PdfPageSpec> &specs, const QString &outputPath,
+                              QString *errorOut);
     static bool buildDocumentPdf(const QList<PageItem> &pages, const QString &directSourcePdf,
                                  bool doOcr, const OcrOptions &baseOcrOpts,
                                  const QHash<QString, QString> &preOcrCache,

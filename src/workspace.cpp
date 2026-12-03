@@ -18,7 +18,8 @@ void Workspace::setSelectedPageIndex(int index) {
 }
 
 void Workspace::pushUndoSnapshot() {
-    m_undoStack.append(WorkspaceSnapshot{m_pages, m_docMeta});
+    m_undoStack.append(WorkspaceSnapshot{m_pages, m_docMeta, m_editableSourcePdf,
+                                         m_editableSourcePdfSnapshot, m_editableSourceTransformed});
     if (m_undoStack.size() > 30)
         m_undoStack.removeFirst();
     m_redoStack.clear();
@@ -27,10 +28,14 @@ void Workspace::pushUndoSnapshot() {
 bool Workspace::undo() {
     if (m_undoStack.isEmpty())
         return false;
-    m_redoStack.append(WorkspaceSnapshot{m_pages, m_docMeta});
+    m_redoStack.append(WorkspaceSnapshot{m_pages, m_docMeta, m_editableSourcePdf,
+                                         m_editableSourcePdfSnapshot, m_editableSourceTransformed});
     const WorkspaceSnapshot snap = m_undoStack.takeLast();
     m_pages = snap.pages;
     m_docMeta = snap.docMeta;
+    m_editableSourcePdf = snap.editableSourcePdf;
+    m_editableSourcePdfSnapshot = snap.editableSourcePdfSnapshot;
+    m_editableSourceTransformed = snap.editableSourceTransformed;
     normalizeDocumentBreaks();
     ++m_revision;
     m_archivedCleanly = false;
@@ -42,10 +47,14 @@ bool Workspace::undo() {
 bool Workspace::redo() {
     if (m_redoStack.isEmpty())
         return false;
-    m_undoStack.append(WorkspaceSnapshot{m_pages, m_docMeta});
+    m_undoStack.append(WorkspaceSnapshot{m_pages, m_docMeta, m_editableSourcePdf,
+                                         m_editableSourcePdfSnapshot, m_editableSourceTransformed});
     const WorkspaceSnapshot snap = m_redoStack.takeLast();
     m_pages = snap.pages;
     m_docMeta = snap.docMeta;
+    m_editableSourcePdf = snap.editableSourcePdf;
+    m_editableSourcePdfSnapshot = snap.editableSourcePdfSnapshot;
+    m_editableSourceTransformed = snap.editableSourceTransformed;
     normalizeDocumentBreaks();
     ++m_revision;
     m_archivedCleanly = false;
@@ -62,7 +71,9 @@ int Workspace::indexOfPageId(int pageId) const {
     return -1;
 }
 
-PageItem Workspace::createPageItem(const QString &imagePath, int dpi, const QString &enhanceMode) {
+PageItem Workspace::createPageItem(const QString &imagePath, int dpi, const QString &enhanceMode,
+                                   const QString &sourcePdfPath, int sourcePdfPage,
+                                   bool sourcePdfHasText) {
     PageItem item;
     item.id = m_nextPageId++;
     item.imagePath = imagePath;
@@ -72,34 +83,91 @@ PageItem Workspace::createPageItem(const QString &imagePath, int dpi, const QStr
     item.enhanceMode = enhanceMode.isEmpty()
                            ? QString()
                            : PageEnhancer::normalizeEnhanceMode(enhanceMode);
+    item.sourcePdfPath = sourcePdfPath.trimmed();
+    item.sourcePdfPage = (item.sourcePdfPath.isEmpty() || sourcePdfPage <= 0) ? 0 : sourcePdfPage;
+    item.sourcePdfHasText = (item.sourcePdfPage > 0) && sourcePdfHasText;
+    item.autoDeskewChecked = (item.sourcePdfPage > 0);
     return item;
 }
 
-QList<PageItem> Workspace::appendImagePaths(const QStringList &imagePaths, int dpi,
+QList<PageItem> Workspace::insertImagePaths(int insertIndex, const QStringList &imagePaths, int dpi,
                                             const QString &sourcePdfPath, const QString &enhanceMode,
-                                            bool pushSnapshot) {
+                                            bool pushSnapshot, const QHash<int, bool> &pdfPagesWithText,
+                                            bool attachToFollowingDoc) {
     QList<PageItem> added;
     if (imagePaths.isEmpty())
         return added;
 
     const bool wasEmpty = m_pages.isEmpty();
+    const int idx = qBound(0, insertIndex, m_pages.size());
     if (pushSnapshot)
         pushUndoSnapshot();
 
+    const QString cleanPdf = sourcePdfPath.trimmed();
     added.reserve(imagePaths.size());
-    for (const QString &path : imagePaths) {
-        const PageItem item = createPageItem(path, dpi, enhanceMode);
-        m_pages.append(item);
-        added.append(item);
+    for (int k = 0; k < imagePaths.size(); ++k) {
+        const int pdfPage = cleanPdf.isEmpty() ? 0 : (k + 1);
+        const bool hasText = (pdfPage > 0) && pdfPagesWithText.value(pdfPage, false);
+        added.append(createPageItem(imagePaths.at(k), dpi, enhanceMode, cleanPdf, pdfPage, hasText));
     }
+
+    if (attachToFollowingDoc && idx < m_pages.size()) {
+        PageItem &following = m_pages[idx];
+        if (idx == 0 || following.startsNewDoc) {
+            added[0].startsNewDoc = following.startsNewDoc;
+            following.startsNewDoc = false;
+            if (m_docMeta.contains(following.id))
+                m_docMeta.insert(added.first().id, m_docMeta.take(following.id));
+        }
+    }
+
+    for (int k = 0; k < added.size(); ++k)
+        m_pages.insert(idx + k, added.at(k));
 
     if (wasEmpty && !m_pages.isEmpty())
         m_docMeta.insert(m_pages.first().id, m_emptyDocMeta);
 
     normalizeDocumentBreaks();
+    ++m_revision;
     m_archivedCleanly = false;
-    m_unmodifiedSourcePdf = (wasEmpty && !sourcePdfPath.isEmpty()) ? sourcePdfPath : QString();
+    m_unmodifiedSourcePdf = (wasEmpty && !cleanPdf.isEmpty()) ? cleanPdf : QString();
     return added;
+}
+
+QList<PageItem> Workspace::appendImagePaths(const QStringList &imagePaths, int dpi,
+                                            const QString &sourcePdfPath, const QString &enhanceMode,
+                                            bool pushSnapshot, const QHash<int, bool> &pdfPagesWithText) {
+    return insertImagePaths(m_pages.size(), imagePaths, dpi, sourcePdfPath, enhanceMode,
+                            pushSnapshot, pdfPagesWithText, false);
+}
+
+bool Workspace::replacePageAt(int index, const QString &imagePath, int dpi, const QString &enhanceMode,
+                              bool pushSnapshot, PageItem *outItem) {
+    if (index < 0 || index >= m_pages.size() || imagePath.isEmpty())
+        return false;
+    if (pushSnapshot)
+        pushUndoSnapshot();
+
+    const PageItem old = m_pages.at(index);
+    PageItem replacement = createPageItem(imagePath, dpi, enhanceMode);
+    replacement.startsNewDoc = old.startsNewDoc;
+    if ((index == 0 || old.startsNewDoc) && m_docMeta.contains(old.id))
+        m_docMeta.insert(replacement.id, m_docMeta.take(old.id));
+
+    m_pages[index] = replacement;
+    normalizeDocumentBreaks();
+    ++m_revision;
+    m_archivedCleanly = false;
+    m_unmodifiedSourcePdf.clear();
+    if (!m_editableSourcePdf.isEmpty() &&
+        (m_editableSourcePdfSnapshot.isEmpty() ||
+         (old.sourcePdfPage > 0 && old.sourcePdfPath == m_editableSourcePdfSnapshot))) {
+        m_editableSourceTransformed = true;
+    }
+    m_selectedPageIndex = index;
+    if (outItem)
+        *outItem = replacement;
+    return true;
 }
 
 QList<DocRange> Workspace::computeDocumentRanges() const {
@@ -579,6 +647,11 @@ bool Workspace::replacePagesWithMerged(int firstIndex, int secondIndex, const QS
     const int highIdx = qMax(firstIndex, secondIndex);
 
     pushUndoSnapshot();
+    const bool touchesEditable = m_editableSourcePdfSnapshot.isEmpty() ||
+                                 (m_pages.at(highIdx).sourcePdfPage > 0 &&
+                                  m_pages.at(highIdx).sourcePdfPath == m_editableSourcePdfSnapshot) ||
+                                 (m_pages.at(lowIdx).sourcePdfPage > 0 &&
+                                  m_pages.at(lowIdx).sourcePdfPath == m_editableSourcePdfSnapshot);
     removePageAtInternal(highIdx);
 
     const PageItem oldLow = m_pages.at(lowIdx);
@@ -592,6 +665,8 @@ bool Workspace::replacePagesWithMerged(int firstIndex, int secondIndex, const QS
     ++m_revision;
     m_archivedCleanly = false;
     m_unmodifiedSourcePdf.clear();
+    if (!m_editableSourcePdf.isEmpty() && touchesEditable)
+        m_editableSourceTransformed = true;
     m_selectedPageIndex = lowIdx;
     return true;
 }
@@ -636,7 +711,63 @@ bool Workspace::splitPageIntoCroppedItems(int index, const QList<MultiItemDetect
     ++m_revision;
     m_archivedCleanly = false;
     m_unmodifiedSourcePdf.clear();
+    if (!m_editableSourcePdf.isEmpty() &&
+        (m_editableSourcePdfSnapshot.isEmpty() ||
+         (orig.sourcePdfPage > 0 && orig.sourcePdfPath == m_editableSourcePdfSnapshot))) {
+        m_editableSourceTransformed = true;
+    }
     m_selectedPageIndex = index;
+    return true;
+}
+
+bool Workspace::replaceRangeWithPages(int startIndex, int count, const QList<PageItem> &replacement,
+                                      bool pushSnapshot) {
+    if (startIndex < 0 || count <= 0 || startIndex + count > m_pages.size() || replacement.isEmpty())
+        return false;
+
+    const PageItem firstOld = m_pages.at(startIndex);
+    const bool wasAnchor = (startIndex == 0 || firstOld.startsNewDoc);
+    const bool hadMeta = wasAnchor && m_docMeta.contains(firstOld.id);
+    const DocMeta savedMeta = hadMeta ? m_docMeta.value(firstOld.id) : DocMeta{};
+
+    if (pushSnapshot)
+        pushUndoSnapshot();
+
+    QList<PageItem> items = replacement;
+    for (int i = 0; i < items.size(); ++i) {
+        if (items[i].id <= 0)
+            items[i].id = m_nextPageId++;
+        else if (items[i].id >= m_nextPageId)
+            m_nextPageId = items[i].id + 1;
+        items[i].startsNewDoc = (i == 0) ? firstOld.startsNewDoc : false;
+    }
+
+    if (hadMeta)
+        m_docMeta.insert(items.first().id, savedMeta);
+
+    bool touchesEditable = m_editableSourcePdfSnapshot.isEmpty();
+    if (!touchesEditable) {
+        for (int i = 0; i < count; ++i) {
+            const PageItem &oldP = m_pages.at(startIndex + i);
+            if (oldP.sourcePdfPage > 0 && oldP.sourcePdfPath == m_editableSourcePdfSnapshot) {
+                touchesEditable = true;
+                break;
+            }
+        }
+    }
+
+    for (int i = 0; i < count; ++i)
+        m_pages.removeAt(startIndex);
+    for (int i = 0; i < items.size(); ++i)
+        m_pages.insert(startIndex + i, items.at(i));
+
+    normalizeDocumentBreaks();
+    ++m_revision;
+    m_archivedCleanly = false;
+    m_unmodifiedSourcePdf.clear();
+    if (!m_editableSourcePdf.isEmpty() && touchesEditable)
+        m_editableSourceTransformed = true;
+    m_selectedPageIndex = startIndex;
     return true;
 }
 
@@ -646,25 +777,60 @@ bool Workspace::movePage(int fromIndex, int toIndex) {
         return false;
     }
 
-    const int prevDoc0Anchor = m_pages.first().id;
-    const bool movedWasAnchor = (fromIndex == 0 || m_pages.at(fromIndex).startsNewDoc);
+    const QList<DocRange> rangesBefore = computeDocumentRanges();
+    const int fromDoc = docIndexForPage(fromIndex, rangesBefore);
+    const int toDoc = docIndexForPage(toIndex, rangesBefore);
+    const bool sameDoc = (fromDoc >= 0 && fromDoc == toDoc);
+
+    const PageItem origFrom = m_pages.at(fromIndex);
+    const bool fromWasAnchor = (fromIndex == 0 || origFrom.startsNewDoc);
+    const bool nextInSameDoc = (fromIndex + 1 < m_pages.size()) && !m_pages.at(fromIndex + 1).startsNewDoc;
+    const bool fromStandaloneDoc = fromWasAnchor && !nextInSameDoc;
+    const bool fromHadMeta = fromWasAnchor && m_docMeta.contains(origFrom.id);
+    const DocMeta savedFromMeta = fromHadMeta ? m_docMeta.value(origFrom.id) : DocMeta{};
 
     pushUndoSnapshot();
-    m_pages.move(fromIndex, toIndex);
+    PageItem moved = m_pages.takeAt(fromIndex);
 
-    if (toIndex == 0 && fromIndex > 0) {
-        if (movedWasAnchor) {
-            // Moving another document's first page to index 0 keeps the displaced old Doc 0 intact as Doc 2.
-            if (m_pages.size() > 1)
-                m_pages[1].startsNewDoc = true;
-        } else if (!m_docMeta.contains(m_pages.first().id) && m_docMeta.contains(prevDoc0Anchor)) {
-            m_docMeta.insert(m_pages.first().id, m_docMeta.value(prevDoc0Anchor));
+    // 1. Heal source document anchor & metadata before re-inserting moved page.
+    if (fromWasAnchor && nextInSameDoc && fromIndex < m_pages.size()) {
+        PageItem &sibling = m_pages[fromIndex];
+        sibling.startsNewDoc = (fromIndex > 0);
+        if (fromHadMeta)
+            m_docMeta.insert(sibling.id, savedFromMeta);
+        moved.startsNewDoc = false;
+    } else if (fromStandaloneDoc) {
+        moved.startsNewDoc = (toIndex > 0);
+    } else {
+        moved.startsNewDoc = false;
+    }
+
+    // 2. Insert at destination while preserving document breaks & metadata.
+    if (toIndex == 0) {
+        if (fromStandaloneDoc) {
+            if (!m_pages.isEmpty())
+                m_pages[0].startsNewDoc = true;
+            moved.startsNewDoc = false;
+        } else {
+            if (!m_pages.isEmpty()) {
+                const int prevAnchorId = m_pages.first().id;
+                if (m_docMeta.contains(prevAnchorId))
+                    m_docMeta.insert(moved.id, m_docMeta.value(prevAnchorId));
+                m_pages[0].startsNewDoc = false;
+            }
+            moved.startsNewDoc = false;
         }
-    } else if (!m_pages.isEmpty() && m_pages.first().id != prevDoc0Anchor && m_docMeta.contains(prevDoc0Anchor)) {
-        // Moved page 0 away inside a single document: preserve its metadata on the new first page unless
-        // the new first page already owns its own separate document break.
-        if (!m_pages.first().startsNewDoc)
-            m_docMeta.insert(m_pages.first().id, m_docMeta.value(prevDoc0Anchor));
+        m_pages.insert(0, moved);
+    } else if (sameDoc && !fromWasAnchor && toIndex < m_pages.size() && m_pages.at(toIndex).startsNewDoc) {
+        // Promoting a sibling to the front of its own document transfers the split anchor & metadata.
+        const int oldAnchorId = m_pages.at(toIndex).id;
+        moved.startsNewDoc = true;
+        if (m_docMeta.contains(oldAnchorId))
+            m_docMeta.insert(moved.id, m_docMeta.value(oldAnchorId));
+        m_pages[toIndex].startsNewDoc = false;
+        m_pages.insert(toIndex, moved);
+    } else {
+        m_pages.insert(toIndex, moved);
     }
 
     normalizeDocumentBreaks();
@@ -672,6 +838,20 @@ bool Workspace::movePage(int fromIndex, int toIndex) {
     m_unmodifiedSourcePdf.clear();
     m_selectedPageIndex = toIndex;
     return true;
+}
+
+void Workspace::pruneEditableSourceIfOrphaned() {
+    if (m_pages.isEmpty()) {
+        clearEditableSourcePdf();
+        return;
+    }
+    if (m_editableSourcePdf.isEmpty() || m_editableSourcePdfSnapshot.isEmpty() || m_editableSourceTransformed)
+        return;
+    const bool anySourceRemain = std::any_of(m_pages.cbegin(), m_pages.cend(), [&](const PageItem &p) {
+        return p.sourcePdfPage > 0 && p.sourcePdfPath == m_editableSourcePdfSnapshot;
+    });
+    if (!anySourceRemain)
+        clearEditableSourcePdf();
 }
 
 void Workspace::removePageAtInternal(int index) {
@@ -696,6 +876,7 @@ bool Workspace::deletePage(int index) {
     normalizeDocumentBreaks();
     m_archivedCleanly = false;
     m_unmodifiedSourcePdf.clear();
+    pruneEditableSourceIfOrphaned();
     m_selectedPageIndex = m_pages.isEmpty() ? -1 : qMin(index, m_pages.size() - 1);
     return true;
 }
@@ -717,6 +898,7 @@ int Workspace::removePagesByIds(const QSet<int> &pageIds, bool pushSnapshot) {
     normalizeDocumentBreaks();
     m_archivedCleanly = false;
     m_unmodifiedSourcePdf.clear();
+    pruneEditableSourceIfOrphaned();
     m_selectedPageIndex = m_pages.isEmpty() ? -1 : qBound(0, m_selectedPageIndex, m_pages.size() - 1);
     return indicesToRemove.size();
 }
@@ -745,30 +927,37 @@ bool Workspace::removeAnchorIds(const QSet<int> &anchorIds) {
     normalizeDocumentBreaks();
     m_archivedCleanly = false;
     m_unmodifiedSourcePdf.clear();
+    pruneEditableSourceIfOrphaned();
     m_selectedPageIndex = m_pages.isEmpty() ? -1 : 0;
     return true;
 }
 
-bool Workspace::interleaveBacks(int frontCount, bool reverseBacks) {
-    if (frontCount <= 0 || frontCount >= m_pages.size())
+bool Workspace::interleaveBacks(int frontCount, bool reverseBacks, int startIndex) {
+    if (startIndex < 0 || frontCount <= 0 || startIndex + frontCount >= m_pages.size())
         return false;
-    const QList<PageItem> fronts = m_pages.mid(0, frontCount);
-    QList<PageItem> backs = m_pages.mid(frontCount);
+    const QList<PageItem> prefix = (startIndex > 0) ? m_pages.mid(0, startIndex) : QList<PageItem>{};
+    const bool startHadNewDoc = (startIndex > 0) && m_pages.at(startIndex).startsNewDoc;
+    const QList<PageItem> fronts = m_pages.mid(startIndex, frontCount);
+    QList<PageItem> backs = m_pages.mid(startIndex + frontCount);
     if (reverseBacks)
         std::reverse(backs.begin(), backs.end());
 
     QList<PageItem> combined;
-    combined.reserve(m_pages.size());
+    combined.reserve(prefix.size() + fronts.size() + backs.size());
+    combined.append(prefix);
     const int maxLen = qMax(fronts.size(), backs.size());
+    bool isFirstInSegment = true;
     for (int i = 0; i < maxLen; ++i) {
         if (i < fronts.size()) {
             PageItem f = fronts.at(i);
-            f.startsNewDoc = false;
+            f.startsNewDoc = isFirstInSegment ? startHadNewDoc : false;
+            isFirstInSegment = false;
             combined.append(f);
         }
         if (i < backs.size()) {
             PageItem b = backs.at(i);
-            b.startsNewDoc = false;
+            b.startsNewDoc = isFirstInSegment ? startHadNewDoc : false;
+            isFirstInSegment = false;
             combined.append(b);
         }
     }
@@ -783,7 +972,7 @@ bool Workspace::combineSides(bool reverseBacks) {
     if (m_pages.size() < 2 || (m_pages.size() % 2) != 0)
         return false;
     pushUndoSnapshot();
-    if (!interleaveBacks(m_pages.size() / 2, reverseBacks))
+    if (!interleaveBacks(m_pages.size() / 2, reverseBacks, 0))
         return false;
     m_selectedPageIndex = 0;
     return true;
@@ -799,6 +988,7 @@ void Workspace::clear() {
     m_emptyDocMeta.date = QDate::currentDate().toString(QStringLiteral("yyyy-MM-dd"));
     m_archivedCleanly = false;
     m_unmodifiedSourcePdf.clear();
+    clearEditableSourcePdf();
     m_selectedPageIndex = -1;
 }
 
@@ -830,6 +1020,10 @@ QVariantList Workspace::pagesModel() const {
         map.insert(QStringLiteral("hasRedactions"), !redactQuery.isEmpty());
         map.insert(QStringLiteral("redactionCount"), item.redactions.size());
         map.insert(QStringLiteral("dpi"), item.dpi);
+        const bool fromPdf = !item.sourcePdfPath.trimmed().isEmpty() && item.sourcePdfPage > 0;
+        map.insert(QStringLiteral("fromPdf"), fromPdf);
+        map.insert(QStringLiteral("sourcePdfPage"), item.sourcePdfPage);
+        map.insert(QStringLiteral("isLosslessPdf"), Archiver::isPageLosslessNativePdf(item));
         map.insert(QStringLiteral("startsNewDoc"), i > 0 && item.startsNewDoc);
         map.insert(QStringLiteral("docIndex"), r.docIndex);
         map.insert(QStringLiteral("docNumber"), r.docIndex + 1);
@@ -882,13 +1076,20 @@ QVariantList Workspace::documentsModel(const QString &namingTemplate) const {
 }
 
 QJsonObject Workspace::toSessionJson(const QHash<int, QString> &relativeFilesByPageId,
-                                     const QString &selectedSubfolder) const {
+                                     const QString &selectedSubfolder,
+                                     const QHash<QString, QString> &relativeSourcePdfs) const {
     QJsonObject root;
     root.insert(QStringLiteral("version"), 1);
     root.insert(QStringLiteral("timestamp"), QDateTime::currentDateTimeUtc().toString(Qt::ISODate));
     root.insert(QStringLiteral("selectedPageIndex"), m_selectedPageIndex);
     root.insert(QStringLiteral("selectedSubfolder"), selectedSubfolder);
     root.insert(QStringLiteral("unmodifiedSourcePdf"), m_unmodifiedSourcePdf);
+    root.insert(QStringLiteral("editableSourcePdf"), m_editableSourcePdf);
+    const QString relEditSnap = relativeSourcePdfs.value(m_editableSourcePdfSnapshot);
+    if (!relEditSnap.isEmpty())
+        root.insert(QStringLiteral("editableSourcePdfSnapshot"), relEditSnap);
+    if (m_editableSourceTransformed)
+        root.insert(QStringLiteral("editableSourceTransformed"), true);
 
     QJsonArray pagesArr;
     for (const PageItem &p : m_pages) {
@@ -904,6 +1105,12 @@ QJsonObject Workspace::toSessionJson(const QHash<int, QString> &relativeFilesByP
         po.insert(QStringLiteral("fineAngle"), PageEnhancer::clampFineAngle(p.fineAngle));
         po.insert(QStringLiteral("autoDeskewChecked"), p.autoDeskewChecked);
         po.insert(QStringLiteral("enhanceMode"), PageEnhancer::normalizeEnhanceMode(p.enhanceMode));
+        const QString relPdf = relativeSourcePdfs.value(p.sourcePdfPath);
+        if (!relPdf.isEmpty() && p.sourcePdfPage > 0) {
+            po.insert(QStringLiteral("sourcePdfFile"), relPdf);
+            po.insert(QStringLiteral("sourcePdfPage"), p.sourcePdfPage);
+            po.insert(QStringLiteral("sourcePdfHasText"), p.sourcePdfHasText);
+        }
         const QRectF crop = PageEnhancer::normalizeCropRect(p.cropRect);
         if (!crop.isNull()) {
             po.insert(QStringLiteral("cropRect"),
@@ -937,7 +1144,7 @@ QJsonObject Workspace::toSessionJson(const QHash<int, QString> &relativeFilesByP
 }
 
 bool Workspace::loadFromSessionJson(const QJsonObject &root, const QString &pagesDir,
-                                    QString *selectedSubfolderOut) {
+                                    QString *selectedSubfolderOut, const QString &sourcesDir) {
     if (root.value(QStringLiteral("version")).toInt(0) != 1)
         return false;
     const QJsonArray pagesArr = root.value(QStringLiteral("pages")).toArray();
@@ -945,6 +1152,7 @@ bool Workspace::loadFromSessionJson(const QJsonObject &root, const QString &page
         return false;
 
     const QDir dir(pagesDir);
+    const QDir srcDir(sourcesDir);
     QList<PageItem> loadedPages;
     loadedPages.reserve(pagesArr.size());
     int maxId = 0;
@@ -970,6 +1178,18 @@ bool Workspace::loadFromSessionJson(const QJsonObject &root, const QString &page
         item.fineAngle = PageEnhancer::clampFineAngle(po.value(QStringLiteral("fineAngle")).toDouble(0.0));
         item.autoDeskewChecked = po.value(QStringLiteral("autoDeskewChecked")).toBool(false);
         item.enhanceMode = PageEnhancer::normalizeEnhanceMode(po.value(QStringLiteral("enhanceMode")).toString());
+
+        const QString relPdfFile =
+            QFileInfo(po.value(QStringLiteral("sourcePdfFile")).toString().trimmed()).fileName();
+        const int pdfPage = po.value(QStringLiteral("sourcePdfPage")).toInt(0);
+        if (!sourcesDir.trimmed().isEmpty() && !relPdfFile.isEmpty() && pdfPage > 0) {
+            const QString fullPdf = srcDir.filePath(relPdfFile);
+            if (QFileInfo::exists(fullPdf) && QFileInfo(fullPdf).size() > 0) {
+                item.sourcePdfPath = fullPdf;
+                item.sourcePdfPage = pdfPage;
+                item.sourcePdfHasText = po.value(QStringLiteral("sourcePdfHasText")).toBool(false);
+            }
+        }
 
         const QJsonArray ca = po.value(QStringLiteral("cropRect")).toArray();
         if (ca.size() == 4) {
@@ -1021,6 +1241,18 @@ bool Workspace::loadFromSessionJson(const QJsonObject &root, const QString &page
 
     const QString srcPdf = root.value(QStringLiteral("unmodifiedSourcePdf")).toString().trimmed();
     m_unmodifiedSourcePdf = (!srcPdf.isEmpty() && QFileInfo::exists(srcPdf)) ? srcPdf : QString();
+    const QString editPdf = root.value(QStringLiteral("editableSourcePdf")).toString().trimmed();
+    m_editableSourcePdf = (!editPdf.isEmpty() && QFileInfo::exists(editPdf)) ? editPdf : QString();
+    const QString relEditSnap =
+        QFileInfo(root.value(QStringLiteral("editableSourcePdfSnapshot")).toString().trimmed()).fileName();
+    if (!m_editableSourcePdf.isEmpty() && !sourcesDir.trimmed().isEmpty() && !relEditSnap.isEmpty()) {
+        const QString fullSnap = srcDir.filePath(relEditSnap);
+        m_editableSourcePdfSnapshot = QFileInfo::exists(fullSnap) ? fullSnap : QString();
+    } else {
+        m_editableSourcePdfSnapshot.clear();
+    }
+    m_editableSourceTransformed = root.value(QStringLiteral("editableSourceTransformed")).toBool(false);
+    pruneEditableSourceIfOrphaned();
     const int savedSel = root.value(QStringLiteral("selectedPageIndex")).toInt(0);
     m_selectedPageIndex = qBound(0, savedSel, m_pages.size() - 1);
     ++m_revision;

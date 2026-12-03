@@ -74,9 +74,11 @@ Recommends: sane-airscan, ocrmypdf, tesseract-ocr, qpdf, gvfs-backends, qt6-wayl
 Description: Scan, OCR, AI-name, and archive letters and contracts
  Fast native Linux desktop scanner and CLI bridging Simple Scan and NAS or
  Paperless-ngx workflows. Supports SANE USB/AirScan streaming scans, hardware &
- manual duplex, crop size presets, flatbed multi-item split, 2-up merge,
- pixel-burned redaction, searchable PDF/A OCR, AI naming/splitting & nested
- subfolder routing, optional AES-256 PDF encryption, and local or SMB archiving.
+ manual duplex, saddle-stitch booklet unfolding, lossless native PDF editing,
+ targeted page insert/replace, drag-and-drop reordering, crop size presets,
+ flatbed multi-item split, 2-up merge, pixel-burned redaction, searchable PDF/A
+ OCR, AI naming/splitting & nested subfolder routing, optional AES-256 PDF
+ encryption, and local or SMB archiving.
 EOF
 
 OUT_DEB="$ROOT/dist/papertray_${VERSION}_${ARCH}.deb"

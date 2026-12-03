@@ -2,6 +2,7 @@
 #include "portalfilepicker.h"
 
 #include <QClipboard>
+#include <QCryptographicHash>
 #include <QDate>
 #include <QDateTime>
 #include <QDir>
@@ -39,6 +40,24 @@ QString filenameForStagedPdf(const QString &desiredFilename) {
     if (clean.isEmpty())
         clean = QStringLiteral("Document");
     return clean + QStringLiteral(".pdf");
+}
+
+int removedPagesBeforeSplit(const Workspace &ws, const QSet<int> &anchorIds,
+                            int splitIndex, bool *touchesSplitDocOut) {
+    if (touchesSplitDocOut)
+        *touchesSplitDocOut = false;
+    if (anchorIds.isEmpty())
+        return 0;
+    int countBefore = 0;
+    for (const DocRange &r : ws.computeDocumentRanges()) {
+        if (!anchorIds.contains(r.anchorPageId))
+            continue;
+        if (touchesSplitDocOut && splitIndex >= r.startPage && splitIndex <= r.endPage)
+            *touchesSplitDocOut = true;
+        if (r.startPage < splitIndex)
+            countBefore += qMin(splitIndex, r.endPage + 1) - r.startPage;
+    }
+    return countBefore;
 }
 
 bool findScanProfileById(const AppSettings &settings, const QString &profileId, ScanProfile *out) {
@@ -94,14 +113,159 @@ QString uniqueCustomProfileId(const AppSettings &settings, const QString &cleanN
     return uniqueId;
 }
 
+BookletOptions parseBookletOptions(const QVariantMap &map, bool defaultReverseBack) {
+    BookletOptions opts;
+    opts.duplex = map.value(QStringLiteral("duplex"), true).toBool();
+    opts.reverseBackPass = map.value(QStringLiteral("reverseBackPass"), defaultReverseBack).toBool();
+    opts.outerFirst = map.value(QStringLiteral("outerFirst"), true).toBool();
+    opts.swapFrontBack = map.value(QStringLiteral("swapFrontBack"), false).toBool();
+    opts.rtl = map.value(QStringLiteral("rtl"), false).toBool();
+    auto normRot = [](int r) {
+        const int m = ((r % 360) + 360) % 360;
+        return ((m + 45) / 90 * 90) % 360;
+    };
+    opts.frontRotation = normRot(map.value(QStringLiteral("frontRotation"), 0).toInt());
+    opts.backRotation = normRot(map.value(QStringLiteral("backRotation"), 0).toInt());
+    opts.splitRatio = qBound(0.30, map.value(QStringLiteral("splitRatio"), 0.5).toDouble(), 0.70);
+    opts.gutterTrimMm = qBound(0.0, map.value(QStringLiteral("gutterTrimMm"), 0.0).toDouble(), 15.0);
+    opts.removeTrailingBlanks = map.value(QStringLiteral("removeTrailingBlanks"), true).toBool();
+    if (map.value(QStringLiteral("autoCropBorders"), true).toBool()) {
+        const QVariant cropVar = map.value(QStringLiteral("spreadCropRect"));
+        QRectF r;
+        if (cropVar.canConvert<QRectF>())
+            r = cropVar.toRectF();
+        if ((!r.isValid() || r.isNull()) && cropVar.typeId() == QMetaType::QVariantMap) {
+            const QVariantMap cm = cropVar.toMap();
+            r = QRectF(cm.value(QStringLiteral("x")).toDouble(),
+                       cm.value(QStringLiteral("y")).toDouble(),
+                       cm.value(QStringLiteral("width")).toDouble(),
+                       cm.value(QStringLiteral("height")).toDouble());
+        }
+        opts.spreadCropRect = PageEnhancer::normalizeCropRect(r);
+    }
+    if (map.contains(QStringLiteral("mirrorBackCrop")))
+        opts.mirrorBackCrop = map.value(QStringLiteral("mirrorBackCrop")).toBool() ? 1 : 0;
+    return opts;
+}
+
+QString buildBookletPreviewUrl(const PageItem &item, int extraRot, const QString &bookletHalf,
+                               double splitRatio, double gutterTrimMm,
+                               const QRectF &spreadCropRect = {}) {
+    const double angle = PageEnhancer::clampFineAngle(item.fineAngle);
+    const QString enh = PageEnhancer::normalizeEnhanceMode(item.enhanceMode);
+    const QString cropQuery = PageEnhancer::formatCropQuery(item.cropRect);
+    const QString cropParam = cropQuery.isEmpty() ? QStringLiteral("none") : cropQuery;
+    const QString redactQuery = PageEnhancer::formatRedactionsQuery(item.redactions);
+    const QString redactParam = redactQuery.isEmpty() ? QStringLiteral("none") : redactQuery;
+    const QString spreadCropQuery = PageEnhancer::formatCropQuery(spreadCropRect);
+    const QString spreadCropParam = spreadCropQuery.isEmpty() ? QStringLiteral("none") : spreadCropQuery;
+    const int dpi = item.dpi > 0 ? item.dpi : 300;
+    const int normExtra = ((extraRot % 360) + 360) % 360;
+    return QStringLiteral("image://page/%1?rot=%2&angle=%3&enh=%4&thumb=0&crop=%5&redact=%6"
+                          "&extraRot=%7&bookletHalf=%8&split=%9&gutter=%10&dpi=%11&spreadCrop=%12")
+        .arg(item.id)
+        .arg(item.rotation)
+        .arg(QString::number(angle, 'f', 1))
+        .arg(enh, cropParam, redactParam)
+        .arg(normExtra)
+        .arg(bookletHalf)
+        .arg(QString::number(qBound(0.30, splitRatio, 0.70), 'f', 4))
+        .arg(QString::number(qBound(0.0, gutterTrimMm, 15.0), 'f', 2))
+        .arg(dpi)
+        .arg(spreadCropParam);
+}
+
+QSizeF computeSpreadSizeMm(const QSize &orientedPx, const PageItem &page, int extraRot,
+                           const QRectF &spreadCropRect = {}) {
+    QSize px = orientedPx;
+    if (!px.isValid())
+        return QSizeF(297.0, 210.0);
+    const QRectF crop = PageEnhancer::normalizeCropRect(page.cropRect);
+    if (!crop.isNull()) {
+        px.setWidth(qMax(1, static_cast<int>(std::lround(px.width() * crop.width()))));
+        px.setHeight(qMax(1, static_cast<int>(std::lround(px.height() * crop.height()))));
+    }
+    const int rotMod180 = ((extraRot % 180) + 180) % 180;
+    int widthPx = (rotMod180 == 90) ? px.height() : px.width();
+    int heightPx = (rotMod180 == 90) ? px.width() : px.height();
+    const QRectF sCrop = PageEnhancer::normalizeCropRect(spreadCropRect);
+    if (!sCrop.isNull()) {
+        widthPx = qMax(1, static_cast<int>(std::lround(widthPx * sCrop.width())));
+        heightPx = qMax(1, static_cast<int>(std::lround(heightPx * sCrop.height())));
+    }
+    const int dpi = page.dpi > 0 ? page.dpi : 300;
+    return QSizeF(qMax(20.0, widthPx * 25.4 / dpi), qMax(20.0, heightPx * 25.4 / dpi));
+}
+
+int nearestSupportedResolution(const QList<int> &resolutions, int targetDpi) {
+    if (resolutions.isEmpty())
+        return targetDpi;
+    int best = resolutions.first();
+    int bestDist = qAbs(best - targetDpi);
+    for (int r : resolutions) {
+        const int dist = qAbs(r - targetDpi);
+        if (dist < bestDist || (dist == bestDist && r > best)) {
+            best = r;
+            bestDist = dist;
+        }
+    }
+    return best;
+}
+
+void buildBookletSampleLists(const QList<PageItem> &allPages, const DocRange &range,
+                             const QList<int> &sheetIndices,
+                             const BookletOptions &opts,
+                             QList<BookletSampleSide> *frontsOut,
+                             QList<BookletSampleSide> *backsOut) {
+    const int sideCount = range.endPage - range.startPage + 1;
+    const QList<BookletHalfSpec> plan = PageEnhancer::computeBookletPlan(sideCount, opts);
+    if (plan.size() >= 4) {
+        for (int sh : sheetIndices) {
+            const int specFrontIdx = 2 * sh;
+            const int specBackIdx = 2 * sh + 1;
+            if (specFrontIdx < 0 || specBackIdx >= plan.size())
+                continue;
+            const int fIdx = range.startPage + plan.at(specFrontIdx).sourceIndex;
+            const int bIdx = range.startPage + plan.at(specBackIdx).sourceIndex;
+            if (frontsOut && fIdx >= 0 && fIdx <= range.endPage) {
+                const PageItem &f = allPages.at(fIdx);
+                frontsOut->append(BookletSampleSide{f.imagePath, f.rotation, f.fineAngle, f.cropRect, f.dpi});
+            }
+            if (backsOut && bIdx >= 0 && bIdx <= range.endPage) {
+                const PageItem &b = allPages.at(bIdx);
+                backsOut->append(BookletSampleSide{b.imagePath, b.rotation, b.fineAngle, b.cropRect, b.dpi});
+            }
+        }
+        return;
+    }
+
+    for (int sh : sheetIndices) {
+        const int fIdx = range.startPage + 2 * sh;
+        const int bIdx = fIdx + 1;
+        if (frontsOut && fIdx >= 0 && fIdx <= range.endPage) {
+            const PageItem &f = allPages.at(fIdx);
+            frontsOut->append(BookletSampleSide{f.imagePath, f.rotation, f.fineAngle, f.cropRect, f.dpi});
+        }
+        if (backsOut && bIdx >= 0 && bIdx <= range.endPage) {
+            const PageItem &b = allPages.at(bIdx);
+            backsOut->append(BookletSampleSide{b.imagePath, b.rotation, b.fineAngle, b.cropRect, b.dpi});
+        }
+    }
+}
+
 } // namespace
 
 PageImageProvider::PageImageProvider()
     : QQuickImageProvider(QQuickImageProvider::Image) {}
 
-void PageImageProvider::setPaths(const QHash<int, QString> &paths) {
+void PageImageProvider::setPaths(const QHash<int, QString> &paths, bool clearExisting) {
     QMutexLocker locker(&m_mutex);
-    m_paths = paths;
+    if (clearExisting) {
+        m_paths = paths;
+    } else {
+        for (auto it = paths.cbegin(); it != paths.cend(); ++it)
+            m_paths.insert(it.key(), it.value());
+    }
 }
 
 QImage PageImageProvider::requestImage(const QString &id, QSize *size, const QSize &requestedSize) {
@@ -133,6 +297,12 @@ QImage PageImageProvider::requestImage(const QString &id, QSize *size, const QSi
                                          ? QList<QRectF>()
                                          : PageEnhancer::parseRedactionsQuery(redactStr);
     const bool isThumb = query.queryItemValue(QStringLiteral("thumb")) == QStringLiteral("1");
+    const QString bookletHalf = query.queryItemValue(QStringLiteral("bookletHalf")).trimmed();
+    const int extraRot = query.queryItemValue(QStringLiteral("extraRot")).toInt();
+    const QString spreadCropStr = query.queryItemValue(QStringLiteral("spreadCrop"));
+    const QRectF spreadCrop = (spreadCropStr.isEmpty() || spreadCropStr == QStringLiteral("none"))
+                                  ? QRectF()
+                                  : PageEnhancer::parseCropQuery(spreadCropStr);
 
     QImageReader reader(filePath);
     reader.setAutoTransform(true);
@@ -159,7 +329,25 @@ QImage PageImageProvider::requestImage(const QString &id, QSize *size, const QSi
     if (img.isNull())
         return {};
 
+    const double readerScale = (naturalSize.isValid() && naturalSize.width() > 0 && img.width() > 0)
+                                   ? (static_cast<double>(img.width()) / static_cast<double>(naturalSize.width()))
+                                   : 1.0;
+
     img = PageEnhancer::applyEnhancements(img, rotation, fineAngle, enhanceMode, cropRect, redactions);
+    if (bookletHalf == QStringLiteral("left") || bookletHalf == QStringLiteral("right")) {
+        bool okSplit = false;
+        const double rawSplit = query.queryItemValue(QStringLiteral("split")).toDouble(&okSplit);
+        const double splitRatio = okSplit ? rawSplit : 0.5;
+        bool okGutter = false;
+        const double rawGutter = query.queryItemValue(QStringLiteral("gutter")).toDouble(&okGutter);
+        const double gutterMm = okGutter ? rawGutter : 0.0;
+        const int srcDpi = query.queryItemValue(QStringLiteral("dpi")).toInt();
+        const int scaledDpi = qMax(12, static_cast<int>(std::lround((srcDpi > 0 ? srcDpi : 300) * readerScale)));
+        img = PageEnhancer::splitBookletHalfImage(img, extraRot, bookletHalf == QStringLiteral("right"),
+                                                  splitRatio, gutterMm, scaledDpi, spreadCrop);
+    } else if (bookletHalf == QStringLiteral("spread") || extraRot != 0) {
+        img = PageEnhancer::prepareBookletSpread(img, extraRot, spreadCrop);
+    }
     if (isThumb && PageEnhancer::hasCrop(cropRect) && (img.width() > 360 || img.height() > 360))
         img = img.scaled(360, 360, Qt::KeepAspectRatio, Qt::SmoothTransformation);
 
@@ -180,7 +368,11 @@ Backend::Backend(const QString &configDirectory, FilePicker *picker, QObject *pa
         m_picker = new PortalFilePicker(this);
 
     connect(m_picker, &FilePicker::filesPicked, this, [this](const QStringList &paths) {
-        importLocalFiles(paths);
+        const int insertIdx = m_pendingImportInsertIndex;
+        const bool attach = m_pendingImportAttachToFollowing;
+        m_pendingImportInsertIndex = -1;
+        m_pendingImportAttachToFollowing = false;
+        importLocalFilesAt(paths, insertIdx, attach);
     });
     connect(m_picker, &FilePicker::folderPicked, this, [this](const QString &path) {
         if (m_pickerPurpose == PickerPurpose::ArchiveFolder)
@@ -193,7 +385,13 @@ Backend::Backend(const QString &configDirectory, FilePicker *picker, QObject *pa
             savePageImageToPath(m_saveImagePageIndex, path);
     });
     connect(m_picker, &FilePicker::failed, this, [this](const QString &error) {
+        m_pendingImportInsertIndex = -1;
+        m_pendingImportAttachToFollowing = false;
         setError(error);
+    });
+    connect(m_picker, &FilePicker::cancelled, this, [this]() {
+        m_pendingImportInsertIndex = -1;
+        m_pendingImportAttachToFollowing = false;
     });
 
     connect(&m_scanner, &Scanner::devicesDiscovered, this, [this](const QList<ScannerDevice> &devices) {
@@ -251,104 +449,19 @@ Backend::Backend(const QString &configDirectory, FilePicker *picker, QObject *pa
     connect(&m_scanner, &Scanner::pageScanned, this, [this](const QString &filePath) {
         m_pipelineArmed = true;
         m_pipelineWasArmed = true;
-        handleStreamedPage(filePath, m_settings.scanDpi, true);
+        handleStreamedPage(filePath, m_activeBookletScan ? m_activeBookletDpi : m_settings.scanDpi, true);
     });
 
     connect(&m_scanner, &Scanner::scanCompleted, this, [this](const QStringList &paths) {
-        const int backTarget = m_pendingBackFrontCount;
-        const bool duplexFronts = m_scanningDuplexFronts;
-        m_pendingBackFrontCount = -1;
-        m_scanningDuplexFronts = false;
-        setBusyState(false);
-        m_pipelineArmed = true;
-        m_pipelineWasArmed = true;
-
-        QStringList remaining;
-        for (const QString &p : paths) {
-            if (!m_streamedScanPaths.contains(p))
-                remaining.append(p);
-        }
-        const int streamedCount = m_streamedScanPaths.size();
-        const bool hadSnapshot = m_streamedScanSnapshotPushed;
-        m_streamedScanPaths.clear();
-        m_streamedScanSnapshotPushed = false;
-        m_streamedScannedTotal = qMax(paths.size(), streamedCount);
-
-        if (backTarget > 0) {
-            if (!remaining.isEmpty()) {
-                const QList<PageItem> added = m_workspace.appendImagePaths(
-                    remaining, m_settings.scanDpi, {}, m_settings.defaultEnhanceMode, !hadSnapshot);
-                notifyWorkspaceChanged(NotifyAllDoc);
-                for (const PageItem &item : added)
-                    enqueueAnalysisOrBackgroundForPage(item, false);
-            }
-            m_workspace.interleaveBacks(backTarget, m_settings.reverseBackOrder);
-            m_awaitingBackSides = false;
-            m_duplexFrontCount = 0;
-            m_workspace.setSelectedPageIndex(m_workspace.selectedPageIndex());
-            notifyWorkspaceChanged(NotifyAllDoc | NotifyDuplex);
-            setStatus(tr("Scanned %n back pages and interleaved with fronts.", "", paths.size()));
-            if (m_settings.skipBlankPages)
-                removeBlankPagesInternal(false);
-            else
-                scheduleBackgroundAiPrefetch();
-            return;
-        }
-
-        if (!remaining.isEmpty()) {
-            const QList<PageItem> added = m_workspace.appendImagePaths(
-                remaining, m_settings.scanDpi, {}, m_settings.defaultEnhanceMode, !hadSnapshot);
-            if (m_workspace.selectedPageIndex() < 0 && !m_workspace.isEmpty())
-                m_workspace.setSelectedPageIndex(0);
-            notifyWorkspaceChanged(NotifyAllDoc);
-            for (const PageItem &item : added)
-                enqueueAnalysisOrBackgroundForPage(item, m_settings.skipBlankPages);
-        }
-
-        if (duplexFronts) {
-            m_awaitingBackSides = true;
-            m_duplexFrontCount = m_workspace.pageCount();
-            emit duplexStateChanged();
-            setStatus(tr("Scanned %n front pages. Flip the stack and load it into the feeder for back sides.",
-                         "", m_streamedScannedTotal));
-            return;
-        }
-
-        if (m_analyzeRunning > 0 || !m_analyzeQueue.isEmpty())
-            m_scanFinishedWhileAnalyzing = true;
-
-        const int kept = qMax(0, m_streamedScannedTotal - m_streamedSkippedBlanks);
-        if (m_streamedSkippedBlanks > 0) {
-            setStatus(tr("Scanned %n pages.", "", kept) + QStringLiteral(" ") +
-                      tr("(%n blank skipped)", "", m_streamedSkippedBlanks));
-        } else {
-            setStatus(tr("Scanned %n pages.", "", m_streamedScannedTotal));
-        }
-        scheduleBackgroundAiPrefetch();
+        onScannerCompleted(paths);
     });
 
     connect(&m_scanner, &Scanner::scanFailed, this, [this](const QString &error) {
-        m_pendingBackFrontCount = -1;
-        m_scanningDuplexFronts = false;
-        m_streamedScanPaths.clear();
-        m_streamedScanSnapshotPushed = false;
-        m_scanFinishedWhileAnalyzing = false;
-        setBusyState(false);
-        setError(error);
+        onScannerFailed(error);
     });
 
     connect(&m_scanner, &Scanner::scanCancelled, this, [this] {
-        const int streamedCount = m_streamedScanPaths.size();
-        m_pendingBackFrontCount = -1;
-        m_scanningDuplexFronts = false;
-        m_streamedScanPaths.clear();
-        m_streamedScanSnapshotPushed = false;
-        m_scanFinishedWhileAnalyzing = false;
-        setBusyState(false);
-        if (streamedCount > 0)
-            setStatus(tr("Scan cancelled (%n pages kept).", "", streamedCount));
-        else
-            setStatus(tr("Scan cancelled."));
+        onScannerCancelled();
     });
 
     m_settings.loadFromFile(m_configFilePath);
@@ -426,11 +539,29 @@ void Backend::persistSettings() {
     m_settings.saveToFile(m_configFilePath);
 }
 
+void Backend::clearDuplexAndBookletState() {
+    const bool changed = m_awaitingBackSides || m_duplexFrontCount != 0 ||
+                         m_duplexStartIndex != 0 || m_inBackSidesPass ||
+                         !m_backPassStreamedPageIds.isEmpty() ||
+                         m_activeBookletScan || m_pendingBookletReadyAfterAnalysis;
+    const bool wasBooklet = m_activeBookletScan;
+    m_awaitingBackSides = false;
+    m_duplexFrontCount = 0;
+    m_duplexStartIndex = 0;
+    m_inBackSidesPass = false;
+    m_backPassStreamedPageIds.clear();
+    m_activeBookletScan = false;
+    m_pendingBookletReadyAfterAnalysis = false;
+    if (changed)
+        emit duplexStateChanged();
+    if (wasBooklet)
+        emit bookletScanAborted();
+}
+
 void Backend::notifyWorkspaceChanged(int flags) {
-    if ((flags & ResetDuplexIfEmpty) && m_workspace.isEmpty() && m_awaitingBackSides) {
-        m_awaitingBackSides = false;
-        m_duplexFrontCount = 0;
-        flags |= NotifyDuplex;
+    if ((flags & ResetDuplexIfEmpty) && m_workspace.isEmpty() &&
+        (m_awaitingBackSides || m_activeBookletScan)) {
+        clearDuplexAndBookletState();
     }
     if (flags & SyncProvider)
         syncImageProvider();
@@ -516,6 +647,24 @@ QVariantList Backend::cropSizePresets() const {
         m.insert(QStringLiteral("standard"), p.standard);
         m.insert(QStringLiteral("widthMm"), p.widthMm);
         m.insert(QStringLiteral("heightMm"), p.heightMm);
+        list.append(m);
+    }
+    return list;
+}
+
+QVariantList Backend::bookletSizePresets() const {
+    QVariantList list;
+    const QList<BookletSizePreset> presets = PageEnhancer::standardBookletPresets();
+    list.reserve(presets.size());
+    for (const BookletSizePreset &p : presets) {
+        QVariantMap m;
+        m.insert(QStringLiteral("key"), p.key);
+        m.insert(QStringLiteral("name"), p.name);
+        m.insert(QStringLiteral("standard"), p.standard);
+        m.insert(QStringLiteral("pageWidthMm"), p.pageWidthMm);
+        m.insert(QStringLiteral("pageHeightMm"), p.pageHeightMm);
+        m.insert(QStringLiteral("spreadWidthMm"), p.spreadWidthMm());
+        m.insert(QStringLiteral("spreadHeightMm"), p.spreadHeightMm());
         list.append(m);
     }
     return list;
@@ -874,19 +1023,43 @@ void Backend::refreshScanners() {
     m_scanner.discoverDevices(false);
 }
 
-void Backend::scan() {
+QString Backend::editableSourcePdfName() const {
+    const QString src = m_workspace.editableSourcePdf();
+    return src.isEmpty() ? QString() : QFileInfo(src).fileName();
+}
+
+bool Backend::canOverwriteSourcePdf() const {
+    const QString src = m_workspace.editableSourcePdf();
+    return !src.isEmpty() && QFileInfo::exists(src) &&
+           m_workspace.pageCount() > 0 && documentCount() == 1;
+}
+
+void Backend::resetScanTargetState() {
+    m_scanTargetMode = ScanTargetMode::Append;
+    m_scanInsertCursor = -1;
+    m_scanAttachToFollowing = false;
+    m_scanReplaceTargetIndex = -1;
+    m_scanReplaceDone = false;
+    m_scanInsertedFirstIndex = -1;
+}
+
+void Backend::startScanWithTarget(ScanTargetMode mode, int targetIndex) {
     if (m_busy || m_scanner.isBusy())
         return;
-    if (m_awaitingBackSides) {
+    if (mode == ScanTargetMode::Append && m_awaitingBackSides) {
         scanBackSidesAndInterleave();
         return;
     }
+    if (mode != ScanTargetMode::Append && (targetIndex < 0 || targetIndex >= m_workspace.pageCount()))
+        return;
     if (m_settings.selectedScannerId.isEmpty()) {
         setError(tr("No scanner selected. Click Refresh Scanners or import a PDF."));
         return;
     }
 
     clearMessages();
+    if (mode != ScanTargetMode::Append || m_activeBookletScan)
+        clearDuplexAndBookletState();
     const bool useAdf = (m_settings.scanSource == QStringLiteral("ADF")) && m_currentOptions.hasAdf;
     const bool useHwDuplex = useAdf && m_settings.manualDuplexMode &&
                              m_currentOptions.hasHardwareDuplex &&
@@ -898,19 +1071,129 @@ void Backend::scan() {
                                    ? m_currentOptions.grayOption
                                    : m_currentOptions.colorOption;
 
+    resetScanTargetState();
+    m_scanTargetMode = mode;
+    if (mode == ScanTargetMode::InsertBefore) {
+        m_scanInsertCursor = targetIndex;
+        m_scanAttachToFollowing = true;
+    } else if (mode == ScanTargetMode::InsertAfter) {
+        m_scanInsertCursor = targetIndex + 1;
+    } else if (mode == ScanTargetMode::ReplacePage) {
+        m_scanReplaceTargetIndex = targetIndex;
+        m_scanReplaceDone = false;
+        m_scanInsertCursor = targetIndex + 1;
+    }
+
+    m_scanBatchStartIndex = (mode == ScanTargetMode::Append) ? m_workspace.pageCount() : 0;
     m_pendingBackFrontCount = -1;
-    m_scanningDuplexFronts = m_settings.manualDuplexMode && useAdf && !useHwDuplex;
+    m_pendingBackStartIndex = 0;
+    m_inBackSidesPass = false;
+    m_backPassStreamedPageIds.clear();
+    m_markFirstScannedPageNewDoc = false;
+    m_pendingBookletReadyAfterAnalysis = false;
+    m_scanningDuplexFronts = (mode == ScanTargetMode::Append) && m_settings.manualDuplexMode && useAdf && !useHwDuplex;
     m_streamedScanPaths.clear();
     m_streamedScanSnapshotPushed = false;
     m_streamedScannedTotal = 0;
     m_streamedSkippedBlanks = 0;
     m_scanFinishedWhileAnalyzing = false;
     m_pendingAiPrefetchAfterAnalysis = false;
-    setBusyState(true, useHwDuplex
-                           ? tr("Starting 2-sided feeder scan...")
-                           : (useAdf ? tr("Starting feeder scan...") : tr("Scanning flatbed page...")));
+
+    QString msg = useHwDuplex
+                      ? tr("Starting 2-sided feeder scan...")
+                      : (useAdf ? tr("Starting feeder scan...") : tr("Scanning flatbed page..."));
+    if (mode == ScanTargetMode::ReplacePage)
+        msg = tr("Scanning replacement for page %1...").arg(targetIndex + 1);
+    else if (mode == ScanTargetMode::InsertBefore)
+        msg = tr("Scanning page to insert before page %1...").arg(targetIndex + 1);
+    else if (mode == ScanTargetMode::InsertAfter)
+        msg = tr("Scanning page to insert after page %1...").arg(targetIndex + 1);
+
+    setBusyState(true, msg);
     m_scanner.scanPages(m_settings.selectedScannerId, sourceOption, useAdf, modeOption,
                         m_settings.scanDpi, m_settings.pageSize, m_currentOptions, m_workDir.path());
+}
+
+void Backend::scan() {
+    startScanWithTarget(ScanTargetMode::Append, -1);
+}
+
+Backend::BookletCaptureSpec Backend::resolveBookletCaptureSpec() const {
+    BookletCaptureSpec spec;
+    spec.useAdf = m_currentOptions.hasAdf;
+    spec.useHwDuplex = spec.useAdf && m_currentOptions.hasHardwareDuplex &&
+                       !m_currentOptions.adfDuplexOption.isEmpty();
+    spec.scanningDuplexFronts = spec.useAdf && !spec.useHwDuplex;
+    spec.sourceOption = spec.useAdf
+                            ? (spec.useHwDuplex ? m_currentOptions.adfDuplexOption : m_currentOptions.adfOption)
+                            : m_currentOptions.flatbedOption;
+    spec.modeOption = (m_settings.scanMode == QStringLiteral("Gray") && m_currentOptions.supportsGray)
+                          ? m_currentOptions.grayOption
+                          : (m_currentOptions.supportsColor ? m_currentOptions.colorOption : m_currentOptions.grayOption);
+    spec.dpi = nearestSupportedResolution(m_currentOptions.resolutions, 300);
+    return spec;
+}
+
+void Backend::startBookletScan() {
+    if (m_busy || m_scanner.isBusy())
+        return;
+    if (m_awaitingBackSides) {
+        if (m_activeBookletScan) {
+            scanBackSidesAndInterleave();
+            return;
+        }
+        setError(tr("Finish or skip the pending back-side scan before starting a booklet scan."));
+        emit bookletScanAborted();
+        return;
+    }
+    if (m_settings.selectedScannerId.isEmpty()) {
+        setError(tr("No scanner selected. Click Refresh Scanners or import a PDF."));
+        emit bookletScanAborted();
+        return;
+    }
+
+    clearMessages();
+    resetScanTargetState();
+
+    const BookletCaptureSpec spec = resolveBookletCaptureSpec();
+    m_activeBookletScan = true;
+    m_activeBookletDpi = spec.dpi;
+    m_scanBatchStartIndex = m_workspace.pageCount();
+    m_markFirstScannedPageNewDoc = !m_workspace.isEmpty();
+    m_pendingBackFrontCount = -1;
+    m_pendingBackStartIndex = 0;
+    m_inBackSidesPass = false;
+    m_backPassStreamedPageIds.clear();
+    m_pendingBookletReadyAfterAnalysis = false;
+    m_scanningDuplexFronts = spec.scanningDuplexFronts;
+    m_streamedScanPaths.clear();
+    m_streamedScanSnapshotPushed = false;
+    m_streamedScannedTotal = 0;
+    m_streamedSkippedBlanks = 0;
+    m_scanFinishedWhileAnalyzing = false;
+    m_pendingAiPrefetchAfterAnalysis = false;
+    emit duplexStateChanged();
+
+    const QString msg = spec.useHwDuplex
+                            ? tr("Scanning booklet sheets (2-sided ADF)...")
+                            : (spec.useAdf
+                                   ? tr("Scanning booklet front sides via ADF...")
+                                   : tr("Scanning booklet spread on flatbed..."));
+    setBusyState(true, msg);
+    m_scanner.scanPages(m_settings.selectedScannerId, spec.sourceOption, spec.useAdf, spec.modeOption,
+                        spec.dpi, QStringLiteral("Auto"), m_currentOptions, m_workDir.path());
+}
+
+void Backend::scanInsertBefore(int index) {
+    startScanWithTarget(ScanTargetMode::InsertBefore, index);
+}
+
+void Backend::scanInsertAfter(int index) {
+    startScanWithTarget(ScanTargetMode::InsertAfter, index);
+}
+
+void Backend::scanReplacePage(int index) {
+    startScanWithTarget(ScanTargetMode::ReplacePage, index);
 }
 
 void Backend::scanBackSidesAndInterleave() {
@@ -926,13 +1209,41 @@ void Backend::scanBackSidesAndInterleave() {
     }
 
     clearMessages();
-    const bool useAdf = (m_settings.scanSource == QStringLiteral("ADF")) && m_currentOptions.hasAdf;
+    resetScanTargetState();
+    const bool useAdf = m_activeBookletScan
+                            ? m_currentOptions.hasAdf
+                            : ((m_settings.scanSource == QStringLiteral("ADF")) && m_currentOptions.hasAdf);
     const QString sourceOption = useAdf ? m_currentOptions.adfOption : m_currentOptions.flatbedOption;
     const QString modeOption = (m_settings.scanMode == QStringLiteral("Gray"))
                                    ? m_currentOptions.grayOption
                                    : m_currentOptions.colorOption;
+    const int dpi = m_activeBookletScan ? m_activeBookletDpi : m_settings.scanDpi;
+    const QString pageSz = m_activeBookletScan ? QStringLiteral("Auto") : m_settings.pageSize;
 
-    m_pendingBackFrontCount = m_workspace.pageCount();
+    if (m_awaitingBackSides && m_duplexFrontCount > 0) {
+        m_pendingBackStartIndex = qBound(0, m_duplexStartIndex, m_workspace.pageCount());
+        m_pendingBackFrontCount = qMin(m_duplexFrontCount, m_workspace.pageCount() - m_pendingBackStartIndex);
+    } else {
+        const QList<DocRange> ranges = m_workspace.computeDocumentRanges();
+        const int docIdx = m_workspace.activeDocumentIndex();
+        if (docIdx >= 0 && docIdx < ranges.size() &&
+            ranges.at(docIdx).endPage == m_workspace.pageCount() - 1) {
+            m_pendingBackStartIndex = ranges.at(docIdx).startPage;
+            m_pendingBackFrontCount = ranges.at(docIdx).endPage - ranges.at(docIdx).startPage + 1;
+        } else {
+            m_pendingBackStartIndex = 0;
+            m_pendingBackFrontCount = m_workspace.pageCount();
+        }
+    }
+    if (m_pendingBackFrontCount <= 0) {
+        clearDuplexAndBookletState();
+        setError(tr("Scan the front pages first before scanning the back sides."));
+        return;
+    }
+    m_inBackSidesPass = true;
+    m_backPassStreamedPageIds.clear();
+    m_markFirstScannedPageNewDoc = false;
+    m_pendingBookletReadyAfterAnalysis = false;
     m_scanningDuplexFronts = false;
     m_streamedScanPaths.clear();
     m_streamedScanSnapshotPushed = false;
@@ -940,17 +1251,15 @@ void Backend::scanBackSidesAndInterleave() {
     m_streamedSkippedBlanks = 0;
     m_scanFinishedWhileAnalyzing = false;
     m_pendingAiPrefetchAfterAnalysis = false;
-    setBusyState(true, tr("Scanning back sides..."));
+    setBusyState(true, m_activeBookletScan ? tr("Scanning booklet back sides...") : tr("Scanning back sides..."));
     m_scanner.scanPages(m_settings.selectedScannerId, sourceOption, useAdf, modeOption,
-                        m_settings.scanDpi, m_settings.pageSize, m_currentOptions, m_workDir.path());
+                        dpi, pageSz, m_currentOptions, m_workDir.path());
 }
 
 void Backend::skipBackSides() {
     if (!m_awaitingBackSides)
         return;
-    m_awaitingBackSides = false;
-    m_duplexFrontCount = 0;
-    emit duplexStateChanged();
+    clearDuplexAndBookletState();
     scheduleBackgroundAiPrefetch();
 }
 
@@ -961,8 +1270,30 @@ void Backend::cancelOperation() {
 
 void Backend::openImportDialog() {
     clearMessages();
+    m_pendingImportInsertIndex = -1;
+    m_pendingImportAttachToFollowing = false;
     m_pickerPurpose = PickerPurpose::ImportFiles;
     m_picker->pickImportFiles(tr("Import PDF or Images"));
+}
+
+void Backend::openImportInsertBefore(int index) {
+    if (m_busy || index < 0 || index >= m_workspace.pageCount())
+        return;
+    clearMessages();
+    m_pendingImportInsertIndex = index;
+    m_pendingImportAttachToFollowing = true;
+    m_pickerPurpose = PickerPurpose::ImportFiles;
+    m_picker->pickImportFiles(tr("Import PDF or Images Before Page %1").arg(index + 1));
+}
+
+void Backend::openImportInsertAfter(int index) {
+    if (m_busy || index < 0 || index >= m_workspace.pageCount())
+        return;
+    clearMessages();
+    m_pendingImportInsertIndex = index + 1;
+    m_pendingImportAttachToFollowing = false;
+    m_pickerPurpose = PickerPurpose::ImportFiles;
+    m_picker->pickImportFiles(tr("Import PDF or Images After Page %1").arg(index + 1));
 }
 
 void Backend::importUrls(const QVariantList &urls) {
@@ -979,63 +1310,163 @@ void Backend::importUrls(const QVariantList &urls) {
 }
 
 void Backend::importLocalFiles(const QStringList &paths) {
+    m_pendingImportInsertIndex = -1;
+    m_pendingImportAttachToFollowing = false;
+    importLocalFilesAt(paths, -1, false);
+}
+
+void Backend::importLocalFilesAt(const QStringList &paths, int insertIndex, bool attachToFollowing) {
     if (m_busy || paths.isEmpty())
         return;
     clearMessages();
 
+    struct ImportedChunk {
+        QStringList imagePaths;
+        QString snapshotPdfPath;
+        QHash<int, QString> pageTexts;
+        QHash<int, bool> hasTextMap;
+    };
+
     const QString workPath = m_workDir.path();
-    const bool canReuseSinglePdf = m_workspace.isEmpty() && paths.size() == 1 &&
-                                   paths.first().endsWith(QStringLiteral(".pdf"), Qt::CaseInsensitive);
-    const QString singlePdfPath = canReuseSinglePdf ? paths.first() : QString();
+    const bool wasEmptyAtDispatch = m_workspace.isEmpty();
+    const QString singleOrigPdf = (wasEmptyAtDispatch && paths.size() == 1 &&
+                                   paths.first().endsWith(QStringLiteral(".pdf"), Qt::CaseInsensitive))
+                                      ? QFileInfo(paths.first()).absoluteFilePath()
+                                      : QString();
+    const QString langCopy = m_settings.ocrLanguage.trimmed().isEmpty()
+                                 ? Archiver::detectDefaultOcrLang()
+                                 : m_settings.ocrLanguage.trimmed();
     const int wsGen = m_workspaceGeneration.load();
 
-    startWorker(tr("Importing pages..."), [this, paths, workPath, singlePdfPath, wsGen]() {
-        QStringList rendered;
+    startWorker(tr("Importing pages..."), [this, paths, workPath, singleOrigPdf, langCopy,
+                                           insertIndex, attachToFollowing, wsGen]() {
+        QList<ImportedChunk> chunks;
         QString error;
-        for (const QString &path : paths) {
+        const QString stamp = QDateTime::currentMSecsSinceEpoch() > 0
+                                  ? QString::number(QDateTime::currentMSecsSinceEpoch())
+                                  : QStringLiteral("0");
+
+        auto cleanupChunks = [](const QList<ImportedChunk> &list) {
+            for (const ImportedChunk &c : list) {
+                if (!c.snapshotPdfPath.isEmpty())
+                    QFile::remove(c.snapshotPdfPath);
+                for (const QString &img : c.imagePaths) {
+                    if (!img.isEmpty())
+                        QFile::remove(img);
+                }
+            }
+        };
+
+        for (int fIdx = 0; fIdx < paths.size(); ++fIdx) {
+            if (m_shuttingDown.load())
+                break;
+            const QString &path = paths.at(fIdx);
             const QFileInfo info(path);
             if (!info.exists() || !info.isFile()) {
                 error = tr("File not found: %1").arg(path);
                 break;
             }
             if (path.endsWith(QStringLiteral(".pdf"), Qt::CaseInsensitive)) {
-                QStringList pdfImgs;
-                if (!Archiver::renderPdfPages(path, workPath, 300, &pdfImgs, &error))
+                const QString snapshotPdf = workPath + QStringLiteral("/srcpdf_%1_%2.pdf").arg(stamp).arg(fIdx);
+                if (!Archiver::copyFileAtomically(path, snapshotPdf, true, &error))
                     break;
-                rendered.append(pdfImgs);
+                QStringList pdfImgs;
+                if (!Archiver::renderPdfPages(snapshotPdf, workPath, 300, &pdfImgs, &error)) {
+                    QFile::remove(snapshotPdf);
+                    break;
+                }
+                const QHash<int, QString> texts = Archiver::extractPdfPagesText(snapshotPdf, pdfImgs.size());
+                QHash<int, bool> hasText;
+                for (auto it = texts.cbegin(); it != texts.cend(); ++it) {
+                    if (!it.value().trimmed().isEmpty())
+                        hasText.insert(it.key(), true);
+                }
+                chunks.append(ImportedChunk{pdfImgs, snapshotPdf, texts, hasText});
             } else {
                 const QString ext = info.suffix().isEmpty() ? QStringLiteral("png") : info.suffix();
                 const QString copyPath = workPath + QStringLiteral("/import_%1_%2.%3")
-                                                        .arg(QDateTime::currentMSecsSinceEpoch())
-                                                        .arg(rendered.size())
+                                                        .arg(stamp)
+                                                        .arg(fIdx)
                                                         .arg(ext);
                 if (!QFile::copy(path, copyPath)) {
                     error = tr("Unable to read image: %1").arg(path);
                     break;
                 }
-                rendered.append(copyPath);
+                chunks.append(ImportedChunk{{copyPath}, {}, {}, {}});
             }
         }
 
-        QMetaObject::invokeMethod(this, [this, rendered, error, singlePdfPath, wsGen]() {
+        if (m_shuttingDown.load()) {
+            cleanupChunks(chunks);
+            return;
+        }
+
+        QMetaObject::invokeMethod(this, [this, chunks, cleanupChunks, error, singleOrigPdf, langCopy,
+                                         insertIndex, attachToFollowing, wsGen]() {
             setBusyState(false);
-            if (m_shuttingDown.load() || wsGen != m_workspaceGeneration.load())
+            if (m_shuttingDown.load() || wsGen != m_workspaceGeneration.load()) {
+                cleanupChunks(chunks);
                 return;
+            }
             if (!error.isEmpty()) {
+                cleanupChunks(chunks);
                 setError(error);
                 return;
             }
-            if (!rendered.isEmpty()) {
-                m_pipelineArmed = true;
-                m_pipelineWasArmed = true;
-                const int prevSize = m_workspace.pageCount();
-                addImportedImagePaths(rendered, 300, singlePdfPath);
-                const auto &allPages = m_workspace.pages();
-                for (int i = prevSize; i < allPages.size(); ++i)
-                    enqueueBackgroundWorkForPage(allPages.at(i));
-                setStatus(tr("Imported %n pages.", "", rendered.size()));
-                scheduleBackgroundAiPrefetch();
+            if (chunks.isEmpty())
+                return;
+
+            m_pipelineArmed = true;
+            m_pipelineWasArmed = true;
+
+            const bool wasEmpty = m_workspace.isEmpty();
+            m_workspace.pushUndoSnapshot();
+            int cursor = (insertIndex >= 0 && insertIndex <= m_workspace.pageCount())
+                             ? insertIndex
+                             : m_workspace.pageCount();
+            bool attachFirst = !wasEmpty && attachToFollowing && (cursor < m_workspace.pageCount());
+            int firstAddedIdx = -1;
+            int totalAdded = 0;
+            QList<PageItem> allAdded;
+
+            for (const ImportedChunk &chunk : chunks) {
+                const QList<PageItem> added = m_workspace.insertImagePaths(
+                    cursor, chunk.imagePaths, 300, chunk.snapshotPdfPath, {},
+                    false, chunk.hasTextMap, attachFirst);
+                if (!added.isEmpty()) {
+                    if (firstAddedIdx < 0)
+                        firstAddedIdx = cursor;
+                    cursor += added.size();
+                    totalAdded += added.size();
+                    attachFirst = false;
+                    for (const PageItem &item : added) {
+                        allAdded.append(item);
+                        const QString pdfTxt = chunk.pageTexts.value(item.sourcePdfPage).trimmed();
+                        if (!pdfTxt.isEmpty())
+                            m_pageOcrCache.insert(AiNamer::pageOcrCacheKey(item, langCopy), pdfTxt);
+                    }
+                }
             }
+
+            if (allAdded.isEmpty()) {
+                cleanupChunks(chunks);
+                return;
+            }
+
+            if (wasEmpty && !singleOrigPdf.isEmpty() && chunks.size() == 1 &&
+                !chunks.first().snapshotPdfPath.isEmpty()) {
+                m_workspace.setEditableSourcePdf(singleOrigPdf, chunks.first().snapshotPdfPath);
+                m_workspace.setUnmodifiedSourcePdf(chunks.first().snapshotPdfPath);
+            }
+            if (m_awaitingBackSides || m_activeBookletScan)
+                clearDuplexAndBookletState();
+            m_workspace.setSelectedPageIndex(wasEmpty ? 0 : firstAddedIdx);
+            notifyWorkspaceChanged(NotifyAllDoc);
+
+            for (const PageItem &item : allAdded)
+                enqueueBackgroundWorkForPage(item);
+            setStatus(tr("Imported %n pages.", "", totalAdded));
+            scheduleBackgroundAiPrefetch();
         }, Qt::QueuedConnection);
     });
 }
@@ -1061,6 +1492,7 @@ void Backend::setScannersForTesting(const QList<ScannerDevice> &devices, const S
 
 void Backend::setAwaitingBackSidesForTesting(int frontCount) {
     m_awaitingBackSides = frontCount > 0;
+    m_duplexStartIndex = 0;
     m_duplexFrontCount = qMax(0, frontCount);
     emit duplexStateChanged();
 }
@@ -1089,6 +1521,138 @@ void Backend::simulateStreamedScanForTesting(const QStringList &paths) {
         handleStreamedPage(p, m_settings.scanDpi, false);
     m_streamedScanPaths.clear();
     m_streamedScanSnapshotPushed = false;
+}
+
+QVariantMap Backend::resolveBookletScanParamsForTesting() const {
+    const BookletCaptureSpec spec = resolveBookletCaptureSpec();
+    QVariantMap out;
+    out.insert(QStringLiteral("useAdf"), spec.useAdf);
+    out.insert(QStringLiteral("useHwDuplex"), spec.useHwDuplex);
+    out.insert(QStringLiteral("scanningDuplexFronts"), spec.scanningDuplexFronts);
+    out.insert(QStringLiteral("dpi"), spec.dpi);
+    out.insert(QStringLiteral("autoDeskew"), true);
+    out.insert(QStringLiteral("autoCrop"), false);
+    out.insert(QStringLiteral("skipBlankPages"), false);
+    out.insert(QStringLiteral("enhanceMode"), QStringLiteral("none"));
+    return out;
+}
+
+void Backend::simulateBookletScanForTesting(const QStringList &paths) {
+    const BookletCaptureSpec spec = resolveBookletCaptureSpec();
+    m_activeBookletScan = true;
+    m_activeBookletDpi = spec.dpi;
+    m_scanBatchStartIndex = m_workspace.pageCount();
+    m_markFirstScannedPageNewDoc = !m_workspace.isEmpty();
+    m_pendingBackFrontCount = -1;
+    m_pendingBackStartIndex = 0;
+    m_inBackSidesPass = false;
+    m_backPassStreamedPageIds.clear();
+    m_pendingBookletReadyAfterAnalysis = false;
+    m_scanningDuplexFronts = false;
+    m_streamedScanPaths.clear();
+    m_streamedScanSnapshotPushed = false;
+    m_streamedScannedTotal = 0;
+    m_streamedSkippedBlanks = 0;
+    resetScanTargetState();
+    m_pipelineArmed = true;
+    m_pipelineWasArmed = true;
+
+    for (const QString &p : paths)
+        handleStreamedPage(p, m_activeBookletDpi, true);
+
+    m_streamedScanPaths.clear();
+    m_streamedScanSnapshotPushed = false;
+    m_markFirstScannedPageNewDoc = false;
+    m_activeBookletScan = false;
+    emit duplexStateChanged();
+    if (m_analyzeRunning > 0 || !m_analyzeQueue.isEmpty())
+        m_pendingBookletReadyAfterAnalysis = true;
+    else if (canUnfoldBooklet())
+        emit bookletScanReady();
+}
+
+void Backend::setScanPassStateForTesting(bool isBooklet, bool duplexFronts, bool backPass) {
+    resetScanTargetState();
+    clearMessages();
+    m_streamedScanPaths.clear();
+    m_streamedScanSnapshotPushed = false;
+    m_streamedScannedTotal = 0;
+    m_streamedSkippedBlanks = 0;
+    m_scanFinishedWhileAnalyzing = false;
+    m_pendingAiPrefetchAfterAnalysis = false;
+    m_pendingBookletReadyAfterAnalysis = false;
+    m_pipelineArmed = true;
+    m_pipelineWasArmed = true;
+
+    if (!backPass) {
+        m_activeBookletScan = isBooklet;
+        m_activeBookletDpi = 300;
+        m_scanBatchStartIndex = m_workspace.pageCount();
+        m_markFirstScannedPageNewDoc = isBooklet && !m_workspace.isEmpty();
+        m_scanningDuplexFronts = duplexFronts;
+        m_pendingBackFrontCount = -1;
+        m_pendingBackStartIndex = 0;
+        m_inBackSidesPass = false;
+        m_backPassStreamedPageIds.clear();
+        emit duplexStateChanged();
+        return;
+    }
+
+    if (m_awaitingBackSides && m_duplexFrontCount > 0) {
+        m_pendingBackStartIndex = qBound(0, m_duplexStartIndex, m_workspace.pageCount());
+        m_pendingBackFrontCount = qMin(m_duplexFrontCount, m_workspace.pageCount() - m_pendingBackStartIndex);
+    } else {
+        m_pendingBackStartIndex = 0;
+        m_pendingBackFrontCount = m_workspace.pageCount();
+    }
+    m_inBackSidesPass = true;
+    m_backPassStreamedPageIds.clear();
+    m_markFirstScannedPageNewDoc = false;
+    m_scanningDuplexFronts = false;
+    if (isBooklet)
+        m_activeBookletScan = true;
+    emit duplexStateChanged();
+}
+
+void Backend::simulateScannerPageForTesting(const QString &path, int dpi, bool enqueueBackground) {
+    m_pipelineArmed = true;
+    m_pipelineWasArmed = true;
+    handleStreamedPage(path, dpi, enqueueBackground);
+}
+
+void Backend::simulateScannerCompletedForTesting(const QStringList &paths) {
+    onScannerCompleted(paths);
+}
+
+void Backend::simulateScannerFailedForTesting(const QString &error) {
+    onScannerFailed(error);
+}
+
+void Backend::simulateScannerCancelledForTesting() {
+    onScannerCancelled();
+}
+
+void Backend::simulateTargetedScanForTesting(const QStringList &paths, int mode, int targetIndex) {
+    ScanTargetMode targetMode = ScanTargetMode::Append;
+    if (mode == 1)
+        targetMode = ScanTargetMode::InsertBefore;
+    else if (mode == 2)
+        targetMode = ScanTargetMode::InsertAfter;
+    else if (mode == 3)
+        targetMode = ScanTargetMode::ReplacePage;
+
+    resetScanTargetState();
+    m_scanTargetMode = targetMode;
+    m_scanAttachToFollowing = (targetMode == ScanTargetMode::InsertBefore);
+    m_scanReplaceTargetIndex = (targetMode == ScanTargetMode::ReplacePage) ? targetIndex : -1;
+    m_scanReplaceDone = false;
+    if (targetMode == ScanTargetMode::InsertBefore)
+        m_scanInsertCursor = targetIndex;
+    else if (targetMode == ScanTargetMode::InsertAfter || targetMode == ScanTargetMode::ReplacePage)
+        m_scanInsertCursor = targetIndex + 1;
+
+    simulateStreamedScanForTesting(paths);
+    resetScanTargetState();
 }
 
 void Backend::setPreOcrPdfForTesting(int pageId, const QString &pdfPath) {
@@ -1303,6 +1867,21 @@ int Backend::activeDocPageCount() const {
         return 0;
     const DocRange &r = ranges.at(docIdx);
     return r.endPage - r.startPage + 1;
+}
+
+QString Backend::activeDocFingerprint() const {
+    const QList<DocRange> ranges = m_workspace.computeDocumentRanges();
+    const int docIdx = m_workspace.activeDocumentIndex();
+    if (docIdx < 0 || docIdx >= ranges.size())
+        return {};
+    const DocRange &r = ranges.at(docIdx);
+    const auto &pages = m_workspace.pages();
+    if (r.startPage < 0 || r.endPage >= pages.size() || r.startPage > r.endPage)
+        return {};
+    return QStringLiteral("%1:%2:%3")
+        .arg(pages.at(r.startPage).id)
+        .arg(pages.at(r.endPage).id)
+        .arg(r.endPage - r.startPage + 1);
 }
 
 void Backend::selectPage(int index) {
@@ -1684,6 +2263,7 @@ void Backend::mergePagesTwoUp(int firstIndex, int secondIndex) {
 
             m_pipelineArmed = true;
             m_pipelineWasArmed = true;
+            clearDuplexAndBookletState();
             notifyWorkspaceChanged(NotifyAllDoc | ResetDuplexIfEmpty);
             const int sel = m_workspace.selectedPageIndex();
             if (sel >= 0 && sel < m_workspace.pageCount())
@@ -1734,6 +2314,7 @@ void Backend::splitMultiItemsOnPage(int index) {
             }
             m_pipelineArmed = true;
             m_pipelineWasArmed = true;
+            clearDuplexAndBookletState();
             notifyWorkspaceChanged(NotifyAllDoc);
             const auto &allPages = m_workspace.pages();
             for (int k = 0; k < detected.size() && curIdx + k < allPages.size(); ++k)
@@ -1890,6 +2471,15 @@ void Backend::removeBlankPagesInternal(bool showStatusIfNone) {
             setBusyState(false);
             if (m_shuttingDown.load() || wsGen != m_workspaceGeneration.load())
                 return;
+            int removedBeforeDuplex = 0;
+            if (m_awaitingBackSides && m_duplexStartIndex > 0) {
+                const auto &curPages = m_workspace.pages();
+                const int limit = qMin(m_duplexStartIndex, curPages.size());
+                for (int i = 0; i < limit; ++i) {
+                    if (blankIds.contains(curPages.at(i).id))
+                        ++removedBeforeDuplex;
+                }
+            }
             const int removed = m_workspace.removePagesByIds(blankIds, true);
             if (removed == 0) {
                 if (showStatusIfNone)
@@ -1898,12 +2488,30 @@ void Backend::removeBlankPagesInternal(bool showStatusIfNone) {
                     scheduleBackgroundAiPrefetch();
                 return;
             }
+            if (m_awaitingBackSides && removedBeforeDuplex > 0)
+                m_duplexStartIndex = qMax(0, m_duplexStartIndex - removedBeforeDuplex);
             notifyWorkspaceChanged(NotifyAllDoc | ResetDuplexIfEmpty);
+            reconcileDuplexStateAfterMutation();
             setStatus(tr("Removed %n blank pages.", "", removed));
             if (!showStatusIfNone)
                 scheduleBackgroundAiPrefetch();
         }, Qt::QueuedConnection);
     });
+}
+
+void Backend::reconcileDuplexStateAfterMutation() {
+    if (!m_awaitingBackSides)
+        return;
+    if (m_workspace.isEmpty() || m_duplexStartIndex < 0 || m_duplexStartIndex >= m_workspace.pageCount() ||
+        m_workspace.pageCount() - m_duplexStartIndex <= 0) {
+        clearDuplexAndBookletState();
+        return;
+    }
+    const int nextFronts = m_workspace.pageCount() - m_duplexStartIndex;
+    if (nextFronts != m_duplexFrontCount) {
+        m_duplexFrontCount = nextFronts;
+        emit duplexStateChanged();
+    }
 }
 
 void Backend::movePage(int fromIndex, int toIndex) {
@@ -1914,17 +2522,22 @@ void Backend::movePage(int fromIndex, int toIndex) {
 }
 
 void Backend::deletePage(int index) {
+    const bool shiftStart = m_awaitingBackSides && index >= 0 && index < m_duplexStartIndex;
     if (!m_workspace.deletePage(index))
         return;
+    if (shiftStart)
+        --m_duplexStartIndex;
     notifyWorkspaceChanged(NotifyAllDoc | ResetDuplexIfEmpty);
+    reconcileDuplexStateAfterMutation();
 }
 
 void Backend::combineSides() {
+    if (m_awaitingBackSides)
+        return;
     if (!m_workspace.combineSides(m_settings.reverseBackOrder))
         return;
-    m_awaitingBackSides = false;
-    m_duplexFrontCount = 0;
-    notifyWorkspaceChanged(NotifyAllDoc | NotifyDuplex);
+    clearDuplexAndBookletState();
+    notifyWorkspaceChanged(NotifyAllDoc);
     setStatus(tr("Interleaved front and back sides."));
 }
 
@@ -1934,6 +2547,7 @@ void Backend::undo() {
     if (!m_workspace.isEmpty() && m_pipelineWasArmed)
         m_pipelineArmed = true;
     notifyWorkspaceChanged(NotifyAllDoc | ResetDuplexIfEmpty);
+    reconcileDuplexStateAfterMutation();
     if (m_pipelineArmed && !m_workspace.isEmpty())
         enqueueBackgroundWorkForAllPages();
 }
@@ -1944,6 +2558,7 @@ void Backend::redo() {
     if (!m_workspace.isEmpty() && m_pipelineWasArmed)
         m_pipelineArmed = true;
     notifyWorkspaceChanged(NotifyAllDoc | ResetDuplexIfEmpty);
+    reconcileDuplexStateAfterMutation();
     if (m_pipelineArmed && !m_workspace.isEmpty())
         enqueueBackgroundWorkForAllPages();
 }
@@ -1953,24 +2568,26 @@ void Backend::clearDocument() {
         return;
     ++m_aiGeneration;
     ++m_workspaceGeneration;
+    ++m_bookletDetectSeq;
+    ++m_bookletCropSeq;
     m_analyzeQueue.clear();
     m_previewOcrQueue.clear();
     m_preOcrQueue.clear();
     m_earlyAiTriggeredAnchorId = 0;
     m_pendingAiPrefetchAfterAnalysis = false;
     m_scanFinishedWhileAnalyzing = false;
+    m_pendingBookletReadyAfterAnalysis = false;
     m_pipelineArmed = false;
+    m_pendingImportInsertIndex = -1;
+    m_pendingImportAttachToFollowing = false;
+    resetScanTargetState();
 
     m_workspace.clear();
     m_selectedSubfolder = m_settings.defaultSubfolder;
     m_pageOcrCache.clear();
     m_pagePreOcrPdfCache.clear();
     m_pagePixelSizeCache.clear();
-    if (m_awaitingBackSides) {
-        m_awaitingBackSides = false;
-        m_duplexFrontCount = 0;
-        emit duplexStateChanged();
-    }
+    clearDuplexAndBookletState();
     setAiBusyState(false);
     clearSessionStorage();
     clearMessages();
@@ -1981,7 +2598,7 @@ void Backend::syncImageProvider() {
     QHash<int, QString> paths;
     for (const PageItem &p : m_workspace.pages())
         paths.insert(p.id, p.imagePath);
-    m_imageProvider->setPaths(paths);
+    m_imageProvider->setPaths(paths, m_workspace.isEmpty());
 }
 
 void Backend::setDateText(const QString &date) {
@@ -2108,6 +2725,7 @@ void Backend::loadRecoverableSessionInfo() {
     const QString sessDir = sessionDirPath();
     const QString jsonPath = QDir(sessDir).filePath(QStringLiteral("session.json"));
     const QString pagesDir = QDir(sessDir).filePath(QStringLiteral("pages"));
+    const QString sourcesDir = QDir(sessDir).filePath(QStringLiteral("sources"));
     QFile file(jsonPath);
     if (!file.exists() || !file.open(QIODevice::ReadOnly)) {
         emit recoverableSessionChanged();
@@ -2121,7 +2739,7 @@ void Backend::loadRecoverableSessionInfo() {
     }
 
     Workspace probe;
-    if (probe.loadFromSessionJson(doc.object(), pagesDir)) {
+    if (probe.loadFromSessionJson(doc.object(), pagesDir, nullptr, sourcesDir)) {
         m_hasRecoverableSession = true;
         m_recoverablePageCount = probe.pageCount();
         m_recoverableTimestamp = doc.object().value(QStringLiteral("timestamp")).toString();
@@ -2141,10 +2759,13 @@ void Backend::saveSessionToDisk() {
 
     const QString sessDir = sessionDirPath();
     const QString pagesDir = QDir(sessDir).filePath(QStringLiteral("pages"));
+    const QString sourcesDir = QDir(sessDir).filePath(QStringLiteral("sources"));
     QDir().mkpath(pagesDir);
 
     QHash<int, QString> relFiles;
     QSet<QString> keepNames;
+    QHash<QString, QString> relSourcePdfs;
+    QSet<QString> keepSourceNames;
     for (const PageItem &p : m_workspace.pages()) {
         if (p.imagePath.isEmpty() || !QFileInfo::exists(p.imagePath))
             continue;
@@ -2160,6 +2781,27 @@ void Backend::saveSessionToDisk() {
         }
         relFiles.insert(p.id, fileName);
         keepNames.insert(fileName);
+
+        const QString srcPdf = p.sourcePdfPath.trimmed();
+        if (!srcPdf.isEmpty() && p.sourcePdfPage > 0 && QFileInfo::exists(srcPdf)) {
+            if (!relSourcePdfs.contains(srcPdf)) {
+                QDir().mkpath(sourcesDir);
+                const QString hashHex = QString::fromLatin1(
+                    QCryptographicHash::hash(srcPdf.toUtf8(), QCryptographicHash::Sha1).toHex().left(16));
+                const QString relSrc = QStringLiteral("src_%1.pdf").arg(hashHex);
+                const QString targetSrc = QDir(sourcesDir).filePath(relSrc);
+                if (QFileInfo(srcPdf).canonicalFilePath() != QFileInfo(targetSrc).canonicalFilePath() &&
+                    !QFileInfo::exists(targetSrc)) {
+                    if (Archiver::copyFileAtomically(srcPdf, targetSrc, true, nullptr)) {
+                        relSourcePdfs.insert(srcPdf, relSrc);
+                        keepSourceNames.insert(relSrc);
+                    }
+                } else {
+                    relSourcePdfs.insert(srcPdf, relSrc);
+                    keepSourceNames.insert(relSrc);
+                }
+            }
+        }
     }
 
     if (relFiles.isEmpty())
@@ -2170,8 +2812,15 @@ void Backend::saveSessionToDisk() {
         if (!keepNames.contains(f))
             QFile::remove(QDir(pagesDir).filePath(f));
     }
+    if (QDir(sourcesDir).exists()) {
+        const QStringList existingSources = QDir(sourcesDir).entryList(QDir::Files | QDir::NoDotAndDotDot);
+        for (const QString &f : existingSources) {
+            if (!keepSourceNames.contains(f))
+                QFile::remove(QDir(sourcesDir).filePath(f));
+        }
+    }
 
-    const QJsonObject payload = m_workspace.toSessionJson(relFiles, m_selectedSubfolder);
+    const QJsonObject payload = m_workspace.toSessionJson(relFiles, m_selectedSubfolder, relSourcePdfs);
     const QString jsonPath = QDir(sessDir).filePath(QStringLiteral("session.json"));
     const QString tmpPath = jsonPath + QStringLiteral(".%1.tmp").arg(QDateTime::currentMSecsSinceEpoch());
     QFile out(tmpPath);
@@ -2214,6 +2863,7 @@ void Backend::restoreRecoverableSession() {
     const QString sessDir = sessionDirPath();
     const QString jsonPath = QDir(sessDir).filePath(QStringLiteral("session.json"));
     const QString pagesDir = QDir(sessDir).filePath(QStringLiteral("pages"));
+    const QString sourcesDir = QDir(sessDir).filePath(QStringLiteral("sources"));
     QFile file(jsonPath);
     if (!file.open(QIODevice::ReadOnly)) {
         clearSessionStorage();
@@ -2229,6 +2879,7 @@ void Backend::restoreRecoverableSession() {
 
     const QString restoredDir =
         m_workDir.path() + QStringLiteral("/restored_%1").arg(QDateTime::currentMSecsSinceEpoch());
+    const QString restoredSourcesDir = QDir(restoredDir).filePath(QStringLiteral("sources"));
     QDir().mkpath(restoredDir);
     const QStringList cachedPages = QDir(pagesDir).entryList(QDir::Files | QDir::NoDotAndDotDot);
     for (const QString &f : cachedPages) {
@@ -2238,9 +2889,21 @@ void Backend::restoreRecoverableSession() {
             return;
         }
     }
+    if (QDir(sourcesDir).exists()) {
+        const QStringList cachedSources = QDir(sourcesDir).entryList(QDir::Files | QDir::NoDotAndDotDot);
+        if (!cachedSources.isEmpty())
+            QDir().mkpath(restoredSourcesDir);
+        for (const QString &f : cachedSources) {
+            if (!Archiver::copyFileAtomically(QDir(sourcesDir).filePath(f), QDir(restoredSourcesDir).filePath(f), true, nullptr)) {
+                QDir(restoredDir).removeRecursively();
+                clearSessionStorage();
+                return;
+            }
+        }
+    }
 
     QString restoredSubfolder;
-    if (!m_workspace.loadFromSessionJson(doc.object(), restoredDir, &restoredSubfolder)) {
+    if (!m_workspace.loadFromSessionJson(doc.object(), restoredDir, &restoredSubfolder, restoredSourcesDir)) {
         QDir(restoredDir).removeRecursively();
         clearSessionStorage();
         return;
@@ -2589,8 +3252,13 @@ QString Backend::preOcrCacheKey(const PageItem &page, const QString &ocrLang, bo
 int Backend::preOcrReadyCount() const {
     if (!m_settings.ocrEnabled || m_workspace.isEmpty())
         return 0;
+    const bool hasQpdf = !Archiver::findExecutable(QStringLiteral("qpdf")).isEmpty();
     int ready = 0;
     for (const PageItem &p : m_workspace.pages()) {
+        if (hasQpdf && Archiver::isPageLosslessNativePdf(p) && p.sourcePdfHasText) {
+            ++ready;
+            continue;
+        }
         const QString key = preOcrCacheKey(p, m_settings.ocrOptionsForPage(p, 1));
         const QString pdfPath = m_pagePreOcrPdfCache.value(key);
         if (!pdfPath.isEmpty() && QFileInfo::exists(pdfPath) && QFileInfo(pdfPath).size() > 0)
@@ -2603,6 +3271,66 @@ bool Backend::preOcrBusy() const {
     return m_settings.ocrEnabled && (m_preOcrRunning > 0 || !m_preOcrQueue.isEmpty());
 }
 
+PageItem Backend::applyScanTargetPage(const QString &path, int dpi, bool pushSnapshot, bool *insertedOut) {
+    if (insertedOut)
+        *insertedOut = false;
+    PageItem result;
+    const int prevCount = m_workspace.pageCount();
+    const QString effEnhance = m_activeBookletScan ? QStringLiteral("none") : m_settings.defaultEnhanceMode;
+
+    if (m_scanTargetMode == ScanTargetMode::ReplacePage && !m_scanReplaceDone &&
+        m_scanReplaceTargetIndex >= 0 && m_scanReplaceTargetIndex < prevCount) {
+        if (m_workspace.replacePageAt(m_scanReplaceTargetIndex, path, dpi,
+                                      effEnhance, pushSnapshot, &result)) {
+            m_scanReplaceDone = true;
+            m_scanInsertCursor = m_scanReplaceTargetIndex + 1;
+            m_scanAttachToFollowing = false;
+            if (m_scanInsertedFirstIndex < 0)
+                m_scanInsertedFirstIndex = m_scanReplaceTargetIndex;
+            if (insertedOut)
+                *insertedOut = true;
+        }
+        return result;
+    }
+
+    if (m_scanTargetMode != ScanTargetMode::Append && m_scanInsertCursor >= 0) {
+        const int insertAt = qBound(0, m_scanInsertCursor, prevCount);
+        const QList<PageItem> added = m_workspace.insertImagePaths(
+            insertAt, {path}, dpi, {}, effEnhance,
+            pushSnapshot, {}, m_scanAttachToFollowing);
+        if (!added.isEmpty()) {
+            result = added.first();
+            m_scanAttachToFollowing = false;
+            m_scanInsertCursor = insertAt + 1;
+            if (m_scanInsertedFirstIndex < 0)
+                m_scanInsertedFirstIndex = insertAt;
+            m_workspace.setSelectedPageIndex(insertAt);
+            if (insertedOut)
+                *insertedOut = true;
+        }
+        return result;
+    }
+
+    const QList<PageItem> added = m_workspace.appendImagePaths(
+        {path}, dpi, {}, effEnhance, pushSnapshot);
+    if (!added.isEmpty()) {
+        result = added.first();
+        if (m_markFirstScannedPageNewDoc && prevCount > 0 && prevCount < m_workspace.pageCount()) {
+            m_workspace.pagesMutable()[prevCount].startsNewDoc = true;
+            m_workspace.normalizeDocumentBreaks();
+            m_workspace.setSelectedPageIndex(prevCount);
+            m_markFirstScannedPageNewDoc = false;
+        } else if (m_workspace.selectedPageIndex() < 0) {
+            m_workspace.setSelectedPageIndex(0);
+        }
+        if (m_scanInsertedFirstIndex < 0)
+            m_scanInsertedFirstIndex = prevCount;
+        if (insertedOut)
+            *insertedOut = true;
+    }
+    return result;
+}
+
 void Backend::handleStreamedPage(const QString &path, int dpi, bool enqueueBackground) {
     if (path.isEmpty() || m_streamedScanPaths.contains(path))
         return;
@@ -2611,28 +3339,253 @@ void Backend::handleStreamedPage(const QString &path, int dpi, bool enqueueBackg
     const bool pushSnapshot = !m_streamedScanSnapshotPushed;
     m_streamedScanSnapshotPushed = true;
 
-    const QList<PageItem> added = m_workspace.appendImagePaths(
-        {path}, dpi, {}, m_settings.defaultEnhanceMode, pushSnapshot);
-    if (added.isEmpty())
+    bool inserted = false;
+    const PageItem item = applyScanTargetPage(path, dpi, pushSnapshot, &inserted);
+    if (!inserted)
         return;
 
-    const PageItem &item = added.first();
-    if (m_workspace.selectedPageIndex() < 0)
-        m_workspace.setSelectedPageIndex(0);
+    if (m_inBackSidesPass)
+        m_backPassStreamedPageIds.insert(item.id);
+
     notifyWorkspaceChanged(NotifyAllDoc);
 
     if (enqueueBackground) {
-        const bool checkBlank = m_settings.skipBlankPages && !m_scanningDuplexFronts &&
+        const bool checkBlank = !m_activeBookletScan &&
+                                (m_scanTargetMode == ScanTargetMode::Append) &&
+                                m_settings.skipBlankPages && !m_scanningDuplexFronts &&
                                 m_pendingBackFrontCount <= 0 && !m_awaitingBackSides;
         enqueueAnalysisOrBackgroundForPage(item, checkBlank);
     }
 }
 
+void Backend::onScannerCompleted(const QStringList &paths) {
+    const int backTarget = m_pendingBackFrontCount;
+    const int backStart = m_pendingBackStartIndex;
+    const bool wasBackPass = m_inBackSidesPass;
+    const bool duplexFronts = m_scanningDuplexFronts;
+    const ScanTargetMode completedMode = m_scanTargetMode;
+    m_pendingBackFrontCount = -1;
+    m_pendingBackStartIndex = 0;
+    m_inBackSidesPass = false;
+    m_scanningDuplexFronts = false;
+    m_backPassStreamedPageIds.clear();
+    setBusyState(false);
+    m_pipelineArmed = true;
+    m_pipelineWasArmed = true;
+
+    QStringList remaining;
+    for (const QString &p : paths) {
+        if (!m_streamedScanPaths.contains(p))
+            remaining.append(p);
+    }
+    const int streamedCount = m_streamedScanPaths.size();
+    const bool hadSnapshot = m_streamedScanSnapshotPushed;
+    m_streamedScanPaths.clear();
+    m_streamedScanSnapshotPushed = false;
+    m_streamedScannedTotal = qMax(paths.size(), streamedCount);
+
+    if (backTarget > 0 || wasBackPass) {
+        const bool wasBooklet = m_activeBookletScan;
+        const int effDpi = wasBooklet ? m_activeBookletDpi : m_settings.scanDpi;
+        const QString effEnhance = wasBooklet ? QStringLiteral("none") : m_settings.defaultEnhanceMode;
+        m_markFirstScannedPageNewDoc = false;
+        resetScanTargetState();
+        if (!remaining.isEmpty()) {
+            const QList<PageItem> added = m_workspace.appendImagePaths(
+                remaining, effDpi, {}, effEnhance, !hadSnapshot);
+            notifyWorkspaceChanged(NotifyAllDoc);
+            for (const PageItem &item : added)
+                enqueueAnalysisOrBackgroundForPage(item, false);
+        }
+        const int totalBacksAdded = streamedCount + remaining.size();
+        if (totalBacksAdded <= 0 || backTarget <= 0) {
+            setError(tr("No back pages were scanned. Load the flipped stack into the feeder and try Scan Backs again."));
+            return;
+        }
+        m_workspace.interleaveBacks(backTarget, m_settings.reverseBackOrder, backStart);
+        m_activeBookletScan = false;
+        m_awaitingBackSides = false;
+        m_duplexFrontCount = 0;
+        m_duplexStartIndex = 0;
+        m_workspace.setSelectedPageIndex(qBound(0, backStart, m_workspace.pageCount() - 1));
+        notifyWorkspaceChanged(NotifyAllDoc | NotifyDuplex);
+        setStatus(tr("Scanned %n back pages and interleaved with fronts.", "", totalBacksAdded));
+        if (wasBooklet) {
+            if (m_analyzeRunning > 0 || !m_analyzeQueue.isEmpty())
+                m_pendingBookletReadyAfterAnalysis = true;
+            else if (canUnfoldBooklet())
+                emit bookletScanReady();
+        } else if (m_settings.skipBlankPages) {
+            removeBlankPagesInternal(false);
+        } else {
+            scheduleBackgroundAiPrefetch();
+        }
+        return;
+    }
+
+    if (!remaining.isEmpty()) {
+        const int effDpi = m_activeBookletScan ? m_activeBookletDpi : m_settings.scanDpi;
+        bool pushSnap = !hadSnapshot;
+        QList<PageItem> addedList;
+        for (const QString &p : remaining) {
+            bool inserted = false;
+            const PageItem item = applyScanTargetPage(p, effDpi, pushSnap, &inserted);
+            if (inserted) {
+                pushSnap = false;
+                addedList.append(item);
+            }
+        }
+        if (!addedList.isEmpty()) {
+            notifyWorkspaceChanged(NotifyAllDoc);
+            const bool allowBlankCheck = !m_activeBookletScan &&
+                                         !duplexFronts &&
+                                         (completedMode == ScanTargetMode::Append) &&
+                                         m_settings.skipBlankPages;
+            for (const PageItem &item : addedList)
+                enqueueAnalysisOrBackgroundForPage(item, allowBlankCheck);
+        }
+    }
+    m_markFirstScannedPageNewDoc = false;
+    resetScanTargetState();
+
+    if (duplexFronts) {
+        const int frontsScanned = qMax(0, m_workspace.pageCount() - m_scanBatchStartIndex);
+        if (frontsScanned <= 0) {
+            if (m_activeBookletScan) {
+                m_activeBookletScan = false;
+                emit duplexStateChanged();
+                emit bookletScanAborted();
+            }
+            setError(tr("No pages were scanned. Check the feeder and try again."));
+            return;
+        }
+        m_awaitingBackSides = true;
+        m_duplexStartIndex = m_scanBatchStartIndex;
+        m_duplexFrontCount = frontsScanned;
+        emit duplexStateChanged();
+        setStatus(tr("Scanned %n front pages. Flip the stack and load it into the feeder for back sides.",
+                     "", frontsScanned));
+        return;
+    }
+
+    const bool finishedBooklet = m_activeBookletScan;
+    if (m_activeBookletScan) {
+        m_activeBookletScan = false;
+        emit duplexStateChanged();
+    }
+
+    if (m_analyzeRunning > 0 || !m_analyzeQueue.isEmpty())
+        m_scanFinishedWhileAnalyzing = true;
+
+    const int kept = qMax(0, m_streamedScannedTotal - m_streamedSkippedBlanks);
+    if (completedMode == ScanTargetMode::ReplacePage && m_streamedScannedTotal > 0) {
+        setStatus(m_streamedScannedTotal == 1
+                      ? tr("Replaced page with new scan.")
+                      : tr("Replaced page (%n scanned).", "", m_streamedScannedTotal));
+    } else if ((completedMode == ScanTargetMode::InsertBefore ||
+                completedMode == ScanTargetMode::InsertAfter) &&
+               m_streamedScannedTotal > 0) {
+        setStatus(tr("Inserted %n scanned page(s).", "", m_streamedScannedTotal));
+    } else if (m_streamedSkippedBlanks > 0) {
+        setStatus(tr("Scanned %n pages.", "", kept) + QStringLiteral(" ") +
+                  tr("(%n blank skipped)", "", m_streamedSkippedBlanks));
+    } else {
+        setStatus(tr("Scanned %n pages.", "", m_streamedScannedTotal));
+    }
+
+    if (finishedBooklet) {
+        if (m_streamedScannedTotal <= 0) {
+            emit bookletScanAborted();
+        } else if (m_analyzeRunning > 0 || !m_analyzeQueue.isEmpty()) {
+            m_pendingBookletReadyAfterAnalysis = true;
+        } else if (canUnfoldBooklet()) {
+            emit bookletScanReady();
+        }
+    } else {
+        scheduleBackgroundAiPrefetch();
+    }
+}
+
+void Backend::onScannerFailed(const QString &error) {
+    const bool wasBackPass = m_inBackSidesPass;
+    const QSet<int> partialBackIds = m_backPassStreamedPageIds;
+    m_pendingBackFrontCount = -1;
+    m_pendingBackStartIndex = 0;
+    m_inBackSidesPass = false;
+    m_backPassStreamedPageIds.clear();
+    m_scanningDuplexFronts = false;
+    m_markFirstScannedPageNewDoc = false;
+    m_pendingBookletReadyAfterAnalysis = false;
+    m_streamedScanPaths.clear();
+    m_streamedScanSnapshotPushed = false;
+    m_scanFinishedWhileAnalyzing = false;
+    resetScanTargetState();
+    setBusyState(false);
+
+    if (wasBackPass) {
+        if (!partialBackIds.isEmpty()) {
+            m_workspace.removePagesByIds(partialBackIds, false);
+            notifyWorkspaceChanged(NotifyAllDoc);
+        }
+        setError(error);
+        return;
+    }
+
+    if (m_activeBookletScan) {
+        m_activeBookletScan = false;
+        emit duplexStateChanged();
+        emit bookletScanAborted();
+    }
+    setError(error);
+}
+
+void Backend::onScannerCancelled() {
+    const int streamedCount = m_streamedScanPaths.size();
+    const bool wasBackPass = m_inBackSidesPass;
+    const QSet<int> partialBackIds = m_backPassStreamedPageIds;
+    m_pendingBackFrontCount = -1;
+    m_pendingBackStartIndex = 0;
+    m_inBackSidesPass = false;
+    m_backPassStreamedPageIds.clear();
+    m_scanningDuplexFronts = false;
+    m_markFirstScannedPageNewDoc = false;
+    m_pendingBookletReadyAfterAnalysis = false;
+    m_streamedScanPaths.clear();
+    m_streamedScanSnapshotPushed = false;
+    m_scanFinishedWhileAnalyzing = false;
+    resetScanTargetState();
+    setBusyState(false);
+
+    if (wasBackPass) {
+        if (!partialBackIds.isEmpty()) {
+            m_workspace.removePagesByIds(partialBackIds, false);
+            notifyWorkspaceChanged(NotifyAllDoc);
+        }
+        setStatus(tr("Back-side scan cancelled. Reload back sides and click Scan Backs to retry."));
+        return;
+    }
+
+    if (m_activeBookletScan) {
+        m_activeBookletScan = false;
+        emit duplexStateChanged();
+        emit bookletScanAborted();
+    }
+    if (streamedCount > 0)
+        setStatus(tr("Scan cancelled (%n pages kept).", "", streamedCount));
+    else
+        setStatus(tr("Scan cancelled."));
+}
+
 void Backend::enqueueAnalysisOrBackgroundForPage(const PageItem &page, bool checkBlank) {
     if (m_shuttingDown.load())
         return;
-    if (!m_settings.autoDeskew && !checkBlank && !m_settings.autoCrop) {
-        enqueueBackgroundWorkForPage(page);
+    const bool effDeskew = m_activeBookletScan ? true : m_settings.autoDeskew;
+    const bool effBlank = m_activeBookletScan ? false : checkBlank;
+    const bool effCrop = m_activeBookletScan ? false : m_settings.autoCrop;
+    const bool skipBg = m_activeBookletScan;
+    if (!effDeskew && !effBlank && !effCrop) {
+        if (!skipBg)
+            enqueueBackgroundWorkForPage(page);
         return;
     }
     const bool alreadyQueued = std::any_of(m_analyzeQueue.cbegin(), m_analyzeQueue.cend(),
@@ -2640,7 +3593,7 @@ void Backend::enqueueAnalysisOrBackgroundForPage(const PageItem &page, bool chec
     if (m_analyzeInFlight.contains(page.id) || alreadyQueued)
         return;
 
-    m_analyzeQueue.append(AnalyzeTask{page, m_settings.autoDeskew, checkBlank, m_settings.autoCrop});
+    m_analyzeQueue.append(AnalyzeTask{page, effDeskew, effBlank, effCrop, skipBg});
     pumpAnalyzeQueue();
 }
 
@@ -2686,7 +3639,11 @@ void Backend::pumpAnalyzeQueue() {
                             }
                             if (m_analyzeRunning == 0 && m_analyzeQueue.isEmpty()) {
                                 m_scanFinishedWhileAnalyzing = false;
-                                if (m_pendingAiPrefetchAfterAnalysis) {
+                                if (m_pendingBookletReadyAfterAnalysis) {
+                                    m_pendingBookletReadyAfterAnalysis = false;
+                                    if (canUnfoldBooklet())
+                                        emit bookletScanReady();
+                                } else if (m_pendingAiPrefetchAfterAnalysis) {
                                     m_pendingAiPrefetchAfterAnalysis = false;
                                     scheduleBackgroundAiPrefetch();
                                 }
@@ -2717,12 +3674,17 @@ void Backend::pumpAnalyzeQueue() {
                             notifyWorkspaceChanged(flags);
                         }
 
-                        enqueueBackgroundWorkForPage(m_workspace.pages().at(idx));
+                        if (!task.skipPostBackground)
+                            enqueueBackgroundWorkForPage(m_workspace.pages().at(idx));
                     }
 
                     if (m_analyzeRunning == 0 && m_analyzeQueue.isEmpty()) {
                         m_scanFinishedWhileAnalyzing = false;
-                        if (m_pendingAiPrefetchAfterAnalysis) {
+                        if (m_pendingBookletReadyAfterAnalysis) {
+                            m_pendingBookletReadyAfterAnalysis = false;
+                            if (canUnfoldBooklet())
+                                emit bookletScanReady();
+                        } else if (m_pendingAiPrefetchAfterAnalysis) {
                             m_pendingAiPrefetchAfterAnalysis = false;
                             scheduleBackgroundAiPrefetch();
                         }
@@ -2734,23 +3696,27 @@ void Backend::pumpAnalyzeQueue() {
     }
 }
 
-void Backend::enqueueBackgroundWorkForPage(const PageItem &page) {
+void Backend::enqueueBackgroundWorkForPage(const PageItem &page, bool includePreviewOcr) {
     if (m_shuttingDown.load())
         return;
 
-    const QString lang = m_settings.ocrLanguage.trimmed().isEmpty()
-                             ? Archiver::detectDefaultOcrLang()
-                             : m_settings.ocrLanguage.trimmed();
+    if (includePreviewOcr) {
+        const QString lang = m_settings.ocrLanguage.trimmed().isEmpty()
+                                 ? Archiver::detectDefaultOcrLang()
+                                 : m_settings.ocrLanguage.trimmed();
 
-    const QString previewKey = AiNamer::pageOcrCacheKey(page, lang);
-    const bool previewQueued = std::any_of(m_previewOcrQueue.cbegin(), m_previewOcrQueue.cend(),
-                                           [&](const PreviewOcrTask &t) { return t.cacheKey == previewKey; });
-    if (!m_pageOcrCache.contains(previewKey) && !m_previewOcrInFlight.contains(previewKey) && !previewQueued) {
-        m_previewOcrQueue.append(PreviewOcrTask{page, lang, previewKey});
-        pumpPreviewOcrQueue();
+        const QString previewKey = AiNamer::pageOcrCacheKey(page, lang);
+        const bool previewQueued = std::any_of(m_previewOcrQueue.cbegin(), m_previewOcrQueue.cend(),
+                                               [&](const PreviewOcrTask &t) { return t.cacheKey == previewKey; });
+        if (!m_pageOcrCache.contains(previewKey) && !m_previewOcrInFlight.contains(previewKey) && !previewQueued) {
+            m_previewOcrQueue.append(PreviewOcrTask{page, lang, previewKey});
+            pumpPreviewOcrQueue();
+        }
     }
 
-    if (m_settings.ocrEnabled && !Archiver::findExecutable(QStringLiteral("ocrmypdf")).isEmpty()) {
+    const bool hasQpdf = !Archiver::findExecutable(QStringLiteral("qpdf")).isEmpty();
+    const bool needsPreOcr = !(hasQpdf && Archiver::isPageLosslessNativePdf(page) && page.sourcePdfHasText);
+    if (needsPreOcr && m_settings.ocrEnabled && !Archiver::findExecutable(QStringLiteral("ocrmypdf")).isEmpty()) {
         const OcrOptions opts = m_settings.ocrOptionsForPage(page, 1);
         const QString preKey = preOcrCacheKey(page, opts);
         const QString cachedPdf = m_pagePreOcrPdfCache.value(preKey);
@@ -2777,8 +3743,11 @@ void Backend::pumpPreviewOcrQueue() {
 
     while (m_previewOcrRunning < kMaxPreviewOcrWorkers && !m_previewOcrQueue.isEmpty()) {
         const PreviewOcrTask task = m_previewOcrQueue.takeFirst();
-        if (m_pageOcrCache.contains(task.cacheKey) || m_previewOcrInFlight.contains(task.cacheKey))
+        if (m_workspace.indexOfPageId(task.page.id) < 0 ||
+            m_pageOcrCache.contains(task.cacheKey) ||
+            m_previewOcrInFlight.contains(task.cacheKey)) {
             continue;
+        }
 
         m_previewOcrInFlight.insert(task.cacheKey);
         ++m_previewOcrRunning;
@@ -2812,6 +3781,8 @@ void Backend::pumpPreOcrQueue() {
     const QString workPath = m_workDir.path();
     while (m_preOcrRunning < kMaxPreOcrWorkers && !m_preOcrQueue.isEmpty()) {
         const PreOcrTask task = m_preOcrQueue.takeFirst();
+        if (m_workspace.indexOfPageId(task.page.id) < 0)
+            continue;
         const QString existing = m_pagePreOcrPdfCache.value(task.cacheKey);
         if ((!existing.isEmpty() && QFileInfo::exists(existing)) || m_preOcrInFlight.contains(task.cacheKey))
             continue;
@@ -2845,7 +3816,17 @@ void Backend::pumpPreOcrQueue() {
                                         .arg(task.ocrOpts.optimizeLevel)
                                         .arg(stamp);
 
-                if (Archiver::assemblePdf({task.page}, rawPdf, nullptr)) {
+                bool prepared = false;
+                if (Archiver::isPageLosslessNativePdf(task.page) &&
+                    !Archiver::findExecutable(QStringLiteral("qpdf")).isEmpty()) {
+                    prepared = Archiver::extractPdfPage(task.page.sourcePdfPath,
+                                                        task.page.sourcePdfPage,
+                                                        task.page.rotation,
+                                                        rawPdf, nullptr);
+                }
+                if (!prepared)
+                    prepared = Archiver::assemblePdf({task.page}, rawPdf, nullptr);
+                if (prepared) {
                     if (!m_shuttingDown.load() && wsGen == m_workspaceGeneration.load() &&
                         Archiver::runOcr(rawPdf, tmpOutPdf, task.ocrOpts, nullptr) &&
                         QFileInfo(tmpOutPdf).size() > 0) {
@@ -3386,8 +4367,11 @@ void Backend::runSingleDocumentExport(ExportMode mode, const QString &saveTarget
                 ok = !localCopy.isEmpty();
                 resultLocation = localCopy;
             } else {
-                QMetaObject::invokeMethod(this, [this]() {
-                    setBusyState(true, tr("Saving copy..."));
+                const QString savingMsg = (mode == ExportMode::OverwriteSource)
+                                              ? tr("Saving changes to PDF...")
+                                              : tr("Saving copy...");
+                QMetaObject::invokeMethod(this, [this, savingMsg]() {
+                    setBusyState(true, savingMsg);
                 }, Qt::QueuedConnection);
                 ok = Archiver::copyFileAtomically(builtPdf, cleanTarget, true, &error);
                 if (ok) {
@@ -3423,22 +4407,35 @@ void Backend::runSingleDocumentExport(ExportMode mode, const QString &saveTarget
                 setStatus(tr("Copied %1 to clipboard.").arg(QFileInfo(localCopy).fileName()));
             } else if (mode == ExportMode::SaveAs) {
                 setStatus(tr("Saved copy to %1").arg(resultLocation), resultLocation);
+            } else if (mode == ExportMode::OverwriteSource) {
+                m_workspace.setArchivedCleanly(true);
+                clearDuplexAndBookletState();
+                clearSessionStorage();
+                emit documentStateChanged();
+                setStatus(tr("Saved changes to %1").arg(resultLocation), resultLocation);
             } else {
                 recordRecentSender(job.sender);
                 if (removeAfterArchive) {
+                    bool touchesSplitDoc = false;
+                    const int removedBefore = m_awaitingBackSides
+                                                  ? removedPagesBeforeSplit(m_workspace, {job.anchorPageId},
+                                                                            m_duplexStartIndex, &touchesSplitDoc)
+                                                  : 0;
                     m_workspace.removeAnchorIds({job.anchorPageId});
+                    if (touchesSplitDoc) {
+                        clearDuplexAndBookletState();
+                    } else if (m_awaitingBackSides && removedBefore > 0) {
+                        m_duplexStartIndex = qMax(0, m_duplexStartIndex - removedBefore);
+                    }
                     notifyWorkspaceChanged(NotifyAllDoc | ResetDuplexIfEmpty);
+                    reconcileDuplexStateAfterMutation();
                     const int remaining = documentCount();
                     setStatus(tr("Archived %1 (%n remaining)", "", remaining)
                                   .arg(QFileInfo(resultLocation).fileName()),
                               resultLocation);
                 } else {
                     m_workspace.setArchivedCleanly(true);
-                    if (m_awaitingBackSides) {
-                        m_awaitingBackSides = false;
-                        m_duplexFrontCount = 0;
-                        emit duplexStateChanged();
-                    }
+                    clearDuplexAndBookletState();
                     clearSessionStorage();
                     emit documentStateChanged();
                     setStatus(tr("Archived to %1").arg(resultLocation), resultLocation);
@@ -3448,6 +4445,16 @@ void Backend::runSingleDocumentExport(ExportMode mode, const QString &saveTarget
             pumpPreOcrQueue();
         }, Qt::QueuedConnection);
     });
+}
+
+void Backend::overwriteSourcePdf() {
+    if (m_busy)
+        return;
+    if (!canOverwriteSourcePdf()) {
+        setError(tr("Original PDF file is unavailable to overwrite."));
+        return;
+    }
+    runSingleDocumentExport(ExportMode::OverwriteSource, m_workspace.editableSourcePdf());
 }
 
 void Backend::copyDocumentPdfToClipboard() {
@@ -3634,8 +4641,19 @@ void Backend::archiveAllDocuments() {
 
             if (failedDocNumber > 0) {
                 if (!succeededAnchorIds.isEmpty()) {
+                    bool touchesSplitDoc = false;
+                    const int removedBefore = m_awaitingBackSides
+                                                  ? removedPagesBeforeSplit(m_workspace, succeededAnchorIds,
+                                                                            m_duplexStartIndex, &touchesSplitDoc)
+                                                  : 0;
                     m_workspace.removeAnchorIds(succeededAnchorIds);
+                    if (touchesSplitDoc) {
+                        clearDuplexAndBookletState();
+                    } else if (m_awaitingBackSides && removedBefore > 0) {
+                        m_duplexStartIndex = qMax(0, m_duplexStartIndex - removedBefore);
+                    }
                     notifyWorkspaceChanged(NotifyAllDoc | ResetDuplexIfEmpty);
+                    reconcileDuplexStateAfterMutation();
                 }
                 const QString msg = succeededAnchorIds.isEmpty()
                                         ? error
@@ -3650,11 +4668,7 @@ void Backend::archiveAllDocuments() {
             }
 
             m_workspace.setArchivedCleanly(true);
-            if (m_awaitingBackSides) {
-                m_awaitingBackSides = false;
-                m_duplexFrontCount = 0;
-                emit duplexStateChanged();
-            }
+            clearDuplexAndBookletState();
             clearSessionStorage();
             emit documentStateChanged();
 
@@ -3756,4 +4770,483 @@ void Backend::clearMessages() {
     m_smbAuthNeeded = false;
     m_statusMessage.clear();
     emit statusChanged();
+}
+
+bool Backend::canUnfoldBooklet() const {
+    const int n = activeDocPageCount();
+    return n >= 2 && (n % 2) == 0;
+}
+
+QVariantMap Backend::detectBookletDefaults(bool runOsd) const {
+    BookletDetectionResult det;
+    const QList<DocRange> ranges = m_workspace.computeDocumentRanges();
+    const int docIdx = m_workspace.activeDocumentIndex();
+    if (docIdx >= 0 && docIdx < ranges.size()) {
+        const DocRange &range = ranges.at(docIdx);
+        const int sideCount = range.endPage - range.startPage + 1;
+        if (sideCount >= 1 && range.startPage < m_workspace.pageCount()) {
+            const PageItem &front = m_workspace.pages().at(range.startPage);
+            const PageItem back = (sideCount >= 2 && range.startPage + 1 <= range.endPage)
+                                      ? m_workspace.pages().at(range.startPage + 1)
+                                      : PageItem{};
+            if (runOsd) {
+                det = PageEnhancer::detectBookletOptions(
+                    front.imagePath, front.rotation, front.fineAngle, front.cropRect,
+                    back.imagePath, back.rotation, back.fineAngle, back.cropRect, true);
+            } else {
+                QSize px = orientedPagePixelSize(front);
+                const QRectF crop = PageEnhancer::normalizeCropRect(front.cropRect);
+                if (px.isValid() && !crop.isNull()) {
+                    px.setWidth(qMax(1, static_cast<int>(std::lround(px.width() * crop.width()))));
+                    px.setHeight(qMax(1, static_cast<int>(std::lround(px.height() * crop.height()))));
+                }
+                det.isPortraitSource = px.isValid() && (px.height() > px.width());
+                det.frontRotation = det.isPortraitSource ? 90 : 0;
+                det.backRotation = det.isPortraitSource ? 270 : 0;
+            }
+        }
+    }
+
+    QVariantMap out;
+    out.insert(QStringLiteral("duplex"), true);
+    out.insert(QStringLiteral("reverseBackPass"), m_settings.reverseBackOrder);
+    out.insert(QStringLiteral("outerFirst"), true);
+    out.insert(QStringLiteral("swapFrontBack"), false);
+    out.insert(QStringLiteral("rtl"), false);
+    out.insert(QStringLiteral("frontRotation"), det.frontRotation);
+    out.insert(QStringLiteral("backRotation"), det.backRotation);
+    out.insert(QStringLiteral("splitRatio"), 0.5);
+    out.insert(QStringLiteral("gutterTrimMm"), 0.0);
+    out.insert(QStringLiteral("removeTrailingBlanks"), true);
+    out.insert(QStringLiteral("autoCropBorders"), true);
+    out.insert(QStringLiteral("isPortraitSource"), det.isPortraitSource);
+    out.insert(QStringLiteral("usedOsd"), det.usedOsd);
+    return out;
+}
+
+QList<int> Backend::sampledBookletSheetIndices(int sheetCount) const {
+    QList<int> indices;
+    if (sheetCount <= 0)
+        return indices;
+    indices.append(0);
+    if (sheetCount >= 3 && !indices.contains(sheetCount / 2))
+        indices.append(sheetCount / 2);
+    if (sheetCount >= 2 && !indices.contains(1))
+        indices.append(1);
+    if (sheetCount >= 4 && !indices.contains(sheetCount - 1))
+        indices.append(sheetCount - 1);
+    return indices;
+}
+
+void Backend::cancelBookletDetection() {
+    ++m_bookletDetectSeq;
+    ++m_bookletCropSeq;
+}
+
+void Backend::detectBookletOrientation(const QVariantMap &options) {
+    const QList<DocRange> ranges = m_workspace.computeDocumentRanges();
+    const int docIdx = m_workspace.activeDocumentIndex();
+    if (docIdx < 0 || docIdx >= ranges.size())
+        return;
+    const DocRange &range = ranges.at(docIdx);
+    const int sideCount = range.endPage - range.startPage + 1;
+    if (sideCount < 2 || range.startPage + 1 >= m_workspace.pageCount())
+        return;
+
+    const BookletOptions opts = parseBookletOptions(options, m_settings.reverseBackOrder);
+    const int sheetCount = sideCount / 2;
+    const QList<int> sheetIndices = sampledBookletSheetIndices(sheetCount);
+    QList<BookletSampleSide> frontSamples;
+    QList<BookletSampleSide> backSamples;
+    buildBookletSampleLists(m_workspace.pages(), range, sheetIndices, opts, &frontSamples, &backSamples);
+    const int wsGen = m_workspaceGeneration.load();
+    const int anchorId = range.anchorPageId;
+    const int seq = ++m_bookletDetectSeq;
+
+    spawnBackgroundThread([this, frontSamples, backSamples, wsGen, anchorId, seq]() {
+        if (m_shuttingDown.load())
+            return;
+        const BookletDetectionResult det = PageEnhancer::detectBookletMultiSheet(
+            frontSamples, backSamples, true, true);
+        if (m_shuttingDown.load())
+            return;
+        QMetaObject::invokeMethod(this, [this, det, wsGen, anchorId, seq]() {
+            if (!m_shuttingDown.load() && wsGen == m_workspaceGeneration.load() &&
+                seq == m_bookletDetectSeq.load() && m_workspace.activeDocAnchorId() == anchorId) {
+                emit bookletOrientationDetected(det.frontRotation, det.backRotation,
+                                                det.usedOsd || det.confidentAxis,
+                                                det.spreadCropRect);
+            }
+        }, Qt::QueuedConnection);
+    });
+}
+
+void Backend::requestBookletAutoCrop(int frontRotation, int backRotation, const QVariantMap &options) {
+    const QList<DocRange> ranges = m_workspace.computeDocumentRanges();
+    const int docIdx = m_workspace.activeDocumentIndex();
+    if (docIdx < 0 || docIdx >= ranges.size()) {
+        emit bookletOuterCropDetected({}, false);
+        return;
+    }
+    const DocRange &range = ranges.at(docIdx);
+    const int sideCount = range.endPage - range.startPage + 1;
+    if (sideCount < 2 || range.startPage + 1 >= m_workspace.pageCount()) {
+        emit bookletOuterCropDetected({}, false);
+        return;
+    }
+
+    const BookletOptions opts = parseBookletOptions(options, m_settings.reverseBackOrder);
+    const int sheetCount = sideCount / 2;
+    const QList<int> sheetIndices = sampledBookletSheetIndices(sheetCount);
+    QList<BookletSampleSide> frontSamples;
+    QList<BookletSampleSide> backSamples;
+    buildBookletSampleLists(m_workspace.pages(), range, sheetIndices, opts, &frontSamples, &backSamples);
+    const int wsGen = m_workspaceGeneration.load();
+    const int anchorId = range.anchorPageId;
+    const int seq = ++m_bookletCropSeq;
+
+    spawnBackgroundThread([this, frontSamples, backSamples, frontRotation, backRotation, wsGen, anchorId, seq]() {
+        if (m_shuttingDown.load())
+            return;
+        const QRectF cropRect = PageEnhancer::detectBookletOuterCrop(
+            frontSamples, backSamples, frontRotation, backRotation);
+        if (m_shuttingDown.load())
+            return;
+        QMetaObject::invokeMethod(this, [this, cropRect, wsGen, anchorId, seq]() {
+            if (!m_shuttingDown.load() && wsGen == m_workspaceGeneration.load() &&
+                seq == m_bookletCropSeq.load() && m_workspace.activeDocAnchorId() == anchorId) {
+                emit bookletOuterCropDetected(cropRect, PageEnhancer::hasCrop(cropRect));
+            }
+        }, Qt::QueuedConnection);
+    });
+}
+
+QVariantMap Backend::bookletPreviewState(const QVariantMap &options) const {
+    QVariantMap out;
+    const QList<DocRange> ranges = m_workspace.computeDocumentRanges();
+    const int docIdx = m_workspace.activeDocumentIndex();
+    out.insert(QStringLiteral("docCount"), ranges.size());
+    out.insert(QStringLiteral("docIndex"), qMax(0, docIdx));
+
+    if (docIdx < 0 || docIdx >= ranges.size()) {
+        out.insert(QStringLiteral("valid"), false);
+        out.insert(QStringLiteral("sideCount"), 0);
+        out.insert(QStringLiteral("error"), tr("No pages in workspace."));
+        return out;
+    }
+
+    const DocRange &range = ranges.at(docIdx);
+    const int sideCount = range.endPage - range.startPage + 1;
+    out.insert(QStringLiteral("sideCount"), sideCount);
+
+    if (sideCount < 2 || (sideCount % 2) != 0) {
+        out.insert(QStringLiteral("valid"), false);
+        out.insert(QStringLiteral("error"),
+                   tr("Booklet unfolding requires an even number of scanned sides in the current document (currently %1).")
+                       .arg(sideCount));
+        return out;
+    }
+
+    const BookletOptions opts = parseBookletOptions(options, m_settings.reverseBackOrder);
+    const QList<BookletHalfSpec> plan = PageEnhancer::computeBookletPlan(sideCount, opts);
+    if (plan.size() < 4) {
+        out.insert(QStringLiteral("valid"), false);
+        out.insert(QStringLiteral("error"), tr("Unable to compute booklet page order."));
+        return out;
+    }
+
+    const int sheetCount = sideCount / 2;
+    const int totalPages = plan.size();
+    const int sheetIdx = qBound(0, options.value(QStringLiteral("previewSheetIndex"), 0).toInt(), sheetCount - 1);
+    const auto &allPages = m_workspace.pages();
+
+    // Sheet 0 (for legacy keys & fallback)
+    const int s1FrontGlobalIdx = range.startPage + plan.first().sourceIndex;
+    const int s1BackGlobalIdx = range.startPage + plan.at(1).sourceIndex;
+    const PageItem &s1FrontPage = allPages.at(s1FrontGlobalIdx);
+    const PageItem &s1BackPage = allPages.at(s1BackGlobalIdx);
+    const QString sheet1FrontUrl = buildBookletPreviewUrl(
+        s1FrontPage, opts.frontRotation, QStringLiteral("spread"), opts.splitRatio, opts.gutterTrimMm, {});
+    const QString sheet1BackUrl = buildBookletPreviewUrl(
+        s1BackPage, opts.backRotation, QStringLiteral("spread"), 1.0 - opts.splitRatio, opts.gutterTrimMm, {});
+    const QSizeF s1FrontSizeMm = computeSpreadSizeMm(
+        orientedPagePixelSize(s1FrontPage), s1FrontPage, opts.frontRotation, {});
+    const QSizeF s1BackSizeMm = computeSpreadSizeMm(
+        orientedPagePixelSize(s1BackPage), s1BackPage, opts.backRotation, {});
+
+    // Currently selected Step-1 preview sheet (ALWAYS uncropped spread so outer crop handles overlay cleanly)
+    const BookletHalfSpec &selFrontSpec = plan.at(2 * sheetIdx);
+    const BookletHalfSpec &selBackSpec = plan.at(2 * sheetIdx + 1);
+    const PageItem &selFrontPage = allPages.at(range.startPage + selFrontSpec.sourceIndex);
+    const PageItem &selBackPage = allPages.at(range.startPage + selBackSpec.sourceIndex);
+    const QString sheetFrontUrl = buildBookletPreviewUrl(
+        selFrontPage, opts.frontRotation, QStringLiteral("spread"), opts.splitRatio, opts.gutterTrimMm, {});
+    const QString sheetBackUrl = buildBookletPreviewUrl(
+        selBackPage, opts.backRotation, QStringLiteral("spread"), 1.0 - opts.splitRatio, opts.gutterTrimMm, {});
+    const QSizeF sheetFrontSizeMm = computeSpreadSizeMm(
+        orientedPagePixelSize(selFrontPage), selFrontPage, opts.frontRotation, {});
+    const QSizeF sheetBackSizeMm = computeSpreadSizeMm(
+        orientedPagePixelSize(selBackPage), selBackPage, opts.backRotation, {});
+
+    const int sheetFrontRightRaw = 2 * sheetIdx + 1;
+    const int sheetFrontLeftRaw = totalPages - 2 * sheetIdx;
+    const int sheetBackLeftRaw = 2 * sheetIdx + 2;
+    const int sheetBackRightRaw = totalPages - 2 * sheetIdx - 1;
+
+    const int sheetFrontLeftPage = opts.rtl ? sheetFrontRightRaw : sheetFrontLeftRaw;
+    const int sheetFrontRightPage = opts.rtl ? sheetFrontLeftRaw : sheetFrontRightRaw;
+    const int sheetBackLeftPage = opts.rtl ? sheetBackRightRaw : sheetBackLeftRaw;
+    const int sheetBackRightPage = opts.rtl ? sheetBackLeftRaw : sheetBackRightRaw;
+
+    const int s1FrontLeftPage = opts.rtl ? 1 : totalPages;
+    const int s1FrontRightPage = opts.rtl ? totalPages : 1;
+    const int s1BackLeftPage = opts.rtl ? (totalPages - 1) : 2;
+    const int s1BackRightPage = opts.rtl ? 2 : (totalPages - 1);
+
+    QVariantList cornerPages;
+    const std::array<int, 4> cornerIndices = {0, 1, totalPages - 2, totalPages - 1};
+    for (int pi : cornerIndices) {
+        const BookletHalfSpec &spec = plan.at(pi);
+        const PageItem &srcItem = allPages.at(range.startPage + spec.sourceIndex);
+        QVariantMap cm;
+        cm.insert(QStringLiteral("pageNumber"), spec.outputPageNumber);
+        cm.insert(QStringLiteral("sourceSideNumber"), spec.sourceIndex + 1);
+        cm.insert(QStringLiteral("isBack"), spec.isBackSide);
+        cm.insert(QStringLiteral("url"),
+                  buildBookletPreviewUrl(srcItem, spec.extraRotation,
+                                         spec.rightHalf ? QStringLiteral("right") : QStringLiteral("left"),
+                                         spec.splitRatio, opts.gutterTrimMm, spec.spreadCropRect));
+        cornerPages.append(cm);
+    }
+
+    out.insert(QStringLiteral("valid"), true);
+    out.insert(QStringLiteral("error"), QString());
+    out.insert(QStringLiteral("sheetIndex"), sheetIdx);
+    out.insert(QStringLiteral("sheetCount"), sheetCount);
+    out.insert(QStringLiteral("outputPageCount"), totalPages);
+    out.insert(QStringLiteral("frontSplitRatio"), opts.splitRatio);
+    out.insert(QStringLiteral("backSplitRatio"), 1.0 - opts.splitRatio);
+    const bool mirrorBack = (opts.mirrorBackCrop < 0)
+                                ? PageEnhancer::shouldMirrorBookletBackCrop(opts.frontRotation, opts.backRotation)
+                                : (opts.mirrorBackCrop != 0);
+    out.insert(QStringLiteral("mirrorBackCrop"), mirrorBack);
+
+    out.insert(QStringLiteral("sheetFrontWidthMm"), sheetFrontSizeMm.width());
+    out.insert(QStringLiteral("sheetFrontHeightMm"), sheetFrontSizeMm.height());
+    out.insert(QStringLiteral("sheetBackWidthMm"), sheetBackSizeMm.width());
+    out.insert(QStringLiteral("sheetBackHeightMm"), sheetBackSizeMm.height());
+    out.insert(QStringLiteral("sheetFrontUrl"), sheetFrontUrl);
+    out.insert(QStringLiteral("sheetBackUrl"), sheetBackUrl);
+    out.insert(QStringLiteral("sheetFrontSourceSide"), selFrontSpec.sourceIndex + 1);
+    out.insert(QStringLiteral("sheetBackSourceSide"), selBackSpec.sourceIndex + 1);
+    out.insert(QStringLiteral("sheetFrontLeftPage"), sheetFrontLeftPage);
+    out.insert(QStringLiteral("sheetFrontRightPage"), sheetFrontRightPage);
+    out.insert(QStringLiteral("sheetBackLeftPage"), sheetBackLeftPage);
+    out.insert(QStringLiteral("sheetBackRightPage"), sheetBackRightPage);
+
+    out.insert(QStringLiteral("sheet1FrontWidthMm"), s1FrontSizeMm.width());
+    out.insert(QStringLiteral("sheet1FrontHeightMm"), s1FrontSizeMm.height());
+    out.insert(QStringLiteral("sheet1BackWidthMm"), s1BackSizeMm.width());
+    out.insert(QStringLiteral("sheet1BackHeightMm"), s1BackSizeMm.height());
+    out.insert(QStringLiteral("sheet1FrontUrl"), sheet1FrontUrl);
+    out.insert(QStringLiteral("sheet1BackUrl"), sheet1BackUrl);
+    out.insert(QStringLiteral("sheet1FrontLeftPage"), s1FrontLeftPage);
+    out.insert(QStringLiteral("sheet1FrontRightPage"), s1FrontRightPage);
+    out.insert(QStringLiteral("sheet1BackLeftPage"), s1BackLeftPage);
+    out.insert(QStringLiteral("sheet1BackRightPage"), s1BackRightPage);
+    out.insert(QStringLiteral("cornerPages"), cornerPages);
+    return out;
+}
+
+void Backend::unfoldBooklet(const QVariantMap &options) {
+    if (m_busy || m_workspace.isEmpty())
+        return;
+    clearMessages();
+
+    const QList<DocRange> ranges = m_workspace.computeDocumentRanges();
+    const int docIdx = m_workspace.activeDocumentIndex();
+    if (docIdx < 0 || docIdx >= ranges.size())
+        return;
+    const DocRange targetRange = ranges.at(docIdx);
+    const int sideCount = targetRange.endPage - targetRange.startPage + 1;
+    if (sideCount < 2 || (sideCount % 2) != 0) {
+        setError(tr("Booklet unfolding requires an even number of scanned sides in the current document."));
+        return;
+    }
+
+    const BookletOptions opts = parseBookletOptions(options, m_settings.reverseBackOrder);
+    const QList<BookletHalfSpec> plan = PageEnhancer::computeBookletPlan(sideCount, opts);
+    if (plan.isEmpty()) {
+        setError(tr("Unable to compute booklet page order."));
+        return;
+    }
+
+    const QList<PageItem> docPages = m_workspace.pages().mid(targetRange.startPage, sideCount);
+    const int anchorId = targetRange.anchorPageId;
+    const QString workPath = m_workDir.path();
+    const int wsGen = m_workspaceGeneration.load();
+
+    struct RenderedHalf {
+        QString outputPath;
+        int dpi = 300;
+        bool isBlank = false;
+    };
+
+    startWorker(tr("Unfolding booklet pages..."), [this, docPages, sideCount, anchorId, opts, plan, workPath, wsGen]() {
+        QString error;
+        QVector<RenderedHalf> rendered(plan.size());
+        QVector<QList<int>> planIndicesBySource(sideCount);
+        for (int i = 0; i < plan.size(); ++i) {
+            const int sIdx = plan.at(i).sourceIndex;
+            if (sIdx >= 0 && sIdx < sideCount)
+                planIndicesBySource[sIdx].append(i);
+        }
+
+        QDir().mkpath(workPath);
+        const qint64 stamp = QDateTime::currentMSecsSinceEpoch();
+
+        for (int sIdx = 0; sIdx < sideCount; ++sIdx) {
+            if (m_shuttingDown.load())
+                return;
+            if (planIndicesBySource.at(sIdx).isEmpty())
+                continue;
+
+            const PageItem &src = docPages.at(sIdx);
+            QImageReader reader(src.imagePath);
+            reader.setAutoTransform(true);
+            const QImage raw = reader.read();
+            if (raw.isNull()) {
+                error = tr("Failed to read scanned booklet sheet %1.").arg(sIdx + 1);
+                break;
+            }
+            const QImage spread = PageEnhancer::applyEnhancements(raw, src.rotation, src.fineAngle,
+                                                                  src.enhanceMode, src.cropRect, src.redactions);
+            if (spread.isNull()) {
+                error = tr("Failed to prepare booklet sheet %1.").arg(sIdx + 1);
+                break;
+            }
+            const int srcDpi = src.dpi > 0 ? src.dpi : 300;
+
+            for (int planIdx : planIndicesBySource.at(sIdx)) {
+                if (m_shuttingDown.load())
+                    return;
+                const BookletHalfSpec &spec = plan.at(planIdx);
+                const QImage half = PageEnhancer::splitBookletHalfImage(
+                    spread, spec.extraRotation, spec.rightHalf, spec.splitRatio,
+                    opts.gutterTrimMm, srcDpi, spec.spreadCropRect);
+                if (half.isNull()) {
+                    error = tr("Failed to split booklet page %1.").arg(spec.outputPageNumber);
+                    break;
+                }
+
+                const QString outPath = workPath + QStringLiteral("/booklet_%1_p%2.png")
+                                                       .arg(stamp)
+                                                       .arg(spec.outputPageNumber, 4, 10, QLatin1Char('0'));
+                const QString tmpOut = outPath + QStringLiteral(".part.png");
+                QFile::remove(tmpOut);
+                bool saved = half.save(tmpOut, "PNG");
+                if (saved) {
+                    QFile::remove(outPath);
+                    saved = QFile::rename(tmpOut, outPath);
+                }
+                if (!saved) {
+                    QFile::remove(tmpOut);
+                    error = tr("Failed to save split booklet page %1.").arg(spec.outputPageNumber);
+                    break;
+                }
+
+                const bool blank = opts.removeTrailingBlanks && PageEnhancer::isBlankImage(half);
+                rendered[planIdx] = RenderedHalf{outPath, srcDpi, blank};
+            }
+            if (!error.isEmpty())
+                break;
+        }
+
+        int trimmedBlanks = 0;
+        if (error.isEmpty()) {
+            while (rendered.size() > 1 && rendered.last().isBlank) {
+                if (!rendered.last().outputPath.isEmpty())
+                    QFile::remove(rendered.last().outputPath);
+                rendered.removeLast();
+                ++trimmedBlanks;
+            }
+        }
+
+        auto cleanupRendered = [&rendered]() {
+            for (const RenderedHalf &rh : rendered) {
+                if (!rh.outputPath.isEmpty())
+                    QFile::remove(rh.outputPath);
+            }
+        };
+
+        if (m_shuttingDown.load()) {
+            cleanupRendered();
+            return;
+        }
+
+        QMetaObject::invokeMethod(this, [this, rendered, anchorId, sideCount, trimmedBlanks, error, wsGen]() {
+            setBusyState(false);
+            auto removeAllFiles = [&rendered]() {
+                for (const RenderedHalf &rh : rendered) {
+                    if (!rh.outputPath.isEmpty())
+                        QFile::remove(rh.outputPath);
+                }
+            };
+            if (m_shuttingDown.load() || wsGen != m_workspaceGeneration.load()) {
+                removeAllFiles();
+                return;
+            }
+            if (!error.isEmpty()) {
+                removeAllFiles();
+                setError(error);
+                return;
+            }
+
+            const QList<DocRange> curRanges = m_workspace.computeDocumentRanges();
+            int targetStart = -1;
+            for (const DocRange &r : curRanges) {
+                if (r.anchorPageId == anchorId && (r.endPage - r.startPage + 1) == sideCount) {
+                    targetStart = r.startPage;
+                    break;
+                }
+            }
+            if (targetStart < 0) {
+                removeAllFiles();
+                setError(tr("Document changed before booklet unfolding completed."));
+                return;
+            }
+
+            QList<PageItem> replacement;
+            replacement.reserve(rendered.size());
+            for (const RenderedHalf &rh : rendered)
+                replacement.append(m_workspace.createPageItem(rh.outputPath, rh.dpi, QStringLiteral("none")));
+
+            if (!m_workspace.replaceRangeWithPages(targetStart, sideCount, replacement, true)) {
+                removeAllFiles();
+                setError(tr("Unable to replace booklet pages in workspace."));
+                return;
+            }
+
+            m_pipelineArmed = true;
+            m_pipelineWasArmed = true;
+            clearDuplexAndBookletState();
+            notifyWorkspaceChanged(NotifyAllDoc | ResetDuplexIfEmpty);
+
+            const auto &allPages = m_workspace.pages();
+            for (int k = 0; k < replacement.size() && targetStart + k < allPages.size(); ++k)
+                enqueueBackgroundWorkForPage(allPages.at(targetStart + k), k < 2);
+            scheduleBackgroundAiPrefetch();
+
+            if (trimmedBlanks > 0) {
+                setStatus(tr("Unfolded %1 sides into %2 booklet pages (%3 trailing blank removed).")
+                              .arg(sideCount)
+                              .arg(replacement.size())
+                              .arg(trimmedBlanks));
+            } else {
+                setStatus(tr("Unfolded %1 sides into %2 booklet pages.")
+                              .arg(sideCount)
+                              .arg(replacement.size()));
+            }
+        }, Qt::QueuedConnection);
+    });
 }

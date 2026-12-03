@@ -22,6 +22,8 @@ Rectangle {
     property real draftW: 1.0
     property real draftH: 1.0
 
+    signal openBookletDialogRequested()
+
     Component.onCompleted: lastZoomPageIndex = backend.selectedPageIndex
 
     function closeOpenPopups() {
@@ -446,13 +448,15 @@ Rectangle {
                         id: pageToolsMenu
                         objectName: "pageToolsMenu"
                         y: moreToolsBtn.height + 4
-                        width: Math.min(256, Math.max(220, stage.width - 24))
+                        width: Math.min(288, Math.max(248, stage.width - 24))
                         padding: 4
                         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
 
                         onAboutToShow: {
                             var pos = moreToolsBtn.mapToItem(stage, 0, 0)
-                            var desiredX = moreToolsBtn.width - width
+                            var desiredX = (Qt.application.layoutDirection === Qt.RightToLeft)
+                                           ? 0
+                                           : (moreToolsBtn.width - width)
                             if (pos.x + desiredX < 8)
                                 desiredX = 8 - pos.x
                             if (pos.x + desiredX + width > stage.width - 8)
@@ -467,16 +471,34 @@ Rectangle {
                             radius: Math.min(6, theme.radius)
                         }
 
+                        component ToolSectionHeader : Label {
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 20
+                            leftPadding: 10
+                            rightPadding: 10
+                            topPadding: 3
+                            font.pixelSize: 10
+                            font.weight: Font.DemiBold
+                            color: "#76798c"
+                            elide: Text.ElideRight
+                            verticalAlignment: Text.AlignVCenter
+                        }
+
                         component ToolMenuItem : ItemDelegate {
                             id: menuItem
                             property string shortcutText: ""
+                            property string tooltipText: ""
                             Layout.fillWidth: true
-                            implicitHeight: 30
+                            implicitHeight: 28
                             leftPadding: 10
                             rightPadding: 10
                             topPadding: 0
                             bottomPadding: 0
                             hoverEnabled: true
+
+                            ToolTip.visible: hovered && tooltipText.length > 0
+                            ToolTip.delay: 500
+                            ToolTip.text: tooltipText
 
                             contentItem: RowLayout {
                                 spacing: 8
@@ -504,68 +526,174 @@ Rectangle {
                             }
                         }
 
-                        contentItem: ColumnLayout {
-                            spacing: 2
+                        contentItem: Flickable {
+                            id: pageToolsFlick
+                            implicitHeight: Math.min(pageToolsCol.implicitHeight, Math.max(180, stage.height - 64))
+                            clip: true
+                            contentWidth: width
+                            contentHeight: pageToolsCol.implicitHeight
+                            flickableDirection: Flickable.VerticalFlick
+                            boundsBehavior: Flickable.StopAtBounds
 
-                            ToolMenuItem {
-                                text: qsTr("Combine 2-Up (ID Front + Back)")
-                                shortcutText: "M"
-                                enabled: !backend.busy && backend.canMergeTwoUp
-                                onClicked: {
-                                    pageToolsMenu.close()
-                                    backend.mergeSelectedWithAdjacentTwoUp()
+                            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+
+                            ColumnLayout {
+                                id: pageToolsCol
+                                width: pageToolsFlick.width
+                                spacing: 2
+
+                                ToolSectionHeader {
+                                    text: qsTr("Insert & Replace")
                                 }
-                            }
 
-                            ToolMenuItem {
-                                text: qsTr("Split Flatbed Items")
-                                enabled: !backend.busy && backend.selectedPageIndex >= 0
-                                onClicked: {
-                                    pageToolsMenu.close()
-                                    backend.splitMultiItemsOnPage(backend.selectedPageIndex)
+                                ToolMenuItem {
+                                    text: qsTr("Scan Page Before")
+                                    enabled: !backend.busy && backend.scanners.length > 0 && backend.selectedPageIndex >= 0
+                                    onClicked: {
+                                        pageToolsMenu.close()
+                                        backend.scanInsertBefore(backend.selectedPageIndex)
+                                    }
                                 }
-                            }
 
-                            Rectangle {
-                                Layout.fillWidth: true
-                                Layout.topMargin: 2
-                                Layout.bottomMargin: 2
-                                height: 1
-                                color: "#242531"
-                            }
-
-                            ToolMenuItem {
-                                text: qsTr("Copy Page Text (OCR)")
-                                enabled: !backend.busy && backend.selectedPageIndex >= 0
-                                onClicked: {
-                                    pageToolsMenu.close()
-                                    backend.copyPageOcrText(backend.selectedPageIndex)
+                                ToolMenuItem {
+                                    text: qsTr("Scan Page After")
+                                    enabled: !backend.busy && backend.scanners.length > 0 && backend.selectedPageIndex >= 0
+                                    onClicked: {
+                                        pageToolsMenu.close()
+                                        backend.scanInsertAfter(backend.selectedPageIndex)
+                                    }
                                 }
-                            }
 
-                            ToolMenuItem {
-                                text: qsTr("Copy Document Text (OCR)")
-                                enabled: !backend.busy && backend.pageCount > 0
-                                onClicked: {
-                                    pageToolsMenu.close()
-                                    backend.copyDocumentOcrText()
+                                ToolMenuItem {
+                                    text: qsTr("Rescan & Replace Page")
+                                    enabled: !backend.busy && backend.scanners.length > 0 && backend.selectedPageIndex >= 0
+                                    onClicked: {
+                                        pageToolsMenu.close()
+                                        backend.scanReplacePage(backend.selectedPageIndex)
+                                    }
                                 }
-                            }
 
-                            Rectangle {
-                                Layout.fillWidth: true
-                                Layout.topMargin: 2
-                                Layout.bottomMargin: 2
-                                height: 1
-                                color: "#242531"
-                            }
+                                ToolMenuItem {
+                                    text: qsTr("Import Files Before...")
+                                    enabled: !backend.busy && backend.selectedPageIndex >= 0
+                                    onClicked: {
+                                        pageToolsMenu.close()
+                                        backend.openImportInsertBefore(backend.selectedPageIndex)
+                                    }
+                                }
 
-                            ToolMenuItem {
-                                text: qsTr("Export Page Image...")
-                                enabled: !backend.busy && backend.selectedPageIndex >= 0
-                                onClicked: {
-                                    pageToolsMenu.close()
-                                    backend.savePageImageAs(backend.selectedPageIndex)
+                                ToolMenuItem {
+                                    text: qsTr("Import Files After...")
+                                    enabled: !backend.busy && backend.selectedPageIndex >= 0
+                                    onClicked: {
+                                        pageToolsMenu.close()
+                                        backend.openImportInsertAfter(backend.selectedPageIndex)
+                                    }
+                                }
+
+                                Rectangle {
+                                    Layout.fillWidth: true
+                                    Layout.topMargin: 2
+                                    Layout.bottomMargin: 2
+                                    height: 1
+                                    color: "#242531"
+                                }
+
+                                ToolSectionHeader {
+                                    text: qsTr("Booklet & Page Layout")
+                                }
+
+                                ToolMenuItem {
+                                    objectName: "unfoldBookletMenuItem"
+                                    text: qsTr("Unfold Booklet (Saddle-Stitch)...")
+                                    tooltipText: qsTr("Split center-stapled 2-page spreads into reading order")
+                                    enabled: !backend.busy && backend.activeDocPageCount >= 2
+                                    onClicked: {
+                                        pageToolsMenu.close()
+                                        stage.openBookletDialogRequested()
+                                    }
+                                }
+
+                                ToolMenuItem {
+                                    objectName: "scanBackSidesToolItem"
+                                    text: qsTr("Scan Back Sides & Interleave")
+                                    shortcutText: "Shift+Space"
+                                    tooltipText: qsTr("Feed flipped stack and interleave back pages")
+                                    enabled: !backend.busy && backend.scanners.length > 0 && backend.hasAdf && backend.pageCount > 0
+                                    onClicked: {
+                                        pageToolsMenu.close()
+                                        backend.scanBackSidesAndInterleave()
+                                    }
+                                }
+
+                                ToolMenuItem {
+                                    objectName: "interleaveSidesMenuItem"
+                                    text: qsTr("Interleave Fronts & Backs")
+                                    shortcutText: "I"
+                                    tooltipText: qsTr("Merge first half (fronts) and second half (backs) into alternating pages")
+                                    enabled: !backend.busy && backend.canCombineSides && !backend.awaitingBackSides
+                                    onClicked: {
+                                        pageToolsMenu.close()
+                                        backend.combineSides()
+                                    }
+                                }
+
+                                ToolMenuItem {
+                                    text: qsTr("Combine 2-Up (ID Front + Back)")
+                                    shortcutText: "M"
+                                    enabled: !backend.busy && backend.canMergeTwoUp
+                                    onClicked: {
+                                        pageToolsMenu.close()
+                                        backend.mergeSelectedWithAdjacentTwoUp()
+                                    }
+                                }
+
+                                ToolMenuItem {
+                                    text: qsTr("Split Flatbed Items")
+                                    enabled: !backend.busy && backend.selectedPageIndex >= 0
+                                    onClicked: {
+                                        pageToolsMenu.close()
+                                        backend.splitMultiItemsOnPage(backend.selectedPageIndex)
+                                    }
+                                }
+
+                                Rectangle {
+                                    Layout.fillWidth: true
+                                    Layout.topMargin: 2
+                                    Layout.bottomMargin: 2
+                                    height: 1
+                                    color: "#242531"
+                                }
+
+                                ToolSectionHeader {
+                                    text: qsTr("OCR & Export")
+                                }
+
+                                ToolMenuItem {
+                                    text: qsTr("Copy Page Text (OCR)")
+                                    enabled: !backend.busy && backend.selectedPageIndex >= 0
+                                    onClicked: {
+                                        pageToolsMenu.close()
+                                        backend.copyPageOcrText(backend.selectedPageIndex)
+                                    }
+                                }
+
+                                ToolMenuItem {
+                                    text: qsTr("Copy Document Text (OCR)")
+                                    enabled: !backend.busy && backend.pageCount > 0
+                                    onClicked: {
+                                        pageToolsMenu.close()
+                                        backend.copyDocumentOcrText()
+                                    }
+                                }
+
+                                ToolMenuItem {
+                                    text: qsTr("Export Page Image...")
+                                    enabled: !backend.busy && backend.selectedPageIndex >= 0
+                                    onClicked: {
+                                        pageToolsMenu.close()
+                                        backend.savePageImageAs(backend.selectedPageIndex)
+                                    }
                                 }
                             }
                         }

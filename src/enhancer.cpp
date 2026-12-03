@@ -1,9 +1,14 @@
 #include "enhancer.h"
 
 #include <QColor>
+#include <QDir>
 #include <QImageReader>
 #include <QPainter>
 #include <QPointF>
+#include <QProcess>
+#include <QRegularExpression>
+#include <QStandardPaths>
+#include <QTemporaryFile>
 #include <QTransform>
 
 #include <algorithm>
@@ -768,6 +773,368 @@ QRectF rotateNormalizedRect(const QRectF &r, int deltaDegrees) {
     return r;
 }
 
+QImage loadSpreadForDetection(const QString &imagePath, int baseRotation,
+                              double fineAngle, const QRectF &cropRect,
+                              double *scaleOut = nullptr) {
+    if (scaleOut)
+        *scaleOut = 1.0;
+    if (imagePath.isEmpty())
+        return {};
+    QImageReader reader(imagePath);
+    reader.setAutoTransform(true);
+    const QSize nat = reader.size();
+    if (nat.isValid() && (nat.width() > 1600 || nat.height() > 1600))
+        reader.setScaledSize(nat.scaled(1600, 1600, Qt::KeepAspectRatio));
+    const QImage raw = reader.read();
+    if (raw.isNull())
+        return {};
+    if (scaleOut && nat.isValid() && qMax(nat.width(), nat.height()) > 0)
+        *scaleOut = static_cast<double>(qMax(raw.width(), raw.height())) / qMax(nat.width(), nat.height());
+    return PageEnhancer::applyEnhancements(raw, baseRotation, fineAngle,
+                                           QStringLiteral("none"), cropRect, {});
+}
+
+bool detectOsdRotation(const QString &tesseractExe, const QImage &img, int *rotOut, double *confOut) {
+    if (tesseractExe.isEmpty() || img.isNull())
+        return false;
+
+    QTemporaryFile tmp(QDir::tempPath() + QStringLiteral("/papertray_osd_XXXXXX.png"));
+    if (!tmp.open())
+        return false;
+    const QString tmpPath = tmp.fileName();
+    tmp.close();
+
+    QImage toSave = img;
+    if (qMax(toSave.width(), toSave.height()) > 1400)
+        toSave = toSave.scaled(1400, 1400, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+    if (!toSave.save(tmpPath, "PNG"))
+        return false;
+
+    QProcess proc;
+    proc.start(tesseractExe, {tmpPath, QStringLiteral("stdout"), QStringLiteral("--psm"), QStringLiteral("0")});
+    if (!proc.waitForFinished(2500)) {
+        proc.kill();
+        proc.waitForFinished(500);
+        return false;
+    }
+    if (proc.exitStatus() != QProcess::NormalExit || proc.exitCode() != 0)
+        return false;
+
+    const QString out = QString::fromUtf8(proc.readAllStandardOutput());
+    const QRegularExpression rotRe(QStringLiteral(R"re(Rotate:\s*(\d+))re"));
+    const QRegularExpression confRe(QStringLiteral(R"re(Orientation confidence:\s*([0-9]+(?:\.[0-9]+)?))re"));
+    const auto rotMatch = rotRe.match(out);
+    const auto confMatch = confRe.match(out);
+    if (!rotMatch.hasMatch() || !confMatch.hasMatch())
+        return false;
+
+    const int rot = ((rotMatch.captured(1).toInt() % 360) + 360) % 360;
+    const double conf = confMatch.captured(1).toDouble();
+    if ((rot % 90) != 0 || conf < 1.5)
+        return false;
+
+    if (rotOut)
+        *rotOut = rot;
+    if (confOut)
+        *confOut = conf;
+    return true;
+}
+
+struct TextAxisMetrics {
+    double horizEnergy = 0.0;
+    double vertEnergy = 0.0;
+    int horizBands = 0;
+    int vertBands = 0;
+};
+
+void computeProfileHighPassStats(const std::vector<double> &prof, int radius,
+                                 double *energyOut, int *bandsOut) {
+    const int n = static_cast<int>(prof.size());
+    if (n <= 0) {
+        if (energyOut)
+            *energyOut = 0.0;
+        if (bandsOut)
+            *bandsOut = 0;
+        return;
+    }
+
+    std::vector<double> pref(static_cast<size_t>(n) + 1, 0.0);
+    for (int i = 0; i < n; ++i)
+        pref[static_cast<size_t>(i) + 1] = pref[static_cast<size_t>(i)] + prof[static_cast<size_t>(i)];
+
+    double sumSq = 0.0;
+    int bands = 0;
+    int runLen = 0;
+    for (int i = 0; i < n; ++i) {
+        const int lo = qMax(0, i - radius);
+        const int hi = qMin(n - 1, i + radius);
+        const double mean = (pref[static_cast<size_t>(hi) + 1] - pref[static_cast<size_t>(lo)]) /
+                            qMax(1, hi - lo + 1);
+        const double diff = prof[static_cast<size_t>(i)] - mean;
+        sumSq += diff * diff;
+
+        if (prof[static_cast<size_t>(i)] > 0.01 && diff > 0.012) {
+            ++runLen;
+            if (runLen == 2)
+                ++bands;
+        } else {
+            runLen = 0;
+        }
+    }
+
+    if (energyOut)
+        *energyOut = sumSq / n;
+    if (bandsOut)
+        *bandsOut = bands;
+}
+
+TextAxisMetrics measureSpreadTextAxis(const QImage &img) {
+    TextAxisMetrics out;
+    if (img.isNull())
+        return out;
+
+    QImage work = img;
+    const int maxDim = qMax(work.width(), work.height());
+    if (maxDim > 600)
+        work = work.scaled(600, 600, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+    if (work.format() != QImage::Format_Grayscale8)
+        work = work.convertToFormat(QImage::Format_Grayscale8);
+
+    const int w = work.width();
+    const int h = work.height();
+    const int mx = qMax(2, w / 20);
+    const int my = qMax(2, h / 20);
+    const int cw = w - 2 * mx;
+    const int ch = h - 2 * my;
+    if (cw < 40 || ch < 40)
+        return out;
+
+    std::array<int, 256> hist{};
+    const int totalPixels = cw * ch;
+    for (int y = my; y < my + ch; ++y) {
+        const uint8_t *line = work.constScanLine(y);
+        for (int x = mx; x < mx + cw; ++x)
+            ++hist[line[x]];
+    }
+
+    const int bg = percentileFromHist(hist, totalPixels, 0.85);
+    const int p5 = percentileFromHist(hist, totalPixels, 0.05);
+    if (bg < 130 || (bg - p5) < 24)
+        return out;
+
+    const int thr = bg - qMax(24, static_cast<int>((bg - p5) * 0.35));
+    std::vector<int> rowInk(static_cast<size_t>(ch), 0);
+    std::vector<int> colInk(static_cast<size_t>(cw), 0);
+    int totalInk = 0;
+
+    for (int y = 0; y < ch; ++y) {
+        const uint8_t *line = work.constScanLine(my + y);
+        int rCount = 0;
+        for (int x = 0; x < cw; ++x) {
+            if (line[mx + x] < thr) {
+                ++rCount;
+                ++colInk[static_cast<size_t>(x)];
+            }
+        }
+        rowInk[static_cast<size_t>(y)] = rCount;
+        totalInk += rCount;
+    }
+
+    const double inkRatio = static_cast<double>(totalInk) / qMax(1, totalPixels);
+    if (inkRatio < 0.003 || inkRatio > 0.65)
+        return out;
+
+    std::vector<double> rProf(static_cast<size_t>(ch), 0.0);
+    std::vector<double> cProf(static_cast<size_t>(cw), 0.0);
+    for (int y = 0; y < ch; ++y) {
+        const double v = static_cast<double>(rowInk[static_cast<size_t>(y)]) / cw;
+        rProf[static_cast<size_t>(y)] = (v > 0.72) ? 0.0 : v;
+    }
+    for (int x = 0; x < cw; ++x) {
+        const double v = static_cast<double>(colInk[static_cast<size_t>(x)]) / ch;
+        cProf[static_cast<size_t>(x)] = (v > 0.72) ? 0.0 : v;
+    }
+
+    const int radius = qBound(18, qMin(cw, ch) / 14, 34);
+    computeProfileHighPassStats(rProf, radius, &out.horizEnergy, &out.horizBands);
+    computeProfileHighPassStats(cProf, radius, &out.vertEnergy, &out.vertBands);
+    return out;
+}
+
+struct LoadedBookletSample {
+    QImage img;
+    bool isBack = false;
+    int dpi = 300;
+    bool isBlank = true;
+    TextAxisMetrics axis;
+};
+
+QList<LoadedBookletSample> loadBookletSamples(const QList<BookletSampleSide> &specs, bool isBack) {
+    QList<LoadedBookletSample> out;
+    out.reserve(specs.size());
+    for (const BookletSampleSide &s : specs) {
+        if (s.imagePath.isEmpty())
+            continue;
+        double scale = 1.0;
+        const QImage img = loadSpreadForDetection(s.imagePath, s.baseRotation, s.fineAngle, s.cropRect, &scale);
+        if (img.isNull())
+            continue;
+        const bool blank = PageEnhancer::isBlankImage(img);
+        const TextAxisMetrics axis = blank ? TextAxisMetrics{} : measureSpreadTextAxis(img);
+        const int effDpi = qMax(24, static_cast<int>(std::lround((s.dpi > 0 ? s.dpi : 300) * scale)));
+        out.append(LoadedBookletSample{img, isBack, effDpi, blank, axis});
+    }
+    return out;
+}
+
+QRectF detectBookletOuterCropFromLoaded(const QList<LoadedBookletSample> &loadedFronts,
+                                        const QList<LoadedBookletSample> &loadedBacks,
+                                        int frontRotation, int backRotation) {
+    auto mirrorX = [](const QRectF &r) {
+        return QRectF(1.0 - r.right(), r.top(), r.width(), r.height());
+    };
+    const bool mirrorBack = PageEnhancer::shouldMirrorBookletBackCrop(frontRotation, backRotation);
+
+    QList<LoadedBookletSample> allSamples = loadedFronts;
+    allSamples.append(loadedBacks);
+
+    bool hasBedCrop = false;
+    double bedL = 1.0, bedT = 1.0, bedR = 0.0, bedB = 0.0;
+
+    bool hasInkBox = false;
+    double inkL = 1.0, inkT = 1.0, inkR = 0.0, inkB = 0.0;
+    double refPadX = 0.04;
+    double refPadY = 0.04;
+
+    for (const LoadedBookletSample &s : allSamples) {
+        if (s.isBlank)
+            continue;
+        const int extraRot = s.isBack ? backRotation : frontRotation;
+        const QImage upright = applyCoarseRotation(s.img, extraRot);
+        if (upright.isNull() || upright.width() < 32 || upright.height() < 32)
+            continue;
+
+        const QRectF bedCrop = PageEnhancer::normalizeCropRect(
+            PageEnhancer::detectAutoCropRect(upright, 0, 0.0, s.dpi));
+        if (!bedCrop.isNull()) {
+            const QRectF aligned = (s.isBack && mirrorBack) ? mirrorX(bedCrop) : bedCrop;
+            bedL = qMin(bedL, aligned.left());
+            bedT = qMin(bedT, aligned.top());
+            bedR = qMax(bedR, aligned.right());
+            bedB = qMax(bedB, aligned.bottom());
+            hasBedCrop = true;
+            continue;
+        }
+
+        QImage work = upright;
+        const int maxDim = qMax(work.width(), work.height());
+        if (maxDim > 600)
+            work = work.scaled(600, 600, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+        if (work.format() != QImage::Format_Grayscale8)
+            work = work.convertToFormat(QImage::Format_Grayscale8);
+
+        const int w = work.width();
+        const int h = work.height();
+        std::array<int, 256> hist{};
+        for (int y = 0; y < h; ++y) {
+            const uint8_t *line = work.constScanLine(y);
+            for (int x = 0; x < w; ++x)
+                ++hist[line[x]];
+        }
+        const int bg = percentileFromHist(hist, w * h, 0.85);
+        const int thr = qMax(0, bg - 28);
+        if (bg < 150)
+            continue;
+
+        int minY = h, maxY = -1, minX = w, maxX = -1;
+        std::vector<int> colCounts(static_cast<size_t>(w), 0);
+        for (int y = 0; y < h; ++y) {
+            const uint8_t *line = work.constScanLine(y);
+            int rowInk = 0;
+            for (int x = 0; x < w; ++x) {
+                if (line[x] < thr) {
+                    ++rowInk;
+                    ++colCounts[static_cast<size_t>(x)];
+                }
+            }
+            if (rowInk >= 2) {
+                minY = qMin(minY, y);
+                maxY = qMax(maxY, y);
+            }
+        }
+        for (int x = 0; x < w; ++x) {
+            if (colCounts[static_cast<size_t>(x)] >= 2) {
+                minX = qMin(minX, x);
+                maxX = qMax(maxX, x);
+            }
+        }
+
+        if (maxX > minX && maxY > minY) {
+            QRectF box(static_cast<double>(minX) / w,
+                       static_cast<double>(minY) / h,
+                       static_cast<double>(maxX - minX + 1) / w,
+                       static_cast<double>(maxY - minY + 1) / h);
+            if (s.isBack && mirrorBack)
+                box = mirrorX(box);
+            inkL = qMin(inkL, box.left());
+            inkT = qMin(inkT, box.top());
+            inkR = qMax(inkR, box.right());
+            inkB = qMax(inkB, box.bottom());
+
+            const double scale = static_cast<double>(work.width()) / upright.width();
+            const double effDpi = qMax(24.0, s.dpi * scale);
+            refPadX = qBound(0.015, (15.0 * effDpi / 25.4) / w, 0.12);
+            refPadY = qBound(0.015, (15.0 * effDpi / 25.4) / h, 0.12);
+            hasInkBox = true;
+        }
+    }
+
+    if (hasBedCrop && bedR > bedL && bedB > bedT) {
+        if (hasInkBox && inkR > inkL && inkB > inkT) {
+            bedL = qMin(bedL, qMax(0.0, inkL - refPadX));
+            bedT = qMin(bedT, qMax(0.0, inkT - refPadY));
+            bedR = qMax(bedR, qMin(1.0, inkR + refPadX));
+            bedB = qMax(bedB, qMin(1.0, inkB + refPadY));
+        }
+        const double l = qMax(0.0, bedL - 0.004);
+        const double t = qMax(0.0, bedT - 0.004);
+        const double r = qMin(1.0, bedR + 0.004);
+        const double b = qMin(1.0, bedB + 0.004);
+        const QRectF cand = PageEnhancer::normalizeCropRect(QRectF(l, t, r - l, b - t));
+        if (!cand.isNull() && (cand.width() * cand.height()) < 0.94)
+            return cand;
+    }
+
+    if (hasInkBox && inkR > inkL && inkB > inkT) {
+        const double pL = qMax(0.0, inkL - refPadX);
+        const double pR = qMin(1.0, inkR + refPadX);
+        const double pT = qMax(0.0, inkT - refPadY);
+        const double pB = qMin(1.0, inkB + refPadY);
+
+        const double symMarginX = qMax(0.0, qMin(pL, 1.0 - pR));
+        const double symW = 1.0 - 2.0 * symMarginX;
+        double finalL = 0.0;
+        double finalW = 1.0;
+        if (symW <= 0.82 && symW >= 0.35) {
+            finalL = symMarginX;
+            finalW = symW;
+        }
+
+        double finalT = 0.0;
+        double finalH = 1.0;
+        const double spanH = pB - pT;
+        if (spanH <= 0.82 && spanH >= 0.35) {
+            finalT = pT;
+            finalH = spanH;
+        }
+
+        if (finalW < 0.995 || finalH < 0.995)
+            return PageEnhancer::normalizeCropRect(QRectF(finalL, finalT, finalW, finalH));
+    }
+
+    return {};
+}
+
 } // namespace
 
 QString PageEnhancer::normalizeEnhanceMode(const QString &mode) {
@@ -862,6 +1229,36 @@ CropSizePreset PageEnhancer::findCropPreset(const QString &key) {
         norm = QStringLiteral("legal");
 
     for (const CropSizePreset &p : standardCropPresets()) {
+        if (p.key == norm)
+            return p;
+    }
+    return {};
+}
+
+QList<BookletSizePreset> PageEnhancer::standardBookletPresets() {
+    static const QList<BookletSizePreset> presets = {
+        {QStringLiteral("half_letter"), QStringLiteral("Half Letter (Statement)"),
+         QStringLiteral("US 5.5 × 8.5 in"), 139.7, 215.9},
+        {QStringLiteral("a5_booklet"), QStringLiteral("A5 Booklet (from A4)"),
+         QStringLiteral("ISO 216 A5"), 148.0, 210.0},
+        {QStringLiteral("us_slim_mailer"), QStringLiteral("US #10 Slim Mailer"),
+         QStringLiteral("Policy / #10 Envelope"), 98.425, 215.9},
+        {QStringLiteral("dl_booklet"), QStringLiteral("DL Mailer Booklet"),
+         QStringLiteral("ISO 269 DL"), 99.0, 210.0},
+        {QStringLiteral("quarter_letter"), QStringLiteral("Quarter Letter"),
+         QStringLiteral("US 4.25 × 5.5 in"), 107.95, 139.7},
+        {QStringLiteral("a6_pocket"), QStringLiteral("A6 Pocket (from A5)"),
+         QStringLiteral("ISO 216 A6"), 105.0, 148.0},
+        {QStringLiteral("b6_booklet"), QStringLiteral("B6 Booklet (from B5)"),
+         QStringLiteral("ISO 216 B6"), 125.0, 176.0},
+    };
+    return presets;
+}
+
+BookletSizePreset PageEnhancer::findBookletPreset(const QString &key) {
+    QString norm = key.trimmed().toLower();
+    norm.replace(QLatin1Char('-'), QLatin1Char('_'));
+    for (const BookletSizePreset &p : standardBookletPresets()) {
         if (p.key == norm)
             return p;
     }
@@ -1959,4 +2356,249 @@ PageAnalysisResult PageEnhancer::analyzePageFile(const QString &imagePath, int c
     }
 
     return res;
+}
+
+bool PageEnhancer::shouldMirrorBookletBackCrop(int frontRotation, int backRotation) {
+    const int f = ((frontRotation % 360) + 360) % 360;
+    const int b = ((backRotation % 360) + 360) % 360;
+    return ((f - b + 360) % 360) == 180;
+}
+
+QList<BookletHalfSpec> PageEnhancer::computeBookletPlan(int sideCount, const BookletOptions &options) {
+    if (sideCount < 2 || (sideCount % 2) != 0)
+        return {};
+
+    const int sheetCount = sideCount / 2;
+    const int totalPages = sheetCount * 4;
+    const double fSplit = qBound(0.30, options.splitRatio, 0.70);
+    const double bSplit = 1.0 - fSplit;
+    const int fRot = ((options.frontRotation % 360) + 360) % 360;
+    const int bRot = ((options.backRotation % 360) + 360) % 360;
+    const bool mirrorBack = (options.mirrorBackCrop < 0)
+                                ? shouldMirrorBookletBackCrop(fRot, bRot)
+                                : (options.mirrorBackCrop != 0);
+
+    QList<BookletHalfSpec> plan(totalPages);
+    for (int i = 0; i < sheetCount; ++i) {
+        const int scanSheet = options.outerFirst ? i : (sheetCount - 1 - i);
+        const int sideA = options.duplex ? (2 * scanSheet) : scanSheet;
+        const int sideB = options.duplex
+                              ? (2 * scanSheet + 1)
+                              : (options.reverseBackPass ? (sideCount - 1 - scanSheet) : (sheetCount + scanSheet));
+        const int frontSrc = options.swapFrontBack ? sideB : sideA;
+        const int backSrc = options.swapFrontBack ? sideA : sideB;
+
+        const int pFrontRight = 2 * i + 1;
+        const int pFrontLeft = totalPages - 2 * i;
+        const int pBackLeft = 2 * i + 2;
+        const int pBackRight = totalPages - 2 * i - 1;
+        const QRectF frontCrop = normalizeCropRect(options.spreadCropRect);
+        const QRectF backCrop = frontCrop.isNull()
+                                    ? QRectF()
+                                    : (mirrorBack
+                                           ? normalizeCropRect(QRectF(1.0 - frontCrop.right(), frontCrop.top(),
+                                                                      frontCrop.width(), frontCrop.height()))
+                                           : frontCrop);
+
+        plan[pFrontRight - 1] = BookletHalfSpec{pFrontRight, frontSrc, i, false, !options.rtl, fRot, fSplit, frontCrop};
+        plan[pFrontLeft - 1] = BookletHalfSpec{pFrontLeft, frontSrc, i, false, options.rtl, fRot, fSplit, frontCrop};
+        plan[pBackLeft - 1] = BookletHalfSpec{pBackLeft, backSrc, i, true, options.rtl, bRot, bSplit, backCrop};
+        plan[pBackRight - 1] = BookletHalfSpec{pBackRight, backSrc, i, true, !options.rtl, bRot, bSplit, backCrop};
+    }
+    return plan;
+}
+
+QImage PageEnhancer::rotateBookletSpread(const QImage &spreadImg, int extraRotationDeg) {
+    return applyCoarseRotation(spreadImg, extraRotationDeg);
+}
+
+QImage PageEnhancer::prepareBookletSpread(const QImage &spreadImg, int extraRotationDeg,
+                                          const QRectF &spreadCropRect) {
+    QImage out = applyCoarseRotation(spreadImg, extraRotationDeg);
+    if (hasCrop(spreadCropRect))
+        out = applyCrop(out, spreadCropRect);
+    return out;
+}
+
+QImage PageEnhancer::splitBookletHalfImage(const QImage &spreadImg, int extraRotationDeg,
+                                           bool rightHalf, double splitRatio,
+                                           double gutterTrimMm, int dpi,
+                                           const QRectF &spreadCropRect) {
+    if (spreadImg.isNull())
+        return {};
+
+    const QImage rotated = prepareBookletSpread(spreadImg, extraRotationDeg, spreadCropRect);
+    const int rw = rotated.width();
+    const int rh = rotated.height();
+    if (rw < 2 || rh < 1)
+        return rotated;
+
+    const double ratio = qBound(0.30, splitRatio, 0.70);
+    const double gutterMm = qBound(0.0, gutterTrimMm, 15.0);
+    const int splitX = qBound(1, static_cast<int>(std::lround(rw * ratio)), rw - 1);
+    const double pxPerMm = (dpi > 0 ? dpi : 300) / 25.4;
+    const int maxHalfGutter = qMax(0, qMin(splitX, rw - splitX) - 8);
+    const int halfGutterPx = qBound(0, static_cast<int>(std::lround(gutterMm * 0.5 * pxPerMm)), maxHalfGutter);
+
+    if (!rightHalf) {
+        const int width = qMax(1, splitX - halfGutterPx);
+        return rotated.copy(QRect(0, 0, width, rh));
+    }
+
+    const int startX = qMin(rw - 1, splitX + halfGutterPx);
+    const int width = qMax(1, rw - startX);
+    return rotated.copy(QRect(startX, 0, width, rh));
+}
+
+BookletDetectionResult PageEnhancer::detectBookletOptions(const QString &frontImagePath, int frontBaseRotation,
+                                                          double frontFineAngle, const QRectF &frontCropRect,
+                                                          const QString &backImagePath, int backBaseRotation,
+                                                          double backFineAngle, const QRectF &backCropRect,
+                                                          bool allowOsd) {
+    const BookletSampleSide frontSample{frontImagePath, frontBaseRotation, frontFineAngle, frontCropRect, 300};
+    QList<BookletSampleSide> backList;
+    if (!backImagePath.isEmpty())
+        backList.append(BookletSampleSide{backImagePath, backBaseRotation, backFineAngle, backCropRect, 300});
+    return detectBookletMultiSheet({frontSample}, backList, allowOsd, false);
+}
+
+BookletDetectionResult PageEnhancer::detectBookletMultiSheet(const QList<BookletSampleSide> &frontSamples,
+                                                             const QList<BookletSampleSide> &backSamples,
+                                                             bool allowOsd,
+                                                             bool detectOuterBorders) {
+    BookletDetectionResult res;
+
+    const QList<LoadedBookletSample> loadedFronts = loadBookletSamples(frontSamples, false);
+    const QList<LoadedBookletSample> loadedBacks = loadBookletSamples(backSamples, true);
+    if (loadedFronts.isEmpty() && loadedBacks.isEmpty())
+        return res;
+
+    const QImage &refImg = !loadedFronts.isEmpty() ? loadedFronts.first().img : loadedBacks.first().img;
+    res.isPortraitSource = refImg.height() > refImg.width();
+
+    enum class TextAxis { Unknown, Horizontal, Vertical };
+    double totalHoriz = 0.0;
+    double totalVert = 0.0;
+    int maxHBands = 0;
+    int maxVBands = 0;
+    auto accumulateAxis = [&](const QList<LoadedBookletSample> &samples) {
+        for (const LoadedBookletSample &s : samples) {
+            if (s.isBlank)
+                continue;
+            totalHoriz += s.axis.horizEnergy;
+            totalVert += s.axis.vertEnergy;
+            maxHBands = qMax(maxHBands, s.axis.horizBands);
+            maxVBands = qMax(maxVBands, s.axis.vertBands);
+        }
+    };
+    accumulateAxis(loadedFronts);
+    accumulateAxis(loadedBacks);
+
+    TextAxis axis = TextAxis::Unknown;
+    if (maxHBands >= 3 && totalHoriz > 1e-4 && totalHoriz > totalVert * 1.35) {
+        axis = TextAxis::Horizontal;
+        res.confidentAxis = true;
+        res.frontRotation = 0;
+        res.backRotation = 0;
+    } else if (maxVBands >= 3 && totalVert > 1e-4 && totalVert > totalHoriz * 1.35) {
+        axis = TextAxis::Vertical;
+        res.confidentAxis = true;
+        res.frontRotation = 90;
+        res.backRotation = 270;
+    } else {
+        res.confidentAxis = false;
+        res.frontRotation = res.isPortraitSource ? 90 : 0;
+        res.backRotation = res.isPortraitSource ? 270 : 0;
+    }
+
+    if (allowOsd) {
+        const QString tesseractExe = QStandardPaths::findExecutable(QStringLiteral("tesseract"));
+        if (!tesseractExe.isEmpty()) {
+            auto acceptOsd = [axis](int rot, double conf) {
+                if (axis == TextAxis::Horizontal) {
+                    if (rot == 0)
+                        return conf >= 1.5;
+                    if (rot == 180)
+                        return conf >= 4.0;
+                    return false;
+                }
+                if (axis == TextAxis::Vertical)
+                    return (rot == 90 || rot == 270) && conf >= 1.5;
+                if (rot == 180)
+                    return conf >= 4.0;
+                return conf >= 2.0;
+            };
+
+            auto orderedNonBlankIndices = [](const QList<LoadedBookletSample> &samples) {
+                QList<int> idxs;
+                for (int i = 0; i < samples.size(); ++i) {
+                    if (!samples.at(i).isBlank)
+                        idxs.append(i);
+                }
+                std::stable_sort(idxs.begin(), idxs.end(), [&](int a, int b) {
+                    const double ea = qMax(samples.at(a).axis.horizEnergy, samples.at(a).axis.vertEnergy);
+                    const double eb = qMax(samples.at(b).axis.horizEnergy, samples.at(b).axis.vertEnergy);
+                    return ea > eb;
+                });
+                return idxs;
+            };
+
+            auto runSideOsd = [&](const QList<LoadedBookletSample> &samples, int *rotOut) {
+                const QList<int> order = orderedNonBlankIndices(samples);
+                const int tries = qMin(2, order.size());
+                for (int k = 0; k < tries; ++k) {
+                    int osdRot = 0;
+                    double conf = 0.0;
+                    if (detectOsdRotation(tesseractExe, samples.at(order.at(k)).img, &osdRot, &conf) &&
+                        acceptOsd(osdRot, conf)) {
+                        *rotOut = osdRot;
+                        return true;
+                    }
+                }
+                return false;
+            };
+
+            int fOsd = 0;
+            const bool fOk = runSideOsd(loadedFronts, &fOsd);
+            int bOsd = 0;
+            const bool bOk = runSideOsd(loadedBacks, &bOsd);
+
+            if (fOk) {
+                res.frontRotation = fOsd;
+                res.usedOsd = true;
+            }
+            if (bOk) {
+                res.backRotation = bOsd;
+                res.usedOsd = true;
+            }
+            if (fOk && !bOk) {
+                res.backRotation = (res.frontRotation == 90 || res.frontRotation == 270)
+                                       ? ((res.frontRotation == 90) ? 270 : 90)
+                                       : res.frontRotation;
+            } else if (!fOk && bOk) {
+                res.frontRotation = (res.backRotation == 90 || res.backRotation == 270)
+                                        ? ((res.backRotation == 90) ? 270 : 90)
+                                        : res.backRotation;
+            }
+        }
+    }
+
+    if (detectOuterBorders)
+        res.spreadCropRect = detectBookletOuterCropFromLoaded(
+            loadedFronts, loadedBacks, res.frontRotation, res.backRotation);
+
+    return res;
+}
+
+QRectF PageEnhancer::detectBookletOuterCrop(const QList<BookletSampleSide> &frontSamples,
+                                            const QList<BookletSampleSide> &backSamples,
+                                            int frontRotation, int backRotation) {
+    const QList<LoadedBookletSample> loadedFronts = loadBookletSamples(frontSamples, false);
+    const QList<LoadedBookletSample> loadedBacks = loadBookletSamples(backSamples, true);
+    if (loadedFronts.isEmpty() && loadedBacks.isEmpty())
+        return {};
+
+    const int fRot = ((frontRotation % 360) + 360) % 360;
+    const int bRot = ((backRotation % 360) + 360) % 360;
+    return detectBookletOuterCropFromLoaded(loadedFronts, loadedBacks, fRot, bRot);
 }

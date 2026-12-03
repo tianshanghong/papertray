@@ -28,7 +28,7 @@ class PageImageProvider : public QQuickImageProvider {
 public:
     PageImageProvider();
 
-    void setPaths(const QHash<int, QString> &paths);
+    void setPaths(const QHash<int, QString> &paths, bool clearExisting = true);
     QImage requestImage(const QString &id, QSize *size, const QSize &requestedSize) override;
 
 private:
@@ -52,6 +52,7 @@ class Backend : public QObject {
     Q_PROPERTY(QVariantList availableResolutions READ availableResolutions NOTIFY scannerOptionsChanged)
 
     Q_PROPERTY(QVariantList cropSizePresets READ cropSizePresets CONSTANT)
+    Q_PROPERTY(QVariantList bookletSizePresets READ bookletSizePresets CONSTANT)
     Q_PROPERTY(QVariantList scanProfiles READ scanProfiles NOTIFY settingsChanged)
     Q_PROPERTY(QString activeScanProfileId READ activeScanProfileId NOTIFY settingsChanged)
 
@@ -63,6 +64,7 @@ class Backend : public QObject {
     Q_PROPERTY(bool awaitingBackSides READ awaitingBackSides NOTIFY duplexStateChanged)
     Q_PROPERTY(int duplexFrontCount READ duplexFrontCount NOTIFY duplexStateChanged)
     Q_PROPERTY(bool reverseBackOrder READ reverseBackOrder WRITE setReverseBackOrder NOTIFY duplexStateChanged)
+    Q_PROPERTY(bool bookletScanActive READ bookletScanActive NOTIFY duplexStateChanged)
 
     Q_PROPERTY(QVariantList pagesModel READ pagesModel NOTIFY pagesChanged)
     Q_PROPERTY(int pageCount READ pageCount NOTIFY pagesChanged)
@@ -85,6 +87,9 @@ class Backend : public QObject {
     Q_PROPERTY(bool canUndo READ canUndo NOTIFY historyChanged)
     Q_PROPERTY(bool canRedo READ canRedo NOTIFY historyChanged)
     Q_PROPERTY(bool hasUnsavedWork READ hasUnsavedWork NOTIFY documentStateChanged)
+    Q_PROPERTY(QString editableSourcePdf READ editableSourcePdf NOTIFY documentStateChanged)
+    Q_PROPERTY(QString editableSourcePdfName READ editableSourcePdfName NOTIFY documentStateChanged)
+    Q_PROPERTY(bool canOverwriteSourcePdf READ canOverwriteSourcePdf NOTIFY documentStateChanged)
     Q_PROPERTY(bool hasRecoverableSession READ hasRecoverableSession NOTIFY recoverableSessionChanged)
     Q_PROPERTY(int recoverablePageCount READ recoverablePageCount NOTIFY recoverableSessionChanged)
     Q_PROPERTY(QString recoverableTimestamp READ recoverableTimestamp NOTIFY recoverableSessionChanged)
@@ -95,9 +100,11 @@ class Backend : public QObject {
     Q_PROPERTY(int documentCount READ documentCount NOTIFY documentsChanged)
     Q_PROPERTY(int activeDocumentIndex READ activeDocumentIndex NOTIFY documentsChanged)
     Q_PROPERTY(int activeDocPageCount READ activeDocPageCount NOTIFY documentsChanged)
+    Q_PROPERTY(QString activeDocFingerprint READ activeDocFingerprint NOTIFY documentsChanged)
     Q_PROPERTY(QVariantList documentsModel READ documentsModel NOTIFY documentsChanged)
     Q_PROPERTY(bool canSplitAtSelected READ canSplitAtSelected NOTIFY documentsChanged)
     Q_PROPERTY(bool selectedStartsNewDoc READ selectedStartsNewDoc NOTIFY documentsChanged)
+    Q_PROPERTY(bool canUnfoldBooklet READ canUnfoldBooklet NOTIFY documentsChanged)
 
     Q_PROPERTY(QString dateText READ dateText WRITE setDateText NOTIFY namingChanged)
     Q_PROPERTY(QString subject READ subject WRITE setSubject NOTIFY namingChanged)
@@ -169,6 +176,7 @@ public:
     bool supportsGray() const { return m_currentOptions.supportsGray; }
     QVariantList availableResolutions() const;
     QVariantList cropSizePresets() const;
+    QVariantList bookletSizePresets() const;
     QVariantList scanProfiles() const;
     QString activeScanProfileId() const { return m_settings.activeScanProfileId; }
 
@@ -186,6 +194,7 @@ public:
     int duplexFrontCount() const { return m_duplexFrontCount; }
     bool reverseBackOrder() const { return m_settings.reverseBackOrder; }
     void setReverseBackOrder(bool reversed);
+    bool bookletScanActive() const { return m_activeBookletScan; }
 
     QVariantList pagesModel() const { return m_workspace.pagesModel(); }
     int pageCount() const { return m_workspace.pageCount(); }
@@ -208,6 +217,9 @@ public:
     bool canUndo() const { return m_workspace.canUndo(); }
     bool canRedo() const { return m_workspace.canRedo(); }
     bool hasUnsavedWork() const { return m_workspace.hasUnsavedWork(); }
+    QString editableSourcePdf() const { return m_workspace.editableSourcePdf(); }
+    QString editableSourcePdfName() const;
+    bool canOverwriteSourcePdf() const;
     bool hasRecoverableSession() const { return m_hasRecoverableSession; }
     int recoverablePageCount() const { return m_recoverablePageCount; }
     QString recoverableTimestamp() const { return m_recoverableTimestamp; }
@@ -220,9 +232,11 @@ public:
     int documentCount() const { return m_workspace.documentCount(); }
     int activeDocumentIndex() const { return m_workspace.activeDocumentIndex(); }
     int activeDocPageCount() const;
+    QString activeDocFingerprint() const;
     QVariantList documentsModel() const { return m_workspace.documentsModel(m_settings.namingTemplate); }
     bool canSplitAtSelected() const;
     bool selectedStartsNewDoc() const;
+    bool canUnfoldBooklet() const;
 
     QString dateText() const { return m_workspace.activeDocMeta().date; }
     void setDateText(const QString &date);
@@ -287,11 +301,17 @@ public:
     Q_INVOKABLE void refreshScanners();
     Q_INVOKABLE void selectScannerAt(int index);
     Q_INVOKABLE void scan();
+    Q_INVOKABLE void startBookletScan();
+    Q_INVOKABLE void scanInsertBefore(int index);
+    Q_INVOKABLE void scanInsertAfter(int index);
+    Q_INVOKABLE void scanReplacePage(int index);
     Q_INVOKABLE void scanBackSidesAndInterleave();
     Q_INVOKABLE void skipBackSides();
     Q_INVOKABLE void cancelOperation();
 
     Q_INVOKABLE void openImportDialog();
+    Q_INVOKABLE void openImportInsertBefore(int index);
+    Q_INVOKABLE void openImportInsertAfter(int index);
     Q_INVOKABLE void importUrls(const QVariantList &urls);
     Q_INVOKABLE void importLocalFiles(const QStringList &paths);
 
@@ -316,6 +336,12 @@ public:
     Q_INVOKABLE void mergePagesTwoUp(int firstIndex, int secondIndex);
     Q_INVOKABLE void mergeSelectedWithAdjacentTwoUp();
     Q_INVOKABLE void splitMultiItemsOnPage(int index);
+    Q_INVOKABLE QVariantMap detectBookletDefaults(bool runOsd = false) const;
+    Q_INVOKABLE void detectBookletOrientation(const QVariantMap &options = {});
+    Q_INVOKABLE void requestBookletAutoCrop(int frontRotation, int backRotation, const QVariantMap &options = {});
+    Q_INVOKABLE void cancelBookletDetection();
+    Q_INVOKABLE QVariantMap bookletPreviewState(const QVariantMap &options) const;
+    Q_INVOKABLE void unfoldBooklet(const QVariantMap &options);
     Q_INVOKABLE void applyScanProfile(const QString &profileId);
     Q_INVOKABLE bool saveScanProfile(const QVariantMap &spec);
     Q_INVOKABLE void saveCurrentAsScanProfile(const QString &name);
@@ -357,6 +383,7 @@ public:
     Q_INVOKABLE void removeOcrLanguage(const QString &code);
     Q_INVOKABLE void archiveDocument();
     Q_INVOKABLE void archiveAllDocuments();
+    Q_INVOKABLE void overwriteSourcePdf();
     Q_INVOKABLE void copyDocumentPdfToClipboard();
     Q_INVOKABLE void copyLastArchivedPdf();
     Q_INVOKABLE void saveDocumentPdfAs();
@@ -375,6 +402,15 @@ public:
     void applySplitsForTesting(const QList<AiDocSplit> &splits);
     bool applyAiSuggestionForTesting(const AiSuggestion &suggestion, bool automatic = true);
     void simulateStreamedScanForTesting(const QStringList &paths);
+    void simulateTargetedScanForTesting(const QStringList &paths, int mode, int targetIndex);
+    QVariantMap resolveBookletScanParamsForTesting() const;
+    void simulateBookletScanForTesting(const QStringList &paths);
+    void setScanPassStateForTesting(bool isBooklet, bool duplexFronts, bool backPass);
+    void simulateScannerPageForTesting(const QString &path, int dpi = 300, bool enqueueBackground = false);
+    void simulateScannerCompletedForTesting(const QStringList &paths);
+    void simulateScannerFailedForTesting(const QString &error);
+    void simulateScannerCancelledForTesting();
+    void importLocalFilesAt(const QStringList &paths, int insertIndex, bool attachToFollowing = false);
     void setPreOcrPdfForTesting(int pageId, const QString &pdfPath);
     void saveSessionNowForTesting();
     void checkRecoverableSessionForTesting();
@@ -413,10 +449,16 @@ signals:
     void ocrLangRemoved(const QString &code);
     void pickedFolderInSettings(const QString &path);
     void archiveSucceeded(const QString &location);
+    void bookletOrientationDetected(int frontRotation, int backRotation, bool confidentOrientation,
+                                    const QRectF &spreadCropRect);
+    void bookletOuterCropDetected(const QRectF &spreadCropRect, bool found);
+    void bookletScanReady();
+    void bookletScanAborted();
 
 private:
     enum class PickerPurpose { ImportFiles, ArchiveFolder, SavePdfAs, SavePageImageAs };
-    enum class ExportMode { Archive, Clipboard, SaveAs };
+    enum class ExportMode { Archive, Clipboard, SaveAs, OverwriteSource };
+    enum class ScanTargetMode { Append, InsertBefore, InsertAfter, ReplacePage };
 
     enum WorkspaceNotifyFlag {
         NotifyPages = 1 << 0,
@@ -461,9 +503,21 @@ private:
         bool checkSkew = false;
         bool checkBlank = false;
         bool checkCrop = false;
+        bool skipPostBackground = false;
+    };
+
+    struct BookletCaptureSpec {
+        bool useAdf = false;
+        bool useHwDuplex = false;
+        bool scanningDuplexFronts = false;
+        QString sourceOption;
+        QString modeOption;
+        int dpi = 300;
     };
 
     void persistSettings();
+    BookletCaptureSpec resolveBookletCaptureSpec() const;
+    QList<int> sampledBookletSheetIndices(int sheetCount) const;
     void updateAutoProcessBool(bool AppSettings::*settingMember, int ScanProfile::*profileMember, bool enabled);
     void finalizeSettingsUpdate();
     void notifyWorkspaceChanged(int flags);
@@ -474,11 +528,19 @@ private:
                                const QString &enhanceMode = {});
     void removeBlankPagesInternal(bool showStatusIfNone);
 
+    void startScanWithTarget(ScanTargetMode mode, int targetIndex);
+    void resetScanTargetState();
+    PageItem applyScanTargetPage(const QString &path, int dpi, bool pushSnapshot, bool *insertedOut = nullptr);
     void handleStreamedPage(const QString &path, int dpi, bool enqueueBackground);
+    void onScannerCompleted(const QStringList &paths);
+    void onScannerFailed(const QString &error);
+    void onScannerCancelled();
+    void reconcileDuplexStateAfterMutation();
+    void clearDuplexAndBookletState();
     void enqueueAnalysisOrBackgroundForPage(const PageItem &page, bool checkBlank);
     void spawnBackgroundThread(std::function<void()> fn);
     void pumpAnalyzeQueue();
-    void enqueueBackgroundWorkForPage(const PageItem &page);
+    void enqueueBackgroundWorkForPage(const PageItem &page, bool includePreviewOcr = true);
     void enqueueBackgroundWorkForAllPages();
     void pumpPreviewOcrQueue();
     void pumpPreOcrQueue();
@@ -531,8 +593,28 @@ private:
 
     bool m_awaitingBackSides = false;
     int m_duplexFrontCount = 0;
+    int m_duplexStartIndex = 0;
+    int m_scanBatchStartIndex = 0;
     bool m_scanningDuplexFronts = false;
     int m_pendingBackFrontCount = -1;
+    int m_pendingBackStartIndex = 0;
+    bool m_inBackSidesPass = false;
+    QSet<int> m_backPassStreamedPageIds;
+    bool m_activeBookletScan = false;
+    int m_activeBookletDpi = 300;
+    bool m_markFirstScannedPageNewDoc = false;
+    bool m_pendingBookletReadyAfterAnalysis = false;
+    std::atomic<int> m_bookletDetectSeq{0};
+    std::atomic<int> m_bookletCropSeq{0};
+
+    ScanTargetMode m_scanTargetMode = ScanTargetMode::Append;
+    int m_scanInsertCursor = -1;
+    bool m_scanAttachToFollowing = false;
+    int m_scanReplaceTargetIndex = -1;
+    bool m_scanReplaceDone = false;
+    int m_scanInsertedFirstIndex = -1;
+    int m_pendingImportInsertIndex = -1;
+    bool m_pendingImportAttachToFollowing = false;
 
     QString m_selectedSubfolder;
     QStringList m_subfolders;

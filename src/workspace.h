@@ -30,6 +30,9 @@ struct DocRange {
 struct WorkspaceSnapshot {
     QList<PageItem> pages;
     QHash<int, DocMeta> docMeta;
+    QString editableSourcePdf;
+    QString editableSourcePdfSnapshot;
+    bool editableSourceTransformed = false;
 };
 
 // Manages page sequence, multi-document split anchors, per-doc naming metadata, and undo/redo history.
@@ -56,6 +59,19 @@ public:
     void setUnmodifiedSourcePdf(const QString &path) { m_unmodifiedSourcePdf = path; }
     void clearUnmodifiedSourcePdf() { m_unmodifiedSourcePdf.clear(); }
 
+    QString editableSourcePdf() const { return m_editableSourcePdf; }
+    QString editableSourcePdfSnapshot() const { return m_editableSourcePdfSnapshot; }
+    void setEditableSourcePdf(const QString &path, const QString &snapshotPath = {}) {
+        m_editableSourcePdf = path;
+        m_editableSourcePdfSnapshot = snapshotPath;
+        m_editableSourceTransformed = false;
+    }
+    void clearEditableSourcePdf() {
+        m_editableSourcePdf.clear();
+        m_editableSourcePdfSnapshot.clear();
+        m_editableSourceTransformed = false;
+    }
+
     bool canUndo() const { return !m_undoStack.isEmpty(); }
     bool canRedo() const { return !m_redoStack.isEmpty(); }
     void pushUndoSnapshot();
@@ -63,10 +79,20 @@ public:
     bool redo();
 
     int indexOfPageId(int pageId) const;
-    PageItem createPageItem(const QString &imagePath, int dpi, const QString &enhanceMode = {});
+    PageItem createPageItem(const QString &imagePath, int dpi, const QString &enhanceMode = {},
+                            const QString &sourcePdfPath = {}, int sourcePdfPage = 0,
+                            bool sourcePdfHasText = false);
+    QList<PageItem> insertImagePaths(int insertIndex, const QStringList &imagePaths, int dpi,
+                                     const QString &sourcePdfPath = {}, const QString &enhanceMode = {},
+                                     bool pushSnapshot = true,
+                                     const QHash<int, bool> &pdfPagesWithText = {},
+                                     bool attachToFollowingDoc = false);
     QList<PageItem> appendImagePaths(const QStringList &imagePaths, int dpi,
                                      const QString &sourcePdfPath, const QString &enhanceMode = {},
-                                     bool pushSnapshot = true);
+                                     bool pushSnapshot = true,
+                                     const QHash<int, bool> &pdfPagesWithText = {});
+    bool replacePageAt(int index, const QString &imagePath, int dpi, const QString &enhanceMode = {},
+                       bool pushSnapshot = true, PageItem *outItem = nullptr);
 
     QList<DocRange> computeDocumentRanges() const;
     int docIndexForPage(int pageIndex, const QList<DocRange> &ranges) const;
@@ -109,18 +135,22 @@ public:
 
     bool replacePagesWithMerged(int firstIndex, int secondIndex, const QString &mergedImagePath, int dpi);
     bool splitPageIntoCroppedItems(int index, const QList<MultiItemDetection> &items);
+    bool replaceRangeWithPages(int startIndex, int count, const QList<PageItem> &replacement,
+                               bool pushSnapshot = true);
 
     QJsonObject toSessionJson(const QHash<int, QString> &relativeFilesByPageId,
-                              const QString &selectedSubfolder) const;
+                              const QString &selectedSubfolder,
+                              const QHash<QString, QString> &relativeSourcePdfs = {}) const;
     bool loadFromSessionJson(const QJsonObject &root, const QString &pagesDir,
-                             QString *selectedSubfolderOut = nullptr);
+                             QString *selectedSubfolderOut = nullptr,
+                             const QString &sourcesDir = {});
 
     bool movePage(int fromIndex, int toIndex);
     void removePageAtInternal(int index);
     bool deletePage(int index);
     int removePagesByIds(const QSet<int> &pageIds, bool pushSnapshot = true);
     bool removeAnchorIds(const QSet<int> &anchorIds);
-    bool interleaveBacks(int frontCount, bool reverseBacks);
+    bool interleaveBacks(int frontCount, bool reverseBacks, int startIndex = 0);
     bool combineSides(bool reverseBacks);
     void clear();
 
@@ -128,12 +158,17 @@ public:
     QVariantList documentsModel(const QString &namingTemplate) const;
 
 private:
+    void pruneEditableSourceIfOrphaned();
+
     QList<PageItem> m_pages;
     int m_selectedPageIndex = -1;
     int m_nextPageId = 1;
     int m_revision = 1;
     bool m_archivedCleanly = false;
     QString m_unmodifiedSourcePdf;
+    QString m_editableSourcePdf;
+    QString m_editableSourcePdfSnapshot;
+    bool m_editableSourceTransformed = false;
     QHash<int, DocMeta> m_docMeta;
     DocMeta m_emptyDocMeta;
     QList<WorkspaceSnapshot> m_undoStack;

@@ -14,6 +14,16 @@ struct CropSizePreset {
     double heightMm = 0.0;
 };
 
+struct BookletSizePreset {
+    QString key;
+    QString name;
+    QString standard;
+    double pageWidthMm = 0.0;
+    double pageHeightMm = 0.0;
+    double spreadWidthMm() const { return pageWidthMm * 2.0; }
+    double spreadHeightMm() const { return pageHeightMm; }
+};
+
 struct MultiItemDetection {
     QRectF cropRect;
     double skewAngle = 0.0;
@@ -26,6 +36,49 @@ struct PageAnalysisResult {
     QRectF cropRect;
 };
 
+struct BookletOptions {
+    bool duplex = true;
+    bool reverseBackPass = true;
+    bool outerFirst = true;
+    bool swapFrontBack = false;
+    bool rtl = false;
+    int frontRotation = 0;
+    int backRotation = 0;
+    double splitRatio = 0.5;
+    double gutterTrimMm = 0.0;
+    bool removeTrailingBlanks = true;
+    QRectF spreadCropRect;
+    int mirrorBackCrop = -1; // -1 = auto (true iff |(frontRot - backRot)| == 180 deg), 0 = no, 1 = yes
+};
+
+struct BookletHalfSpec {
+    int outputPageNumber = 0; // 1..4N
+    int sourceIndex = -1;     // 0..2N-1 within active doc
+    int sheetIndex = 0;       // 0..N-1 (0 = outermost cover sheet)
+    bool isBackSide = false;
+    bool rightHalf = false;
+    int extraRotation = 0;    // 0, 90, 180, 270 CW
+    double splitRatio = 0.5;  // on upright spread
+    QRectF spreadCropRect;    // optional outer trim applied after extraRotation
+};
+
+struct BookletDetectionResult {
+    bool isPortraitSource = false;
+    bool confidentAxis = false;
+    bool usedOsd = false;
+    int frontRotation = 0;
+    int backRotation = 0;
+    QRectF spreadCropRect;
+};
+
+struct BookletSampleSide {
+    QString imagePath;
+    int baseRotation = 0;
+    double fineAngle = 0.0;
+    QRectF cropRect;
+    int dpi = 300;
+};
+
 // Pure-C++ non-destructive scan image analysis and enhancement utilities.
 class PageEnhancer {
 public:
@@ -34,6 +87,8 @@ public:
 
     static QList<CropSizePreset> standardCropPresets();
     static CropSizePreset findCropPreset(const QString &key);
+    static QList<BookletSizePreset> standardBookletPresets();
+    static BookletSizePreset findBookletPreset(const QString &key);
 
     static QRectF normalizeCropRect(const QRectF &rect);
     static bool hasCrop(const QRectF &rect);
@@ -76,4 +131,26 @@ public:
                                               bool checkCrop = false,
                                               double existingFineAngle = 0.0,
                                               int dpi = 300);
+
+    static bool shouldMirrorBookletBackCrop(int frontRotation, int backRotation);
+    static QList<BookletHalfSpec> computeBookletPlan(int sideCount, const BookletOptions &options);
+    static QImage rotateBookletSpread(const QImage &spreadImg, int extraRotationDeg);
+    static QImage prepareBookletSpread(const QImage &spreadImg, int extraRotationDeg,
+                                       const QRectF &spreadCropRect = {});
+    static QImage splitBookletHalfImage(const QImage &spreadImg, int extraRotationDeg,
+                                        bool rightHalf, double splitRatio = 0.5,
+                                        double gutterTrimMm = 0.0, int dpi = 300,
+                                        const QRectF &spreadCropRect = {});
+    static BookletDetectionResult detectBookletMultiSheet(const QList<BookletSampleSide> &frontSamples,
+                                                          const QList<BookletSampleSide> &backSamples,
+                                                          bool allowOsd = true,
+                                                          bool detectOuterBorders = true);
+    static QRectF detectBookletOuterCrop(const QList<BookletSampleSide> &frontSamples,
+                                         const QList<BookletSampleSide> &backSamples,
+                                         int frontRotation, int backRotation);
+    static BookletDetectionResult detectBookletOptions(const QString &frontImagePath, int frontBaseRotation,
+                                                       double frontFineAngle, const QRectF &frontCropRect,
+                                                       const QString &backImagePath, int backBaseRotation,
+                                                       double backFineAngle, const QRectF &backCropRect,
+                                                       bool allowOsd = true);
 };

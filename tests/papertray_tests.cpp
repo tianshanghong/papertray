@@ -6,6 +6,7 @@
 #include <QMimeData>
 #include <QPainter>
 #include <QPdfWriter>
+#include <QRegularExpression>
 #include <QSignalSpy>
 #include <QTcpServer>
 #include <QTcpSocket>
@@ -2751,6 +2752,8 @@ private slots:
         backend.setScannersForTesting({dev}, opts);
 
         QCOMPARE(backend.scanProfiles().size(), 3);
+        for (const ScanProfile &p : AppSettings::builtInScanProfiles())
+            QVERIFY(p.id != QStringLiteral("booklet"));
 
         // "document" sets 300 DPI + Whiten + Deskew + Skip Blanks without locking Flatbed/Gray/Duplex/PageSize
         backend.applyScanProfile(QStringLiteral("document"));
@@ -3157,6 +3160,1809 @@ private slots:
         QCOMPARE(AiNamer::matchKnownParty(QString(), known), QString());
     }
 
+    void workspaceInsertAndReplacePages()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString p1 = createSampleImage(dir.filePath(QStringLiteral("p1.png")), QStringLiteral("P1"));
+        const QString p2 = createSampleImage(dir.filePath(QStringLiteral("p2.png")), QStringLiteral("P2"));
+        const QString insA = createSampleImage(dir.filePath(QStringLiteral("insA.png")), QStringLiteral("InsA"));
+        const QString insB = createSampleImage(dir.filePath(QStringLiteral("insB.png")), QStringLiteral("InsB"));
+        const QString rep1 = createSampleImage(dir.filePath(QStringLiteral("rep1.png")), QStringLiteral("Rep1"));
+
+        Workspace ws;
+        ws.appendImagePaths({p1, p2}, 300, {}, {}, false);
+        QVERIFY(ws.toggleSplitAtPage(1));
+        ws.setSelectedPageIndex(0);
+        ws.activeDocMeta().title = QStringLiteral("DocOneTitle");
+        ws.setSelectedPageIndex(1);
+        ws.activeDocMeta().title = QStringLiteral("DocTwoTitle");
+
+        // Insert insA before index 1 attached to following Doc 2 -> insA becomes Doc 2 anchor & keeps DocTwoTitle
+        const QList<PageItem> addedBefore = ws.insertImagePaths(1, {insA}, 300, {}, {}, true, {}, true);
+        QCOMPARE(addedBefore.size(), 1);
+        QCOMPARE(ws.pageCount(), 3);
+        QCOMPARE(ws.pages().at(1).imagePath, insA);
+        QVERIFY(ws.pages().at(1).startsNewDoc);
+        QVERIFY(!ws.pages().at(2).startsNewDoc);
+        QCOMPARE(ws.documentCount(), 2);
+        ws.setSelectedPageIndex(1);
+        QCOMPARE(ws.activeDocMeta().title, QStringLiteral("DocTwoTitle"));
+
+        QVERIFY(ws.undo());
+        QCOMPARE(ws.pageCount(), 2);
+        ws.setSelectedPageIndex(1);
+        QCOMPARE(ws.activeDocMeta().title, QStringLiteral("DocTwoTitle"));
+
+        QVERIFY(ws.redo());
+        QCOMPARE(ws.pageCount(), 3);
+        ws.setSelectedPageIndex(1);
+        QCOMPARE(ws.activeDocMeta().title, QStringLiteral("DocTwoTitle"));
+
+        // Insert insB after index 0 (at index 1, attachToFollowing=false) -> stays in Doc 1 before Doc 2 break
+        ws.insertImagePaths(1, {insB}, 300, {}, {}, true, {}, false);
+        QCOMPARE(ws.pageCount(), 4);
+        QCOMPARE(ws.pages().at(1).imagePath, insB);
+        QVERIFY(!ws.pages().at(1).startsNewDoc);
+        QVERIFY(ws.pages().at(2).startsNewDoc);
+        QCOMPARE(ws.pages().at(2).imagePath, insA);
+
+        // Replace Doc 2 anchor insA (now index 2) with rep1 -> preserves startsNewDoc & DocTwoTitle
+        QVERIFY(ws.replacePageAt(2, rep1, 300, QStringLiteral("document"), true));
+        QCOMPARE(ws.pageCount(), 4);
+        QCOMPARE(ws.pages().at(2).imagePath, rep1);
+        QVERIFY(ws.pages().at(2).startsNewDoc);
+        ws.setSelectedPageIndex(2);
+        QCOMPARE(ws.activeDocMeta().title, QStringLiteral("DocTwoTitle"));
+
+        QVERIFY(ws.undo());
+        QCOMPARE(ws.pages().at(2).imagePath, insA);
+        QVERIFY(ws.redo());
+        QCOMPARE(ws.pages().at(2).imagePath, rep1);
+    }
+
+    void losslessPdfPassthroughMixedBuild()
+    {
+        QVERIFY(!Archiver::findExecutable(QStringLiteral("qpdf")).isEmpty());
+        QVERIFY(!Archiver::findExecutable(QStringLiteral("pdftoppm")).isEmpty());
+        QVERIFY(!Archiver::findExecutable(QStringLiteral("pdftotext")).isEmpty());
+        QVERIFY(!Archiver::findExecutable(QStringLiteral("pdfinfo")).isEmpty());
+
+        QTemporaryDir cfgDir;
+        QTemporaryDir imgDir;
+        QVERIFY(cfgDir.isValid() && imgDir.isValid());
+
+        const QString vectorPdf = createVectorPdf(
+            imgDir.filePath(QStringLiteral("vector3.pdf")),
+            {QStringLiteral("VECTOR_PAGE_ONE"), QStringLiteral("VECTOR_PAGE_TWO"), QStringLiteral("VECTOR_PAGE_THREE")});
+        const QString scanPage = createSampleImage(imgDir.filePath(QStringLiteral("inserted.png")),
+                                                   QStringLiteral("SCANNED_INSERT"));
+
+        FakeFilePicker picker;
+        Backend backend(cfgDir.path(), &picker);
+        backend.saveSettings(imgDir.filePath(QStringLiteral("archive")), QString(),
+                             QStringLiteral("{date}_{subject}"), false, QStringLiteral("eng"), false,
+                             QStringLiteral("auto"), {}, {}, {}, false);
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy(), 5000);
+        backend.setScannersForTesting({ScannerDevice{QStringLiteral("mock:1"), QStringLiteral("Mock"),
+                                                     QStringLiteral("flatbed scanner"), QStringLiteral("Mock")}},
+                                      ScannerOptions{});
+
+        backend.importLocalFiles({vectorPdf});
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy(), 5000);
+        QCOMPARE(backend.pageCount(), 3);
+        QCOMPARE(backend.editableSourcePdf(), QFileInfo(vectorPdf).absoluteFilePath());
+        QVERIFY(backend.canOverwriteSourcePdf());
+
+        const QVariantList model0 = backend.pagesModel();
+        QCOMPARE(model0.size(), 3);
+        for (const QVariant &v : model0) {
+            QVERIFY(v.toMap().value(QStringLiteral("fromPdf")).toBool());
+            QVERIFY(v.toMap().value(QStringLiteral("isLosslessPdf")).toBool());
+        }
+
+        // With OCR enabled, unmodified vector PDF pages with existing text are ready without running ocrmypdf
+        backend.setOcrEnabled(true);
+        QCOMPARE(backend.preOcrReadyCount(), 3);
+        QVERIFY(!backend.preOcrBusy());
+        const QString ocrPassthroughOut = imgDir.filePath(QStringLiteral("ocr_passthrough.pdf"));
+        picker.nextSaveFile = ocrPassthroughOut;
+        backend.saveDocumentPdfAs();
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy(), 10000);
+        QCOMPARE(pdfPageCount(ocrPassthroughOut), 3);
+        const QHash<int, QString> ocrOutTexts = Archiver::extractPdfPagesText(ocrPassthroughOut, 3);
+        QVERIFY(ocrOutTexts.value(1).contains(QStringLiteral("VECTOR_PAGE_ONE")));
+        QVERIFY(ocrOutTexts.value(2).contains(QStringLiteral("VECTOR_PAGE_TWO")));
+        QVERIFY(ocrOutTexts.value(3).contains(QStringLiteral("VECTOR_PAGE_THREE")));
+        backend.setOcrEnabled(false);
+
+        // Multi-document split preserves lossless vector passthrough for each split document
+        backend.toggleSplitAtPage(1);
+        QCOMPARE(backend.documentCount(), 2);
+        backend.selectDocument(0);
+        backend.setSubject(QStringLiteral("SplitOne"));
+        backend.selectDocument(1);
+        backend.setSubject(QStringLiteral("SplitTwo"));
+        backend.archiveAllDocuments();
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy(), 10000);
+        QVERIFY2(backend.errorMessage().isEmpty(), qPrintable(backend.errorMessage()));
+        const QDir archDir(imgDir.filePath(QStringLiteral("archive")));
+        const QStringList splitPdfs = archDir.entryList({QStringLiteral("*.pdf")}, QDir::Files, QDir::Name);
+        QCOMPARE(splitPdfs.size(), 2);
+        QString splitPdf1, splitPdf2;
+        for (const QString &f : splitPdfs) {
+            if (f.contains(QStringLiteral("SplitOne")))
+                splitPdf1 = archDir.filePath(f);
+            else if (f.contains(QStringLiteral("SplitTwo")))
+                splitPdf2 = archDir.filePath(f);
+        }
+        QVERIFY(!splitPdf1.isEmpty() && !splitPdf2.isEmpty());
+        QCOMPARE(pdfPageCount(splitPdf1), 1);
+        QCOMPARE(pdfPageCount(splitPdf2), 2);
+        QVERIFY(Archiver::extractPdfPagesText(splitPdf1, 1).value(1).contains(QStringLiteral("VECTOR_PAGE_ONE")));
+        QVERIFY(Archiver::extractPdfPagesText(splitPdf2, 2).value(1).contains(QStringLiteral("VECTOR_PAGE_TWO")));
+        QVERIFY(Archiver::extractPdfPagesText(splitPdf2, 2).value(2).contains(QStringLiteral("VECTOR_PAGE_THREE")));
+        backend.clearAllSplits();
+        backend.selectPage(0);
+
+        // Insert a scanned raster page after page 1 (becomes [V1, scanPage, V2, V3]) and rotate V3 by 90 deg
+        backend.simulateTargetedScanForTesting({scanPage}, 2, 0);
+        QCOMPARE(backend.pageCount(), 4);
+        backend.rotatePage(3, 90);
+        QCOMPARE(backend.pagesModel().at(3).toMap().value(QStringLiteral("isLosslessPdf")).toBool(), true);
+        QCOMPARE(backend.pagesModel().at(1).toMap().value(QStringLiteral("isLosslessPdf")).toBool(), false);
+
+        const QString mixedOut = imgDir.filePath(QStringLiteral("mixed_out.pdf"));
+        picker.nextSaveFile = mixedOut;
+        backend.saveDocumentPdfAs();
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy(), 5000);
+        QVERIFY2(QFileInfo::exists(mixedOut) && QFileInfo(mixedOut).size() > 0, qPrintable(backend.errorMessage()));
+        QCOMPARE(pdfPageCount(mixedOut), 4);
+        QCOMPARE(pdfPageRotation(mixedOut, 4), 90);
+
+        const QHash<int, QString> outTexts = Archiver::extractPdfPagesText(mixedOut, 4);
+        QVERIFY(outTexts.value(1).contains(QStringLiteral("VECTOR_PAGE_ONE")));
+        QVERIFY(!outTexts.value(2).contains(QStringLiteral("VECTOR_PAGE_TWO")));
+        QVERIFY(outTexts.value(3).contains(QStringLiteral("VECTOR_PAGE_TWO")));
+        QVERIFY(outTexts.value(4).contains(QStringLiteral("VECTOR_PAGE_THREE")));
+
+        // Cropping and enhancing also drop isLosslessPdf until undone
+        backend.setPageCropRect(2, 0.1, 0.1, 0.8, 0.8);
+        QCOMPARE(backend.pagesModel().at(2).toMap().value(QStringLiteral("isLosslessPdf")).toBool(), false);
+        backend.undo();
+        QCOMPARE(backend.pagesModel().at(2).toMap().value(QStringLiteral("isLosslessPdf")).toBool(), true);
+        backend.setPageEnhanceMode(2, QStringLiteral("document"));
+        QCOMPARE(backend.pagesModel().at(2).toMap().value(QStringLiteral("isLosslessPdf")).toBool(), false);
+        backend.undo();
+        QCOMPARE(backend.pagesModel().at(2).toMap().value(QStringLiteral("isLosslessPdf")).toBool(), true);
+
+        // Redacting page 1 MUST burn black pixels into rasterized PDF (no hidden vector text remains on page 1)
+        backend.addPageRedaction(0, 0.02, 0.02, 0.96, 0.96);
+        QCOMPARE(backend.pagesModel().at(0).toMap().value(QStringLiteral("isLosslessPdf")).toBool(), false);
+        QCOMPARE(backend.pagesModel().at(2).toMap().value(QStringLiteral("isLosslessPdf")).toBool(), true);
+
+        const QString redactedOut = imgDir.filePath(QStringLiteral("redacted_out.pdf"));
+        picker.nextSaveFile = redactedOut;
+        backend.saveDocumentPdfAs();
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy(), 5000);
+        QCOMPARE(pdfPageCount(redactedOut), 4);
+        const QHash<int, QString> redTexts = Archiver::extractPdfPagesText(redactedOut, 4);
+        QVERIFY(!redTexts.value(1).contains(QStringLiteral("VECTOR_PAGE_ONE")));
+        QVERIFY(redTexts.value(3).contains(QStringLiteral("VECTOR_PAGE_TWO")));
+        QVERIFY(redTexts.value(4).contains(QStringLiteral("VECTOR_PAGE_THREE")));
+    }
+
+    void targetedScanModesAndOverwriteSourcePdf()
+    {
+        QVERIFY(!Archiver::findExecutable(QStringLiteral("qpdf")).isEmpty());
+        QVERIFY(!Archiver::findExecutable(QStringLiteral("pdftotext")).isEmpty());
+        QVERIFY(!Archiver::findExecutable(QStringLiteral("pdfinfo")).isEmpty());
+
+        QTemporaryDir cfgDir;
+        QTemporaryDir imgDir;
+        QVERIFY(cfgDir.isValid() && imgDir.isValid());
+
+        const QString origPdf = createVectorPdf(
+            imgDir.filePath(QStringLiteral("contract.pdf")),
+            {QStringLiteral("ORIG_PAGE_ALPHA"), QStringLiteral("ORIG_PAGE_BETA")});
+        const QString coverScan = createSampleImage(imgDir.filePath(QStringLiteral("cover.png")), QStringLiteral("Cover"));
+        const QString rep1 = createSampleImage(imgDir.filePath(QStringLiteral("rep1.png")), QStringLiteral("Rep1"));
+        const QString rep2 = createSampleImage(imgDir.filePath(QStringLiteral("rep2.png")), QStringLiteral("Rep2"));
+        const QString impBefore = createSampleImage(imgDir.filePath(QStringLiteral("imp_before.png")), QStringLiteral("ImpBefore"));
+        const QString impAfter = createSampleImage(imgDir.filePath(QStringLiteral("imp_after.png")), QStringLiteral("ImpAfter"));
+        const QString impTail = createSampleImage(imgDir.filePath(QStringLiteral("imp_tail.png")), QStringLiteral("ImpTail"));
+
+        FakeFilePicker picker;
+        Backend backend(cfgDir.path(), &picker);
+        backend.saveSettings(imgDir.filePath(QStringLiteral("archive")), QString(),
+                             QStringLiteral("{date}_{subject}"), false, QStringLiteral("eng"), false,
+                             QStringLiteral("auto"), {}, {}, {}, false);
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy(), 5000);
+        backend.importLocalFiles({origPdf});
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy(), 5000);
+        QCOMPARE(backend.pageCount(), 2);
+
+        // Targeted file import (before & after) + cancelled targeted import must not leak insert index
+        picker.nextFiles = {impBefore};
+        backend.openImportInsertBefore(1);
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy(), 5000);
+        QCOMPARE(backend.pageCount(), 3);
+        QCOMPARE(backend.pagesModel().at(1).toMap().value(QStringLiteral("fromPdf")).toBool(), false);
+        QCOMPARE(backend.pagesModel().at(2).toMap().value(QStringLiteral("fromPdf")).toBool(), true);
+
+        picker.nextFiles = {impAfter};
+        backend.openImportInsertAfter(0);
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy(), 5000);
+        QCOMPARE(backend.pageCount(), 4);
+        QCOMPARE(backend.pagesModel().at(1).toMap().value(QStringLiteral("fromPdf")).toBool(), false);
+
+        picker.nextFiles.clear();
+        backend.openImportInsertBefore(0); // emits cancelled()
+        backend.importLocalFiles({impTail});
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy(), 5000);
+        QCOMPARE(backend.pageCount(), 5);
+        QCOMPARE(backend.pagesModel().at(0).toMap().value(QStringLiteral("fromPdf")).toBool(), true);
+        QCOMPARE(backend.pagesModel().at(4).toMap().value(QStringLiteral("fromPdf")).toBool(), false);
+
+        // Undo back to original 2 PDF pages cleanly
+        backend.undo();
+        backend.undo();
+        backend.undo();
+        QCOMPARE(backend.pageCount(), 2);
+
+        // Splitting into >1 document disables direct Overwrite Original guard
+        QVERIFY(backend.canOverwriteSourcePdf());
+        backend.toggleSplitAtPage(1);
+        QVERIFY(!backend.canOverwriteSourcePdf());
+        backend.clearAllSplits();
+        QVERIFY(backend.canOverwriteSourcePdf());
+
+        // Mode 1: InsertBefore index 0 -> [coverScan, ORIG_P1, ORIG_P2]
+        backend.simulateTargetedScanForTesting({coverScan}, 1, 0);
+        QCOMPARE(backend.pageCount(), 3);
+        QCOMPARE(backend.pagesModel().at(0).toMap().value(QStringLiteral("fromPdf")).toBool(), false);
+        QCOMPARE(backend.pagesModel().at(1).toMap().value(QStringLiteral("fromPdf")).toBool(), true);
+
+        // Mode 3: ReplacePage index 1 with 2 ADF pages -> [coverScan, rep1, rep2, ORIG_P2]; 1 undo restores 3 pages
+        backend.simulateTargetedScanForTesting({rep1, rep2}, 3, 1);
+        QCOMPARE(backend.pageCount(), 4);
+        QCOMPARE(backend.pagesModel().at(1).toMap().value(QStringLiteral("fromPdf")).toBool(), false);
+        QCOMPARE(backend.pagesModel().at(2).toMap().value(QStringLiteral("fromPdf")).toBool(), false);
+        QCOMPARE(backend.pagesModel().at(3).toMap().value(QStringLiteral("fromPdf")).toBool(), true);
+
+        backend.undo();
+        QCOMPARE(backend.pageCount(), 3);
+        QCOMPARE(backend.pagesModel().at(1).toMap().value(QStringLiteral("fromPdf")).toBool(), true);
+
+        // Overwrite original PDF on disk with 3 pages
+        backend.overwriteSourcePdf();
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy(), 5000);
+        QVERIFY2(backend.errorMessage().isEmpty(), qPrintable(backend.errorMessage()));
+        QVERIFY(!backend.hasUnsavedWork());
+        QCOMPARE(pdfPageCount(origPdf), 3);
+        const QHash<int, QString> savedTexts3 = Archiver::extractPdfPagesText(origPdf, 3);
+        QVERIFY(savedTexts3.value(2).contains(QStringLiteral("ORIG_PAGE_ALPHA")));
+        QVERIFY(savedTexts3.value(3).contains(QStringLiteral("ORIG_PAGE_BETA")));
+
+        // Undo removing coverScan and overwrite original again -> immutable snapshot keeps ORIG_P1/P2 intact!
+        backend.undo();
+        QCOMPARE(backend.pageCount(), 2);
+        backend.overwriteSourcePdf();
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy(), 5000);
+        QCOMPARE(pdfPageCount(origPdf), 2);
+        const QHash<int, QString> savedTexts2 = Archiver::extractPdfPagesText(origPdf, 2);
+        QVERIFY(savedTexts2.value(1).contains(QStringLiteral("ORIG_PAGE_ALPHA")));
+        QVERIFY(savedTexts2.value(2).contains(QStringLiteral("ORIG_PAGE_BETA")));
+    }
+
+    void sessionRecoveryPreservesPdfProvenance()
+    {
+        QVERIFY(!Archiver::findExecutable(QStringLiteral("qpdf")).isEmpty());
+        QVERIFY(!Archiver::findExecutable(QStringLiteral("pdftotext")).isEmpty());
+
+        QTemporaryDir cfgDir;
+        QTemporaryDir imgDir;
+        QVERIFY(cfgDir.isValid() && imgDir.isValid());
+
+        const QString origPdf = createVectorPdf(
+            imgDir.filePath(QStringLiteral("session_orig.pdf")),
+            {QStringLiteral("SESSION_VEC_ONE"), QStringLiteral("SESSION_VEC_TWO")});
+        const QString midScan = createSampleImage(imgDir.filePath(QStringLiteral("mid.png")), QStringLiteral("Mid"));
+
+        FakeFilePicker picker;
+        {
+            Backend b1(cfgDir.path(), &picker);
+            b1.saveSettings(imgDir.filePath(QStringLiteral("archive")), QString(),
+                            QStringLiteral("{date}_{subject}"), false, QStringLiteral("eng"), false,
+                            QStringLiteral("auto"), {}, {}, {}, false);
+            QTRY_VERIFY_WITH_TIMEOUT(!b1.busy(), 5000);
+            b1.importLocalFiles({origPdf});
+            QTRY_VERIFY_WITH_TIMEOUT(!b1.busy(), 5000);
+            b1.simulateTargetedScanForTesting({midScan}, 2, 0);
+            QCOMPARE(b1.pageCount(), 3);
+            QVERIFY(b1.hasUnsavedWork());
+            b1.saveSessionNowForTesting();
+        }
+
+        Backend b2(cfgDir.path(), &picker);
+        QVERIFY(b2.hasRecoverableSession());
+        QCOMPARE(b2.recoverablePageCount(), 3);
+        b2.restoreRecoverableSession();
+        QVERIFY(!b2.hasRecoverableSession());
+        QCOMPARE(b2.pageCount(), 3);
+        QCOMPARE(b2.editableSourcePdf(), QFileInfo(origPdf).absoluteFilePath());
+        QVERIFY(b2.canOverwriteSourcePdf());
+
+        const QVariantList m = b2.pagesModel();
+        QVERIFY(m.at(0).toMap().value(QStringLiteral("fromPdf")).toBool());
+        QVERIFY(m.at(0).toMap().value(QStringLiteral("isLosslessPdf")).toBool());
+        QVERIFY(!m.at(1).toMap().value(QStringLiteral("fromPdf")).toBool());
+        QVERIFY(m.at(2).toMap().value(QStringLiteral("fromPdf")).toBool());
+        QVERIFY(m.at(2).toMap().value(QStringLiteral("isLosslessPdf")).toBool());
+
+        const QString recoveredOut = imgDir.filePath(QStringLiteral("recovered_out.pdf"));
+        picker.nextSaveFile = recoveredOut;
+        b2.saveDocumentPdfAs();
+        QTRY_VERIFY_WITH_TIMEOUT(!b2.busy(), 5000);
+        QCOMPARE(pdfPageCount(recoveredOut), 3);
+        const QHash<int, QString> recTexts = Archiver::extractPdfPagesText(recoveredOut, 3);
+        QVERIFY(recTexts.value(1).contains(QStringLiteral("SESSION_VEC_ONE")));
+        QVERIFY(recTexts.value(3).contains(QStringLiteral("SESSION_VEC_TWO")));
+    }
+
+    void bookletOneShotScanDoesNotPolluteSettings()
+    {
+        const QList<ScanProfile> builtins = AppSettings::builtInScanProfiles();
+        QCOMPARE(builtins.size(), 3);
+        for (const ScanProfile &p : builtins)
+            QVERIFY(p.id != QStringLiteral("booklet"));
+
+        QTemporaryDir cfgDir;
+        QTemporaryDir imgDir;
+        QVERIFY(cfgDir.isValid() && imgDir.isValid());
+        FakeFilePicker picker;
+        Backend backend(cfgDir.path(), &picker);
+        backend.saveSettings(imgDir.filePath(QStringLiteral("archive")), QString(),
+                             QStringLiteral("{date}_{subject}"), false, QStringLiteral("eng"), false,
+                             QStringLiteral("auto"), {}, {}, {}, false);
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy(), 5000);
+
+        ScannerDevice dev;
+        dev.id = QStringLiteral("mock:adf");
+        dev.name = QStringLiteral("MockADF");
+        dev.displayLabel = QStringLiteral("MockADF");
+
+        // 1. Hardware Duplex ADF (picks ADF + hw duplex + 300 DPI + safe processing overrides)
+        ScannerOptions hwDupOpts;
+        hwDupOpts.hasFlatbed = true;
+        hwDupOpts.hasAdf = true;
+        hwDupOpts.hasHardwareDuplex = true;
+        hwDupOpts.adfOption = QStringLiteral("ADF Front");
+        hwDupOpts.adfDuplexOption = QStringLiteral("ADF Duplex");
+        hwDupOpts.flatbedOption = QStringLiteral("Flatbed");
+        hwDupOpts.supportsColor = true;
+        hwDupOpts.supportsGray = true;
+        hwDupOpts.resolutions = {150, 300, 600};
+        backend.setScannersForTesting({dev}, hwDupOpts);
+
+        // Configure user settings with Document profile + customized options that MUST remain untouched
+        backend.applyScanProfile(QStringLiteral("document"));
+        backend.setScanSource(QStringLiteral("Flatbed"));
+        backend.setScanDpi(150);
+        backend.setAutoCrop(true);
+        backend.setSkipBlankPages(true);
+        backend.setDefaultEnhanceMode(QStringLiteral("document"));
+        backend.setManualDuplexMode(false);
+        const QString savedProfile = backend.activeScanProfileId();
+
+        const QVariantMap hwSpec = backend.resolveBookletScanParamsForTesting();
+        QCOMPARE(hwSpec.value(QStringLiteral("useAdf")).toBool(), true);
+        QCOMPARE(hwSpec.value(QStringLiteral("useHwDuplex")).toBool(), true);
+        QCOMPARE(hwSpec.value(QStringLiteral("scanningDuplexFronts")).toBool(), false);
+        QCOMPARE(hwSpec.value(QStringLiteral("dpi")).toInt(), 300);
+        QCOMPARE(hwSpec.value(QStringLiteral("autoDeskew")).toBool(), true);
+        QCOMPARE(hwSpec.value(QStringLiteral("autoCrop")).toBool(), false);
+        QCOMPARE(hwSpec.value(QStringLiteral("skipBlankPages")).toBool(), false);
+        QCOMPARE(hwSpec.value(QStringLiteral("enhanceMode")).toString(), QStringLiteral("none"));
+
+        // 2. Simplex ADF with non-300 resolutions (clamps to nearest -> 200 DPI, 2-step manual duplex)
+        ScannerOptions simplexAdfOpts = hwDupOpts;
+        simplexAdfOpts.hasHardwareDuplex = false;
+        simplexAdfOpts.adfDuplexOption.clear();
+        simplexAdfOpts.resolutions = {200, 600};
+        backend.setScannersForTesting({dev}, simplexAdfOpts);
+        const QVariantMap simSpec = backend.resolveBookletScanParamsForTesting();
+        QCOMPARE(simSpec.value(QStringLiteral("useAdf")).toBool(), true);
+        QCOMPARE(simSpec.value(QStringLiteral("useHwDuplex")).toBool(), false);
+        QCOMPARE(simSpec.value(QStringLiteral("scanningDuplexFronts")).toBool(), true);
+        QCOMPARE(simSpec.value(QStringLiteral("dpi")).toInt(), 200);
+
+        // 3. Flatbed-only fallback
+        ScannerOptions fbOnlyOpts = hwDupOpts;
+        fbOnlyOpts.hasAdf = false;
+        backend.setScannersForTesting({dev}, fbOnlyOpts);
+        const QVariantMap fbSpec = backend.resolveBookletScanParamsForTesting();
+        QCOMPARE(fbSpec.value(QStringLiteral("useAdf")).toBool(), false);
+        QCOMPARE(fbSpec.value(QStringLiteral("useHwDuplex")).toBool(), false);
+        QCOMPARE(fbSpec.value(QStringLiteral("scanningDuplexFronts")).toBool(), false);
+
+        // 4. Simulate one-shot booklet scan with a blank back side & small inner box on front:
+        //    must keep the blank back, use "none" enhance mode, emit bookletScanReady, and never mutate m_settings.
+        QImage sheetFront(1100, 850, QImage::Format_RGB32);
+        sheetFront.fill(QColor(25, 25, 28));
+        {
+            QPainter p(&sheetFront);
+            p.fillRect(100, 80, 900, 690, Qt::white);
+            p.setPen(Qt::black);
+            p.setFont(QFont(QStringLiteral("Sans"), 22));
+            for (int r = 0; r < 6; ++r)
+                p.drawText(600, 180 + r * 70, QStringLiteral("BOOKLET COVER LINE %1").arg(r + 1));
+            p.end();
+        }
+        QImage blankBack(1100, 850, QImage::Format_RGB32);
+        blankBack.fill(Qt::white);
+
+        const QString frontPath = imgDir.filePath(QStringLiteral("booklet_scan_f.png"));
+        const QString blankPath = imgDir.filePath(QStringLiteral("booklet_scan_b.png"));
+        QVERIFY(sheetFront.save(frontPath, "PNG"));
+        QVERIFY(blankBack.save(blankPath, "PNG"));
+
+        QSignalSpy readySpy(&backend, &Backend::bookletScanReady);
+        backend.simulateBookletScanForTesting({frontPath, blankPath});
+        QTRY_VERIFY_WITH_TIMEOUT(readySpy.count() == 1, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy(), 5000);
+
+        QCOMPARE(backend.pageCount(), 2);
+        QCOMPARE(backend.bookletScanActive(), false);
+        QCOMPARE(backend.preOcrReadyCount(), 0);
+        QCOMPARE(backend.preOcrBusy(), false);
+        for (int i = 0; i < 2; ++i) {
+            backend.selectPage(i);
+            QCOMPARE(backend.selectedPageEnhanceMode(), QStringLiteral("none"));
+            QCOMPARE(backend.selectedPageHasCrop(), false);
+        }
+
+        // Verify user's persisted scan settings stayed 100% untouched
+        QCOMPARE(backend.activeScanProfileId(), savedProfile);
+        QCOMPARE(backend.scanSource(), QStringLiteral("Flatbed"));
+        QCOMPARE(backend.scanDpi(), 150);
+        QCOMPARE(backend.autoCrop(), true);
+        QCOMPARE(backend.skipBlankPages(), true);
+        QCOMPARE(backend.defaultEnhanceMode(), QStringLiteral("document"));
+        QCOMPARE(backend.manualDuplexMode(), false);
+    }
+
+    void bookletImpositionMathAndEdgeCases()
+    {
+        BookletOptions opts;
+        for (int badCount : {0, 1, 3, -2, 5})
+            QVERIFY(PageEnhancer::computeBookletPlan(badCount, opts).isEmpty());
+
+        struct ExpectedHalf {
+            int sourceIndex;
+            bool rightHalf;
+            bool isBackSide;
+        };
+        auto verifyPlan = [](const QList<BookletHalfSpec> &plan, const QList<ExpectedHalf> &expected) {
+            QCOMPARE(plan.size(), expected.size());
+            for (int i = 0; i < expected.size(); ++i) {
+                QCOMPARE(plan.at(i).outputPageNumber, i + 1);
+                QCOMPARE(plan.at(i).sourceIndex, expected.at(i).sourceIndex);
+                QCOMPARE(plan.at(i).rightHalf, expected.at(i).rightHalf);
+                QCOMPARE(plan.at(i).isBackSide, expected.at(i).isBackSide);
+            }
+        };
+
+        // N=1 (2 sides -> 4 pages), Duplex LTR
+        verifyPlan(PageEnhancer::computeBookletPlan(2, opts), {
+            {0, true, false}, {1, false, true}, {1, true, true}, {0, false, false}
+        });
+
+        // N=2 (4 sides -> 8 pages), Duplex LTR
+        verifyPlan(PageEnhancer::computeBookletPlan(4, opts), {
+            {0, true, false}, {1, false, true},
+            {2, true, false}, {3, false, true},
+            {3, true, true},  {2, false, false},
+            {1, true, true},  {0, false, false}
+        });
+
+        // N=3 (6 sides -> 12 pages), Duplex LTR
+        verifyPlan(PageEnhancer::computeBookletPlan(6, opts), {
+            {0, true, false}, {1, false, true},
+            {2, true, false}, {3, false, true},
+            {4, true, false}, {5, false, true},
+            {5, true, true},  {4, false, false},
+            {3, true, true},  {2, false, false},
+            {1, true, true},  {0, false, false}
+        });
+
+        // N=2 Duplex RTL
+        BookletOptions rtlOpts = opts;
+        rtlOpts.rtl = true;
+        verifyPlan(PageEnhancer::computeBookletPlan(4, rtlOpts), {
+            {0, false, false}, {1, true, true},
+            {2, false, false}, {3, true, true},
+            {3, false, true},  {2, true, false},
+            {1, false, true},  {0, true, false}
+        });
+
+        // N=2 Center -> Outer
+        BookletOptions centerFirst = opts;
+        centerFirst.outerFirst = false;
+        verifyPlan(PageEnhancer::computeBookletPlan(4, centerFirst), {
+            {2, true, false}, {3, false, true},
+            {0, true, false}, {1, false, true},
+            {1, true, true},  {0, false, false},
+            {3, true, true},  {2, false, false}
+        });
+
+        // N=1 Swap Front / Back
+        BookletOptions swapped = opts;
+        swapped.swapFrontBack = true;
+        verifyPlan(PageEnhancer::computeBookletPlan(2, swapped), {
+            {1, true, false}, {0, false, true}, {0, true, true}, {1, false, false}
+        });
+
+        // N=3 Two-Pass Simplex (reverseBackPass = true)
+        BookletOptions simplexRev = opts;
+        simplexRev.duplex = false;
+        simplexRev.reverseBackPass = true;
+        verifyPlan(PageEnhancer::computeBookletPlan(6, simplexRev), {
+            {0, true, false}, {5, false, true},
+            {1, true, false}, {4, false, true},
+            {2, true, false}, {3, false, true},
+            {3, true, true},  {2, false, false},
+            {4, true, true},  {1, false, false},
+            {5, true, true},  {0, false, false}
+        });
+
+        // N=3 Two-Pass Simplex (reverseBackPass = false)
+        BookletOptions simplexFwd = simplexRev;
+        simplexFwd.reverseBackPass = false;
+        verifyPlan(PageEnhancer::computeBookletPlan(6, simplexFwd), {
+            {0, true, false}, {3, false, true},
+            {1, true, false}, {4, false, true},
+            {2, true, false}, {5, false, true},
+            {5, true, true},  {2, false, false},
+            {4, true, true},  {1, false, false},
+            {3, true, true},  {0, false, false}
+        });
+
+        // Off-center splitRatio mirrors on back side; front/back rotations preserved
+        BookletOptions offsetOpts = opts;
+        offsetOpts.splitRatio = 0.54;
+        offsetOpts.frontRotation = 90;
+        offsetOpts.backRotation = 270;
+        const QList<BookletHalfSpec> offsetPlan = PageEnhancer::computeBookletPlan(4, offsetOpts);
+        QCOMPARE(offsetPlan.size(), 8);
+        for (const BookletHalfSpec &spec : offsetPlan) {
+            if (spec.isBackSide) {
+                QCOMPARE(spec.extraRotation, 270);
+                QVERIFY(qAbs(spec.splitRatio - 0.46) < 1e-6);
+            } else {
+                QCOMPARE(spec.extraRotation, 90);
+                QVERIFY(qAbs(spec.splitRatio - 0.54) < 1e-6);
+            }
+        }
+
+        // Pixel-level splitting, gutter trim, short-edge 90/270 rotation & off-center crease
+        auto makeUprightSpread = [](int width, int height, int creaseX, int creaseWidth,
+                                    const QColor &leftMarker, const QColor &rightMarker) {
+            QImage img(width, height, QImage::Format_RGB32);
+            img.fill(Qt::white);
+            QPainter p(&img);
+            p.fillRect(40, 20, 40, 40, leftMarker);
+            p.fillRect(creaseX + 40, 20, 40, 40, rightMarker);
+            p.fillRect(creaseX - creaseWidth / 2, 0, creaseWidth, height, QColor(240, 20, 20));
+            p.end();
+            return img;
+        };
+        auto hasRedCrease = [](const QImage &img) {
+            for (int y = 0; y < img.height(); y += 4) {
+                for (int x = 0; x < img.width(); ++x) {
+                    const QColor c = img.pixelColor(x, y);
+                    if (c.red() > 200 && c.green() < 60 && c.blue() < 60)
+                        return true;
+                }
+            }
+            return false;
+        };
+
+        const QImage frontUpright = makeUprightSpread(1100, 850, 550, 16, QColor(0, 0, 220), QColor(0, 180, 0));
+        const QImage backUpright = makeUprightSpread(1100, 850, 550, 16, QColor(220, 140, 0), QColor(140, 0, 200));
+        // Short-edge duplex feed at 100 DPI (850x1100): Front needs +90 CW, Back needs +270 CW
+        QTransform rot270;
+        rot270.rotate(270);
+        QTransform rot90;
+        rot90.rotate(90);
+        const QImage frontPortrait = frontUpright.transformed(rot270);
+        const QImage backPortrait = backUpright.transformed(rot90);
+        QCOMPARE(frontPortrait.size(), QSize(850, 1100));
+        QCOMPARE(backPortrait.size(), QSize(850, 1100));
+
+        const QImage fLeft = PageEnhancer::splitBookletHalfImage(frontPortrait, 90, false, 0.5, 6.0, 100);
+        const QImage fRight = PageEnhancer::splitBookletHalfImage(frontPortrait, 90, true, 0.5, 6.0, 100);
+        const QImage bLeft = PageEnhancer::splitBookletHalfImage(backPortrait, 270, false, 0.5, 6.0, 100);
+        const QImage bRight = PageEnhancer::splitBookletHalfImage(backPortrait, 270, true, 0.5, 6.0, 100);
+        for (const QImage &half : {fLeft, fRight, bLeft, bRight}) {
+            QVERIFY(!half.isNull());
+            QVERIFY(half.width() < half.height());
+            QCOMPARE(half.height(), 850);
+            QVERIFY(qAbs(half.width() - 538) <= 2);
+            QVERIFY(!hasRedCrease(half));
+        }
+        QVERIFY(fLeft.pixelColor(55, 40).blue() > 180 && fLeft.pixelColor(55, 40).red() < 40);
+        QVERIFY(fRight.pixelColor(35, 40).green() > 140 && fRight.pixelColor(35, 40).red() < 40);
+        QVERIFY(bLeft.pixelColor(55, 40).red() > 180 && bLeft.pixelColor(55, 40).green() > 100);
+        QVERIFY(bRight.pixelColor(35, 40).red() > 100 && bRight.pixelColor(35, 40).blue() > 160);
+
+        // Off-center split (0.54 on Front -> x=594, mirrored 0.46 on Back -> x=506)
+        const QImage frontOff = makeUprightSpread(1100, 850, 594, 16, QColor(0, 0, 220), QColor(0, 180, 0)).transformed(rot270);
+        const QImage backOff = makeUprightSpread(1100, 850, 506, 16, QColor(220, 140, 0), QColor(140, 0, 200)).transformed(rot90);
+        const QImage fOffL = PageEnhancer::splitBookletHalfImage(frontOff, 90, false, 0.54, 6.0, 100);
+        const QImage fOffR = PageEnhancer::splitBookletHalfImage(frontOff, 90, true, 0.54, 6.0, 100);
+        const QImage bOffL = PageEnhancer::splitBookletHalfImage(backOff, 270, false, 0.46, 6.0, 100);
+        const QImage bOffR = PageEnhancer::splitBookletHalfImage(backOff, 270, true, 0.46, 6.0, 100);
+        QVERIFY(fOffL.width() > fOffR.width());
+        QVERIFY(bOffL.width() < bOffR.width());
+        QVERIFY(!hasRedCrease(fOffL) && !hasRedCrease(fOffR));
+        QVERIFY(!hasRedCrease(bOffL) && !hasRedCrease(bOffR));
+
+        // Orientation detection heuristic + optional Tesseract OSD
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString pFront = dir.filePath(QStringLiteral("p_front.png"));
+        const QString pBack = dir.filePath(QStringLiteral("p_back.png"));
+        const QString lFront = dir.filePath(QStringLiteral("l_front.png"));
+        const QString lBack = dir.filePath(QStringLiteral("l_back.png"));
+        QVERIFY(frontPortrait.save(pFront, "PNG"));
+        QVERIFY(backPortrait.save(pBack, "PNG"));
+        QVERIFY(frontUpright.save(lFront, "PNG"));
+        QVERIFY(backUpright.save(lBack, "PNG"));
+
+        const BookletDetectionResult heurPort =
+            PageEnhancer::detectBookletOptions(pFront, 0, 0.0, {}, pBack, 0, 0.0, {}, false);
+        QVERIFY(heurPort.isPortraitSource);
+        QVERIFY(!heurPort.usedOsd);
+        QCOMPARE(heurPort.frontRotation, 90);
+        QCOMPARE(heurPort.backRotation, 270);
+
+        const BookletDetectionResult heurLand =
+            PageEnhancer::detectBookletOptions(lFront, 0, 0.0, {}, lBack, 0, 0.0, {}, false);
+        QVERIFY(!heurLand.isPortraitSource);
+        QVERIFY(!heurLand.usedOsd);
+        QCOMPARE(heurLand.frontRotation, 0);
+        QCOMPARE(heurLand.backRotation, 0);
+
+        if (!Archiver::findExecutable(QStringLiteral("tesseract")).isEmpty() &&
+            QFileInfo::exists(QStringLiteral("/usr/share/tessdata/osd.traineddata"))) {
+            auto makeTextSpread = [](const QString &headline) {
+                QImage img(1100, 850, QImage::Format_RGB32);
+                img.fill(Qt::white);
+                QPainter p(&img);
+                p.setPen(Qt::black);
+                p.setFont(QFont(QStringLiteral("Sans"), 26));
+                for (int r = 0; r < 11; ++r) {
+                    p.drawText(60, 75 + r * 65,
+                               QStringLiteral("%1 CREDIT CARD BENEFITS POLICY TERMS %2").arg(headline).arg(r + 1));
+                }
+                p.end();
+                return img;
+            };
+            const QString osdFront = dir.filePath(QStringLiteral("osd_front.png"));
+            const QString osdBack = dir.filePath(QStringLiteral("osd_back.png"));
+            QVERIFY(makeTextSpread(QStringLiteral("OUTER")).transformed(rot90).save(osdFront, "PNG"));
+            QVERIFY(makeTextSpread(QStringLiteral("INNER")).transformed(rot270).save(osdBack, "PNG"));
+
+            const BookletDetectionResult osdRes =
+                PageEnhancer::detectBookletOptions(osdFront, 0, 0.0, {}, osdBack, 0, 0.0, {}, true);
+            QVERIFY(osdRes.isPortraitSource);
+            QVERIFY(osdRes.usedOsd);
+            QCOMPARE(osdRes.frontRotation, 270);
+            QCOMPARE(osdRes.backRotation, 90);
+        }
+    }
+
+    void backendBookletUnfoldUndoAndDocScoping()
+    {
+        QTemporaryDir cfgDir;
+        QTemporaryDir imgDir;
+        QVERIFY(cfgDir.isValid() && imgDir.isValid());
+
+        FakeFilePicker picker;
+        Backend backend(cfgDir.path(), &picker);
+        backend.saveSettings(imgDir.filePath(QStringLiteral("archive")), QString(),
+                             QStringLiteral("{date}_{subject}"), false, QStringLiteral("eng"), false,
+                             QStringLiteral("auto"), {}, {}, {}, false);
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy(), 5000);
+
+        auto drawHalfContent = [](QPainter &p, int xOff, const QColor &marker, bool blank, const QString &label) {
+            if (blank)
+                return;
+            p.fillRect(xOff + 40, 40, 60, 60, marker);
+            p.setPen(Qt::black);
+            p.setFont(QFont(QStringLiteral("Sans"), 22));
+            for (int i = 0; i < 6; ++i)
+                p.drawText(xOff + 60, 200 + i * 70, QStringLiteral("%1 Policy Clause %2").arg(label).arg(i + 1));
+        };
+
+        auto saveSpread = [&](const QString &name, const QColor &leftC, bool leftBlank, const QString &leftLbl,
+                              const QColor &rightC, bool rightBlank, const QString &rightLbl, int needsRotCW) {
+            QImage img(1100, 850, QImage::Format_RGB32);
+            img.fill(Qt::white);
+            QPainter p(&img);
+            drawHalfContent(p, 0, leftC, leftBlank, leftLbl);
+            drawHalfContent(p, 550, rightC, rightBlank, rightLbl);
+            p.end();
+            // Rotate the opposite way so applying needsRotCW restores upright orientation
+            const int prepRot = (360 - needsRotCW) % 360;
+            QTransform tr;
+            tr.rotate(prepRot);
+            const QString outPath = imgDir.filePath(name);
+            return img.transformed(tr).save(outPath, "PNG") ? outPath : QString();
+        };
+
+        auto saveSingle = [&](const QString &name, const QColor &marker, const QString &label) {
+            QImage img(850, 1100, QImage::Format_RGB32);
+            img.fill(Qt::white);
+            QPainter p(&img);
+            p.fillRect(40, 40, 60, 60, marker);
+            p.setPen(Qt::black);
+            p.setFont(QFont(QStringLiteral("Sans"), 22));
+            p.drawText(60, 220, label);
+            p.end();
+            const QString outPath = imgDir.filePath(name);
+            return img.save(outPath, "PNG") ? outPath : QString();
+        };
+
+        const QColor cCover(0, 200, 220);
+        const QColor cP1(220, 30, 30);
+        const QColor cP3(30, 180, 30);
+        const QColor cP4(30, 60, 220);
+        const QColor cP5(0, 170, 170);
+        const QColor cP6(160, 40, 200);
+        const QColor cP7(220, 140, 0);
+        const QColor cReceipt(210, 40, 160);
+
+        const QString pCover = saveSingle(QStringLiteral("cover.png"), cCover, QStringLiteral("Cover"));
+        // Sheet 0 Outer (Front): Left=P8(blank), Right=P1(red); needs +90 CW
+        const QString s0Front = saveSpread(QStringLiteral("s0_f.png"), Qt::white, true, QStringLiteral("P8"),
+                                           cP1, false, QStringLiteral("P1"), 90);
+        // Sheet 0 Inner (Back): Left=P2(blank, preserved!), Right=P7(orange); needs +270 CW
+        const QString s0Back = saveSpread(QStringLiteral("s0_b.png"), Qt::white, true, QStringLiteral("P2"),
+                                          cP7, false, QStringLiteral("P7"), 270);
+        // Sheet 1 Outer (Front): Left=P6(purple), Right=P3(green); needs +90 CW
+        const QString s1Front = saveSpread(QStringLiteral("s1_f.png"), cP6, false, QStringLiteral("P6"),
+                                           cP3, false, QStringLiteral("P3"), 90);
+        // Sheet 1 Inner (Back): Left=P4(blue), Right=P5(teal); needs +270 CW
+        const QString s1Back = saveSpread(QStringLiteral("s1_b.png"), cP4, false, QStringLiteral("P4"),
+                                          cP5, false, QStringLiteral("P5"), 270);
+        const QString pReceipt = saveSingle(QStringLiteral("receipt.png"), cReceipt, QStringLiteral("Receipt"));
+        QVERIFY(!pCover.isEmpty() && !s0Front.isEmpty() && !s0Back.isEmpty() &&
+                !s1Front.isEmpty() && !s1Back.isEmpty() && !pReceipt.isEmpty());
+
+        backend.addPageImagesForTesting({pCover, s0Front, s0Back, s1Front, s1Back, pReceipt}, 100);
+        backend.toggleSplitAtPage(1);
+        backend.toggleSplitAtPage(5);
+        QCOMPARE(backend.documentCount(), 3);
+
+        // Odd / single-page doc cannot unfold
+        backend.selectPage(0);
+        QCOMPARE(backend.canUnfoldBooklet(), false);
+        QCOMPARE(backend.bookletPreviewState({}).value(QStringLiteral("valid")).toBool(), false);
+
+        // Active booklet document (Doc 1, pages 1..4)
+        backend.selectPage(1);
+        backend.setSubject(QStringLiteral("Auto Policy"));
+        QCOMPARE(backend.activeDocumentIndex(), 1);
+        QCOMPARE(backend.activeDocPageCount(), 4);
+        QCOMPARE(backend.canUnfoldBooklet(), true);
+
+        const QVariantMap defaults = backend.detectBookletDefaults(false);
+        QCOMPARE(defaults.value(QStringLiteral("duplex")).toBool(), true);
+        QCOMPARE(defaults.value(QStringLiteral("outerFirst")).toBool(), true);
+        QCOMPARE(defaults.value(QStringLiteral("rtl")).toBool(), false);
+        QCOMPARE(defaults.value(QStringLiteral("removeTrailingBlanks")).toBool(), true);
+        QCOMPARE(defaults.value(QStringLiteral("frontRotation")).toInt(), 90);
+        QCOMPARE(defaults.value(QStringLiteral("backRotation")).toInt(), 270);
+
+        const QVariantMap prev = backend.bookletPreviewState(defaults);
+        QVERIFY(prev.value(QStringLiteral("valid")).toBool());
+        QCOMPARE(prev.value(QStringLiteral("sheetCount")).toInt(), 2);
+        QCOMPARE(prev.value(QStringLiteral("outputPageCount")).toInt(), 8);
+        const QString sheet1FrontUrl = prev.value(QStringLiteral("sheet1FrontUrl")).toString();
+        const QString sheet1BackUrl = prev.value(QStringLiteral("sheet1BackUrl")).toString();
+        QVERIFY(sheet1FrontUrl.startsWith(QStringLiteral("image://page/")));
+        QVERIFY(sheet1BackUrl.startsWith(QStringLiteral("image://page/")));
+
+        auto requestProviderImg = [&](const QString &url, const QSize &req = {}) {
+            QSize sz;
+            return backend.imageProvider()->requestImage(url.mid(QStringLiteral("image://page/").size()), &sz, req);
+        };
+        const QImage spreadPrevImg = requestProviderImg(sheet1FrontUrl);
+        QVERIFY(!spreadPrevImg.isNull());
+        QCOMPARE(spreadPrevImg.size(), QSize(1100, 850));
+
+        const QVariantList corners = prev.value(QStringLiteral("cornerPages")).toList();
+        QCOMPARE(corners.size(), 4);
+        QCOMPARE(corners.at(0).toMap().value(QStringLiteral("pageNumber")).toInt(), 1);
+        QCOMPARE(corners.at(1).toMap().value(QStringLiteral("pageNumber")).toInt(), 2);
+        QCOMPARE(corners.at(2).toMap().value(QStringLiteral("pageNumber")).toInt(), 7);
+        QCOMPARE(corners.at(3).toMap().value(QStringLiteral("pageNumber")).toInt(), 8);
+        const QImage cornerP1 = requestProviderImg(corners.at(0).toMap().value(QStringLiteral("url")).toString(), QSize(640, 640));
+        const QImage cornerP7 = requestProviderImg(corners.at(2).toMap().value(QStringLiteral("url")).toString(), QSize(640, 640));
+        QVERIFY(!cornerP1.isNull() && !cornerP7.isNull());
+        QVERIFY(cornerP1.width() < cornerP1.height());
+        QVERIFY(cornerP7.width() < cornerP7.height());
+
+        // Execute Unfold & Reorder (re-arms background OCR / AI prefetch pipeline for unfolded pages)
+        QSignalSpy preOcrSpy(&backend, &Backend::preOcrChanged);
+        backend.unfoldBooklet(defaults);
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy(), 10000);
+        QVERIFY(preOcrSpy.count() >= 1);
+
+        // Doc 0 (1 page) + Doc 1 (7 pages: P1..P7, blank P2 kept, blank P8 trimmed) + Doc 2 (1 page) = 9
+        QCOMPARE(backend.documentCount(), 3);
+        QCOMPARE(backend.pageCount(), 9);
+        QCOMPARE(backend.activeDocumentIndex(), 1);
+        QCOMPARE(backend.activeDocPageCount(), 7);
+        QCOMPARE(backend.subject(), QStringLiteral("Auto Policy"));
+
+        auto checkPageColor = [&](int pageIdx, const QColor &expected, int minSize) {
+            const QVariantMap row = backend.pagesModel().at(pageIdx).toMap();
+            const QImage img = requestProviderImg(row.value(QStringLiteral("imageUrl")).toString());
+            QVERIFY(!img.isNull());
+            QVERIFY(img.width() < img.height());
+            QVERIFY(img.width() >= minSize);
+            const QColor c = img.pixelColor(60, 60);
+            QVERIFY2(qAbs(c.red() - expected.red()) < 25 &&
+                     qAbs(c.green() - expected.green()) < 25 &&
+                     qAbs(c.blue() - expected.blue()) < 25,
+                     qPrintable(QStringLiteral("Page %1 got rgb(%2,%3,%4)")
+                                    .arg(pageIdx).arg(c.red()).arg(c.green()).arg(c.blue())));
+        };
+
+        checkPageColor(0, cCover, 800);
+        checkPageColor(1, cP1, 500);
+        // Page index 2 is blank inside front cover P2 (must be white!)
+        checkPageColor(2, Qt::white, 500);
+        checkPageColor(3, cP3, 500);
+        checkPageColor(4, cP4, 500);
+        checkPageColor(5, cP5, 500);
+        checkPageColor(6, cP6, 500);
+        checkPageColor(7, cP7, 500);
+        checkPageColor(8, cReceipt, 800);
+
+        // Verify exported PDF preserves half-sheet physical dimensions (~396x612 pts = 5.5x8.5 in at 100 DPI)
+        backend.selectPage(1);
+        const QString exportedPdf = imgDir.filePath(QStringLiteral("booklet_out.pdf"));
+        picker.nextSaveFile = exportedPdf;
+        backend.saveDocumentPdfAs();
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy(), 10000);
+        QVERIFY2(backend.errorMessage().isEmpty(), qPrintable(backend.errorMessage()));
+        QVERIFY(QFileInfo::exists(exportedPdf));
+        QCOMPARE(pdfPageCount(exportedPdf), 7);
+        const QSizeF pagePts = pdfPageSizePts(exportedPdf);
+        QVERIFY2(pagePts.width() > 385.0 && pagePts.width() < 410.0 &&
+                 pagePts.height() > 600.0 && pagePts.height() < 625.0,
+                 qPrintable(QStringLiteral("Unexpected PDF size %1x%2 pts").arg(pagePts.width()).arg(pagePts.height())));
+
+        // Atomic single-step Undo / Redo
+        backend.undo();
+        QCOMPARE(backend.documentCount(), 3);
+        QCOMPARE(backend.pageCount(), 6);
+        QCOMPARE(backend.activeDocumentIndex(), 1);
+        QCOMPARE(backend.activeDocPageCount(), 4);
+        QCOMPARE(backend.subject(), QStringLiteral("Auto Policy"));
+
+        backend.redo();
+        QCOMPARE(backend.documentCount(), 3);
+        QCOMPARE(backend.pageCount(), 9);
+        QCOMPARE(backend.activeDocumentIndex(), 1);
+        QCOMPARE(backend.activeDocPageCount(), 7);
+    }
+
+    void bookletUprightOsdMultiSheetFallbackAndOuterCrop()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+
+        auto makeTextSpread = [](int width, int height, const QString &leftTitle, const QString &rightTitle,
+                                 bool topHalfOnly = false) {
+            QImage img(width, height, QImage::Format_RGB32);
+            img.fill(Qt::white);
+            QPainter p(&img);
+            p.setPen(Qt::black);
+            p.setFont(QFont(QStringLiteral("Sans"), width >= 1000 ? 24 : 20));
+            const int rows = topHalfOnly ? 5 : 10;
+            const int rowH = topHalfOnly ? 55 : (height - 140) / rows;
+            for (int r = 0; r < rows; ++r) {
+                p.drawText(30, 75 + r * rowH, QStringLiteral("%1 POLICY TERMS %2").arg(leftTitle).arg(r + 1));
+                p.drawText(width / 2 + 30, 75 + r * rowH, QStringLiteral("%1 CLAUSE SECTION %2").arg(rightTitle).arg(r + 1));
+            }
+            p.end();
+            return img;
+        };
+
+        const bool hasOsd = !Archiver::findExecutable(QStringLiteral("tesseract")).isEmpty() &&
+                            QFileInfo::exists(QStringLiteral("/usr/share/tessdata/osd.traineddata"));
+
+        // 1. Portrait 0-degree upright booklet (short half-letter/A5 booklet standing upright)
+        //    Pure-C++ projection axis detector must identify 0/0 EVEN WITHOUT OSD (allowOsd=false)!
+        const QImage portraitUpright = makeTextSpread(850, 1100, QStringLiteral("COVER"), QStringLiteral("RIGHT"));
+        const QString pPath = dir.filePath(QStringLiteral("portrait_upright.png"));
+        QVERIFY(portraitUpright.save(pPath, "PNG"));
+
+        const BookletDetectionResult axisUprightDet =
+            PageEnhancer::detectBookletOptions(pPath, 0, 0.0, {}, pPath, 0, 0.0, {}, false);
+        QVERIFY(axisUprightDet.isPortraitSource);
+        QVERIFY(axisUprightDet.confidentAxis);
+        QVERIFY(!axisUprightDet.usedOsd);
+        QCOMPARE(axisUprightDet.frontRotation, 0);
+        QCOMPARE(axisUprightDet.backRotation, 0);
+
+        // Sideways Portrait (Landscape 1100x850 text rotated 270/90) with allowOsd=false
+        QTransform rot270;
+        rot270.rotate(270);
+        QTransform rot90;
+        rot90.rotate(90);
+        const QString pSidewaysF = dir.filePath(QStringLiteral("portrait_sideways_f.png"));
+        const QString pSidewaysB = dir.filePath(QStringLiteral("portrait_sideways_b.png"));
+        QVERIFY(makeTextSpread(1100, 850, QStringLiteral("OUTER"), QStringLiteral("COVER")).transformed(rot270).save(pSidewaysF, "PNG"));
+        QVERIFY(makeTextSpread(1100, 850, QStringLiteral("INNER"), QStringLiteral("COVER")).transformed(rot90).save(pSidewaysB, "PNG"));
+        const BookletDetectionResult axisSidewaysDet =
+            PageEnhancer::detectBookletOptions(pSidewaysF, 0, 0.0, {}, pSidewaysB, 0, 0.0, {}, false);
+        QVERIFY(axisSidewaysDet.isPortraitSource);
+        QVERIFY(axisSidewaysDet.confidentAxis);
+        QCOMPARE(axisSidewaysDet.frontRotation, 90);
+        QCOMPARE(axisSidewaysDet.backRotation, 270);
+
+        // 2. Multi-sheet fallback when Sheet 0 cover/back is blank and Sheet 1 has text
+        QImage blankImg(850, 1100, QImage::Format_RGB32);
+        blankImg.fill(Qt::white);
+        const QString blankCover = dir.filePath(QStringLiteral("blank_cover.png"));
+        const QString blankBack = dir.filePath(QStringLiteral("blank_back.png"));
+        QVERIFY(blankImg.save(blankCover, "PNG"));
+        QVERIFY(blankImg.save(blankBack, "PNG"));
+
+        const QString innerFront = dir.filePath(QStringLiteral("inner_f.png"));
+        const QString innerBack = dir.filePath(QStringLiteral("inner_b.png"));
+        QVERIFY(makeTextSpread(850, 1100, QStringLiteral("INNER_A"), QStringLiteral("INNER_B")).save(innerFront, "PNG"));
+        QVERIFY(makeTextSpread(850, 1100, QStringLiteral("INNER_C"), QStringLiteral("INNER_D")).save(innerBack, "PNG"));
+
+        const BookletDetectionResult multiAxisNoOsd = PageEnhancer::detectBookletMultiSheet(
+            {BookletSampleSide{blankCover, 0, 0.0, {}, 100}, BookletSampleSide{innerFront, 0, 0.0, {}, 100}},
+            {BookletSampleSide{blankBack, 0, 0.0, {}, 100}, BookletSampleSide{innerBack, 0, 0.0, {}, 100}},
+            false, false);
+        QVERIFY(multiAxisNoOsd.isPortraitSource);
+        QVERIFY(multiAxisNoOsd.confidentAxis);
+        QCOMPARE(multiAxisNoOsd.frontRotation, 0);
+        QCOMPARE(multiAxisNoOsd.backRotation, 0);
+
+        if (hasOsd) {
+            const BookletDetectionResult uprightDet =
+                PageEnhancer::detectBookletOptions(pPath, 0, 0.0, {}, pPath, 0, 0.0, {}, true);
+            QVERIFY(uprightDet.isPortraitSource);
+            QCOMPARE(uprightDet.frontRotation, 0);
+            QCOMPARE(uprightDet.backRotation, 0);
+
+            // Even with allowOsd=true, low-confidence OSD 180 flip on upright text must be rejected!
+            const BookletDetectionResult multiDet = PageEnhancer::detectBookletMultiSheet(
+                {BookletSampleSide{blankCover, 0, 0.0, {}, 100}, BookletSampleSide{innerFront, 0, 0.0, {}, 100}},
+                {BookletSampleSide{blankBack, 0, 0.0, {}, 100}, BookletSampleSide{innerBack, 0, 0.0, {}, 100}},
+                true, false);
+            QVERIFY(multiDet.isPortraitSource);
+            QVERIFY(multiDet.confidentAxis);
+            QCOMPARE(multiDet.frontRotation, 0);
+            QCOMPARE(multiDet.backRotation, 0);
+        }
+
+        // 3a. Explicit manual-rotation outer border auto-crop (detectBookletOuterCrop)
+        QImage darkSheet(1100, 850, QImage::Format_RGB32);
+        darkSheet.fill(QColor(30, 30, 34));
+        {
+            QPainter p(&darkSheet);
+            p.fillRect(QRect(90, 60, 920, 680), Qt::white);
+            p.setPen(Qt::black);
+            p.setFont(QFont(QStringLiteral("Sans"), 22));
+            for (int r = 0; r < 6; ++r) {
+                p.drawText(130, 130 + r * 80, QStringLiteral("LEFT DARK BORDER TEST %1").arg(r + 1));
+                p.drawText(600, 130 + r * 80, QStringLiteral("RIGHT DARK BORDER TEST %1").arg(r + 1));
+            }
+            p.end();
+        }
+        const QString darkPath = dir.filePath(QStringLiteral("dark_border.png"));
+        QVERIFY(darkSheet.save(darkPath, "PNG"));
+
+        const QRectF darkCrop = PageEnhancer::detectBookletOuterCrop(
+            {BookletSampleSide{darkPath, 0, 0.0, {}, 100}},
+            {BookletSampleSide{darkPath, 0, 0.0, {}, 100}},
+            0, 0);
+        QVERIFY(PageEnhancer::hasCrop(darkCrop));
+        const QImage croppedLeft = PageEnhancer::splitBookletHalfImage(
+            darkSheet, 0, false, 0.5, 0.0, 100, darkCrop);
+        QVERIFY(!croppedLeft.isNull());
+        const QColor topLeftPx = croppedLeft.pixelColor(20, 20);
+        QVERIFY2(topLeftPx.red() > 210 && topLeftPx.green() > 210 && topLeftPx.blue() > 210,
+                 qPrintable(QStringLiteral("Expected white paper corner after outer trim, got rgb(%1,%2,%3)")
+                                .arg(topLeftPx.red()).arg(topLeftPx.green()).arg(topLeftPx.blue())));
+
+        // 3b. Half-height booklet on pure white scanner bed (dead bottom padding removed)
+        const QString halfHeightPath = dir.filePath(QStringLiteral("half_height.png"));
+        QVERIFY(makeTextSpread(1100, 850, QStringLiteral("SMALL"), QStringLiteral("BOOKLET"), true)
+                    .save(halfHeightPath, "PNG"));
+
+        const QRectF padCrop = PageEnhancer::detectBookletOuterCrop(
+            {BookletSampleSide{halfHeightPath, 0, 0.0, {}, 100}},
+            {BookletSampleSide{halfHeightPath, 0, 0.0, {}, 100}},
+            0, 0);
+        QVERIFY(PageEnhancer::hasCrop(padCrop));
+        QVERIFY2(padCrop.height() < 0.72,
+                 qPrintable(QStringLiteral("Expected cropped height < 0.72, got %1").arg(padCrop.height())));
+
+        // 3c. Full-page guard: full-bleed content stays uncropped
+        const QString fullSpreadPath = dir.filePath(QStringLiteral("full_spread.png"));
+        QVERIFY(makeTextSpread(1100, 850, QStringLiteral("FULL"), QStringLiteral("SHEET"), false)
+                    .save(fullSpreadPath, "PNG"));
+
+        const QRectF fullCrop = PageEnhancer::detectBookletOuterCrop(
+            {BookletSampleSide{fullSpreadPath, 0, 0.0, {}, 100}},
+            {BookletSampleSide{fullSpreadPath, 0, 0.0, {}, 100}},
+            0, 0);
+        QVERIFY(!PageEnhancer::hasCrop(fullCrop));
+
+        // 4. Multi-sheet Step-1 preview selection & uncropped Step-1 spread vs cropped Step-2 corners
+        QTemporaryDir cfgDir;
+        QVERIFY(cfgDir.isValid());
+        FakeFilePicker picker;
+        Backend backend(cfgDir.path(), &picker);
+        backend.addPageImagesForTesting({blankCover, blankBack, innerFront, innerBack}, 100);
+        QCOMPARE(backend.pageCount(), 4);
+
+        QVariantMap sheet2Opts = backend.detectBookletDefaults(false);
+        sheet2Opts.insert(QStringLiteral("previewSheetIndex"), 1);
+        sheet2Opts.insert(QStringLiteral("spreadCropRect"), QRectF(0.08, 0.10, 0.84, 0.80));
+        sheet2Opts.insert(QStringLiteral("autoCropBorders"), true);
+
+        const QVariantMap prev2 = backend.bookletPreviewState(sheet2Opts);
+        QVERIFY(prev2.value(QStringLiteral("valid")).toBool());
+        QCOMPARE(prev2.value(QStringLiteral("sheetIndex")).toInt(), 1);
+        QCOMPARE(prev2.value(QStringLiteral("sheetCount")).toInt(), 2);
+        QCOMPARE(prev2.value(QStringLiteral("sheetFrontLeftPage")).toInt(), 6);
+        QCOMPARE(prev2.value(QStringLiteral("sheetFrontRightPage")).toInt(), 3);
+        QCOMPARE(prev2.value(QStringLiteral("sheetBackLeftPage")).toInt(), 4);
+        QCOMPARE(prev2.value(QStringLiteral("sheetBackRightPage")).toInt(), 5);
+        const QString step1FrontUrl = prev2.value(QStringLiteral("sheetFrontUrl")).toString();
+        const QString step1BackUrl = prev2.value(QStringLiteral("sheetBackUrl")).toString();
+        QVERIFY(step1FrontUrl.contains(QStringLiteral("spreadCrop=none")));
+        QVERIFY(step1BackUrl.contains(QStringLiteral("spreadCrop=none")));
+        const QVariantList cornerList = prev2.value(QStringLiteral("cornerPages")).toList();
+        QCOMPARE(cornerList.size(), 4);
+        QVERIFY(!cornerList.first().toMap().value(QStringLiteral("url")).toString().contains(QStringLiteral("spreadCrop=none")));
+
+        // 5. Physical Width x Height (mm) exposed for upright (0 deg) and sideways (90 deg) spreads at 100 DPI
+        QVariantMap rot0Opts = sheet2Opts;
+        rot0Opts.insert(QStringLiteral("frontRotation"), 0);
+        rot0Opts.insert(QStringLiteral("backRotation"), 0);
+        const QVariantMap prevRot0 = backend.bookletPreviewState(rot0Opts);
+        QVERIFY(qAbs(prevRot0.value(QStringLiteral("sheetFrontWidthMm")).toDouble() - 215.9) < 0.5);
+        QVERIFY(qAbs(prevRot0.value(QStringLiteral("sheetFrontHeightMm")).toDouble() - 279.4) < 0.5);
+        QVERIFY(qAbs(prevRot0.value(QStringLiteral("sheetBackWidthMm")).toDouble() - 215.9) < 0.5);
+        QVERIFY(qAbs(prevRot0.value(QStringLiteral("sheetBackHeightMm")).toDouble() - 279.4) < 0.5);
+
+        QVariantMap rot90Opts = sheet2Opts;
+        rot90Opts.insert(QStringLiteral("frontRotation"), 90);
+        const QVariantMap prevRot90 = backend.bookletPreviewState(rot90Opts);
+        QVERIFY(qAbs(prevRot90.value(QStringLiteral("sheetFrontWidthMm")).toDouble() - 279.4) < 0.5);
+        QCOMPARE(qAbs(prevRot90.value(QStringLiteral("sheetFrontHeightMm")).toDouble() - 215.9) < 0.5, true);
+    }
+
+    void testBookletSizePresets()
+    {
+        const QList<BookletSizePreset> presets = PageEnhancer::standardBookletPresets();
+        QCOMPARE(presets.size(), 7);
+
+        const QStringList expectedKeys = {
+            QStringLiteral("half_letter"),
+            QStringLiteral("a5_booklet"),
+            QStringLiteral("us_slim_mailer"),
+            QStringLiteral("dl_booklet"),
+            QStringLiteral("quarter_letter"),
+            QStringLiteral("a6_pocket"),
+            QStringLiteral("b6_booklet"),
+        };
+        QSet<QString> seenKeys;
+        for (int i = 0; i < presets.size(); ++i) {
+            const BookletSizePreset &p = presets.at(i);
+            QCOMPARE(p.key, expectedKeys.at(i));
+            QVERIFY(!seenKeys.contains(p.key));
+            seenKeys.insert(p.key);
+            QVERIFY(!p.name.trimmed().isEmpty());
+            QVERIFY(!p.standard.trimmed().isEmpty());
+            QVERIFY(p.pageWidthMm > 50.0);
+            QVERIFY(p.pageHeightMm > 50.0);
+            QVERIFY(qAbs(p.spreadWidthMm() - p.pageWidthMm * 2.0) < 0.001);
+            QVERIFY(qAbs(p.spreadHeightMm() - p.pageHeightMm) < 0.001);
+        }
+
+        const BookletSizePreset halfLetter = PageEnhancer::findBookletPreset(QStringLiteral("half_letter"));
+        QCOMPARE(halfLetter.key, QStringLiteral("half_letter"));
+        QVERIFY(qAbs(halfLetter.pageWidthMm - 139.7) < 0.05);
+        QVERIFY(qAbs(halfLetter.pageHeightMm - 215.9) < 0.05);
+        QVERIFY(qAbs(halfLetter.spreadWidthMm() - 279.4) < 0.05);
+        QVERIFY(qAbs(halfLetter.spreadHeightMm() - 215.9) < 0.05);
+
+        const BookletSizePreset slim = PageEnhancer::findBookletPreset(QStringLiteral(" US-SLIM-MAILER "));
+        QCOMPARE(slim.key, QStringLiteral("us_slim_mailer"));
+        QVERIFY(qAbs(slim.pageWidthMm - 98.425) < 0.05);
+        QVERIFY(qAbs(slim.pageHeightMm - 215.9) < 0.05);
+        QVERIFY(qAbs(slim.spreadWidthMm() - 196.85) < 0.05);
+        QVERIFY(qAbs(slim.spreadHeightMm() - 215.9) < 0.05);
+
+        const BookletSizePreset a5 = PageEnhancer::findBookletPreset(QStringLiteral("a5_booklet"));
+        QCOMPARE(a5.key, QStringLiteral("a5_booklet"));
+        QVERIFY(qAbs(a5.pageWidthMm - 148.0) < 0.05);
+        QVERIFY(qAbs(a5.pageHeightMm - 210.0) < 0.05);
+        QVERIFY(qAbs(a5.spreadWidthMm() - 296.0) < 0.05);
+
+        const BookletSizePreset dl = PageEnhancer::findBookletPreset(QStringLiteral("dl-booklet"));
+        QCOMPARE(dl.key, QStringLiteral("dl_booklet"));
+        QVERIFY(qAbs(dl.pageWidthMm - 99.0) < 0.05);
+        QVERIFY(qAbs(dl.pageHeightMm - 210.0) < 0.05);
+
+        const BookletSizePreset quarter = PageEnhancer::findBookletPreset(QStringLiteral("quarter_letter"));
+        QCOMPARE(quarter.key, QStringLiteral("quarter_letter"));
+        QVERIFY(qAbs(quarter.pageWidthMm - 107.95) < 0.05);
+        QVERIFY(qAbs(quarter.pageHeightMm - 139.7) < 0.05);
+
+        const BookletSizePreset a6 = PageEnhancer::findBookletPreset(QStringLiteral("a6_pocket"));
+        QCOMPARE(a6.key, QStringLiteral("a6_pocket"));
+        QVERIFY(qAbs(a6.pageWidthMm - 105.0) < 0.05);
+        QVERIFY(qAbs(a6.pageHeightMm - 148.0) < 0.05);
+
+        const BookletSizePreset b6 = PageEnhancer::findBookletPreset(QStringLiteral("b6_booklet"));
+        QCOMPARE(b6.key, QStringLiteral("b6_booklet"));
+        QVERIFY(qAbs(b6.pageWidthMm - 125.0) < 0.05);
+        QVERIFY(qAbs(b6.pageHeightMm - 176.0) < 0.05);
+
+        QVERIFY(PageEnhancer::findBookletPreset(QStringLiteral("nonexistent")).key.isEmpty());
+
+        QTemporaryDir cfgDir;
+        QVERIFY(cfgDir.isValid());
+        FakeFilePicker picker;
+        Backend backend(cfgDir.path(), &picker);
+        const QVariantList qmlPresets = backend.bookletSizePresets();
+        QCOMPARE(qmlPresets.size(), 7);
+        for (int i = 0; i < qmlPresets.size(); ++i) {
+            const QVariantMap m = qmlPresets.at(i).toMap();
+            QCOMPARE(m.value(QStringLiteral("key")).toString(), expectedKeys.at(i));
+            QVERIFY(!m.value(QStringLiteral("name")).toString().isEmpty());
+            QVERIFY(!m.value(QStringLiteral("standard")).toString().isEmpty());
+            QVERIFY(m.value(QStringLiteral("pageWidthMm")).toDouble() > 50.0);
+            QVERIFY(m.value(QStringLiteral("pageHeightMm")).toDouble() > 50.0);
+            QVERIFY(qAbs(m.value(QStringLiteral("spreadWidthMm")).toDouble() -
+                         m.value(QStringLiteral("pageWidthMm")).toDouble() * 2.0) < 0.001);
+            QVERIFY(qAbs(m.value(QStringLiteral("spreadHeightMm")).toDouble() -
+                         m.value(QStringLiteral("pageHeightMm")).toDouble()) < 0.001);
+        }
+    }
+
+    void scopedDuplexAndBookletStateMachine()
+    {
+        QTemporaryDir cfgDir;
+        QTemporaryDir imgDir;
+        QVERIFY(cfgDir.isValid() && imgDir.isValid());
+
+        FakeFilePicker picker;
+        Backend backend(cfgDir.path(), &picker);
+        backend.saveSettings(imgDir.filePath(QStringLiteral("archive")), QString(),
+                             QStringLiteral("{date}_{subject}"), false, QStringLiteral("eng"), false,
+                             QStringLiteral("auto"), {}, {}, {}, false);
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy(), 5000);
+        backend.setReverseBackOrder(true);
+        backend.setAutoDeskew(false);
+        backend.setSkipBlankPages(false);
+
+        const QString d1p1 = createSampleImage(imgDir.filePath(QStringLiteral("d1_p1.png")), QStringLiteral("Doc1 P1"));
+        const QString d1p2 = createSampleImage(imgDir.filePath(QStringLiteral("d1_p2.png")), QStringLiteral("Doc1 P2"));
+        const QString f1 = createSampleImage(imgDir.filePath(QStringLiteral("f1.png")), QStringLiteral("Front 1"));
+        const QString f2 = createSampleImage(imgDir.filePath(QStringLiteral("f2.png")), QStringLiteral("Front 2"));
+        const QString b2 = createSampleImage(imgDir.filePath(QStringLiteral("b2.png")), QStringLiteral("Back 2"));
+        const QString b1 = createSampleImage(imgDir.filePath(QStringLiteral("b1.png")), QStringLiteral("Back 1"));
+        const QString bPartial = createSampleImage(imgDir.filePath(QStringLiteral("b_partial.png")), QStringLiteral("Partial"));
+
+        backend.addPageImagesForTesting({d1p1, d1p2}, 300);
+        const int d1Id0 = backend.pagesModel().at(0).toMap().value(QStringLiteral("id")).toInt();
+        const int d1Id1 = backend.pagesModel().at(1).toMap().value(QStringLiteral("id")).toInt();
+        backend.selectPage(0);
+        backend.setSubject(QStringLiteral("Existing Doc"));
+        QCOMPARE(backend.documentCount(), 1);
+        QCOMPARE(backend.pageCount(), 2);
+
+        // Pass 1: 2-pass booklet fronts on a non-empty workspace -> auto-split into Doc 2
+        backend.setScanPassStateForTesting(true, true, false);
+        backend.simulateScannerPageForTesting(f1, 300, false);
+        backend.simulateScannerPageForTesting(f2, 300, false);
+        backend.simulateScannerCompletedForTesting({f1, f2});
+
+        QCOMPARE(backend.pageCount(), 4);
+        QCOMPARE(backend.documentCount(), 2);
+        QCOMPARE(backend.awaitingBackSides(), true);
+        QCOMPARE(backend.bookletScanActive(), true);
+        QCOMPARE(backend.duplexFrontCount(), 2);
+        QCOMPARE(backend.pagesModel().at(2).toMap().value(QStringLiteral("startsNewDoc")).toBool(), true);
+        backend.selectPage(0);
+        QCOMPARE(backend.subject(), QStringLiteral("Existing Doc"));
+
+        // combineSides() must be blocked while awaiting back sides
+        const int idBeforeCombine2 = backend.pagesModel().at(2).toMap().value(QStringLiteral("id")).toInt();
+        const int idBeforeCombine3 = backend.pagesModel().at(3).toMap().value(QStringLiteral("id")).toInt();
+        backend.combineSides();
+        QCOMPARE(backend.pagesModel().at(2).toMap().value(QStringLiteral("id")).toInt(), idBeforeCombine2);
+        QCOMPARE(backend.pagesModel().at(3).toMap().value(QStringLiteral("id")).toInt(), idBeforeCombine3);
+
+        // Delete & Undo reconcile duplexFrontCount while awaitingBackSides
+        backend.deletePage(3);
+        QCOMPARE(backend.pageCount(), 3);
+        QCOMPARE(backend.awaitingBackSides(), true);
+        QCOMPARE(backend.duplexFrontCount(), 1);
+        backend.undo();
+        QCOMPARE(backend.pageCount(), 4);
+        QCOMPARE(backend.awaitingBackSides(), true);
+        QCOMPARE(backend.duplexFrontCount(), 2);
+
+        // Pass 2 FAIL with 1 partial streamed back page -> rollback partial, keep wait state
+        backend.setScanPassStateForTesting(true, false, true);
+        backend.simulateScannerPageForTesting(bPartial, 300, false);
+        QCOMPARE(backend.pageCount(), 5);
+        backend.simulateScannerFailedForTesting(QStringLiteral("Feeder jam"));
+        QCOMPARE(backend.pageCount(), 4);
+        QCOMPARE(backend.awaitingBackSides(), true);
+        QCOMPARE(backend.bookletScanActive(), true);
+        QVERIFY(!backend.errorMessage().isEmpty());
+
+        // Pass 2 CANCEL with 1 partial streamed back page -> rollback partial, keep wait state
+        backend.setScanPassStateForTesting(true, false, true);
+        backend.simulateScannerPageForTesting(bPartial, 300, false);
+        QCOMPARE(backend.pageCount(), 5);
+        backend.simulateScannerCancelledForTesting();
+        QCOMPARE(backend.pageCount(), 4);
+        QCOMPARE(backend.awaitingBackSides(), true);
+        QCOMPARE(backend.bookletScanActive(), true);
+        QVERIFY(backend.statusMessage().contains(QStringLiteral("Scan Backs"), Qt::CaseInsensitive));
+
+        // Pass 2 completes with 0 back pages -> keep wait state & show retry error
+        backend.setScanPassStateForTesting(true, false, true);
+        backend.simulateScannerCompletedForTesting({});
+        QCOMPARE(backend.pageCount(), 4);
+        QCOMPARE(backend.awaitingBackSides(), true);
+        QCOMPARE(backend.bookletScanActive(), true);
+        QVERIFY(!backend.errorMessage().isEmpty());
+
+        // Pass 2 succeeds with 2 backs (reversed [b2, b1]) -> interleave ONLY Doc 2
+        QSignalSpy readySpy(&backend, &Backend::bookletScanReady);
+        backend.setScanPassStateForTesting(true, false, true);
+        backend.simulateScannerPageForTesting(b2, 300, false);
+        const int b2Id = backend.pagesModel().at(4).toMap().value(QStringLiteral("id")).toInt();
+        backend.simulateScannerPageForTesting(b1, 300, false);
+        const int b1Id = backend.pagesModel().at(5).toMap().value(QStringLiteral("id")).toInt();
+        backend.simulateScannerCompletedForTesting({b2, b1});
+        QTRY_VERIFY_WITH_TIMEOUT(readySpy.count() == 1, 5000);
+
+        QCOMPARE(backend.pageCount(), 6);
+        QCOMPARE(backend.documentCount(), 2);
+        QCOMPARE(backend.awaitingBackSides(), false);
+        QCOMPARE(backend.bookletScanActive(), false);
+        backend.selectPage(0);
+        QCOMPARE(backend.subject(), QStringLiteral("Existing Doc"));
+        const QVariantList rows = backend.pagesModel();
+        QCOMPARE(rows.at(0).toMap().value(QStringLiteral("id")).toInt(), d1Id0);
+        QCOMPARE(rows.at(1).toMap().value(QStringLiteral("id")).toInt(), d1Id1);
+        QCOMPARE(rows.at(1).toMap().value(QStringLiteral("startsNewDoc")).toBool(), false);
+        QCOMPARE(rows.at(2).toMap().value(QStringLiteral("startsNewDoc")).toBool(), true);
+        QCOMPARE(rows.at(2).toMap().value(QStringLiteral("id")).toInt(), idBeforeCombine2);
+        QCOMPARE(rows.at(3).toMap().value(QStringLiteral("id")).toInt(), b1Id);
+        QCOMPARE(rows.at(4).toMap().value(QStringLiteral("id")).toInt(), idBeforeCombine3);
+        QCOMPARE(rows.at(5).toMap().value(QStringLiteral("id")).toInt(), b2Id);
+
+        // Deleting all pages when bookletScanActive is true clears activeBookletScan (ResetDuplexIfEmpty)
+        backend.clearDocument();
+        backend.setScanPassStateForTesting(true, true, false);
+        backend.simulateScannerPageForTesting(f1, 300, false);
+        backend.simulateScannerCompletedForTesting({f1});
+        QCOMPARE(backend.bookletScanActive(), true);
+        QCOMPARE(backend.awaitingBackSides(), true);
+        backend.deletePage(0);
+        QCOMPARE(backend.pageCount(), 0);
+        QCOMPARE(backend.awaitingBackSides(), false);
+        QCOMPARE(backend.bookletScanActive(), false);
+    }
+
+    void atomicOverwriteSafety()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+
+        const QString src1 = dir.filePath(QStringLiteral("src1.bin"));
+        const QString src2 = dir.filePath(QStringLiteral("src2.bin"));
+        const QString dst = dir.filePath(QStringLiteral("dst.pdf"));
+        write(src1, QByteArrayLiteral("new-atomic-payload-001"));
+        write(src2, QByteArrayLiteral("new-symlink-payload-002"));
+        write(dst, QByteArrayLiteral("original-content"));
+
+        QFile dstFile(dst);
+        const QFileDevice::Permissions customPerms =
+            QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ReadGroup;
+        QVERIFY(dstFile.setPermissions(customPerms));
+
+        QString err;
+        QVERIFY2(Archiver::copyFileAtomically(src1, dst, true, &err), qPrintable(err));
+        QFile checkDst(dst);
+        QVERIFY(checkDst.open(QIODevice::ReadOnly));
+        QCOMPARE(checkDst.readAll(), QByteArrayLiteral("new-atomic-payload-001"));
+        checkDst.close();
+        QCOMPARE(QFileInfo(dst).permissions() & (QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ReadGroup | QFileDevice::WriteOther),
+                 customPerms);
+
+        // Overwrite via symlink: must preserve symlink node and update symlink target atomically
+        const QString realTarget = dir.filePath(QStringLiteral("real_target.pdf"));
+        const QString linkPath = dir.filePath(QStringLiteral("link_to_target.pdf"));
+        write(realTarget, QByteArrayLiteral("old-target-content"));
+        QVERIFY(QFile::link(realTarget, linkPath));
+
+        err.clear();
+        QVERIFY2(Archiver::copyFileAtomically(src2, linkPath, true, &err), qPrintable(err));
+        QVERIFY(QFileInfo(linkPath).isSymLink());
+        QCOMPARE(QFileInfo(linkPath).symLinkTarget(), QFileInfo(realTarget).canonicalFilePath());
+        QFile checkTarget(realTarget);
+        QVERIFY(checkTarget.open(QIODevice::ReadOnly));
+        QCOMPARE(checkTarget.readAll(), QByteArrayLiteral("new-symlink-payload-002"));
+        checkTarget.close();
+
+        // Failed copy (missing source) must leave existing destination completely intact
+        err.clear();
+        QCOMPARE(Archiver::copyFileAtomically(dir.filePath(QStringLiteral("missing.bin")), dst, true, &err), false);
+        QVERIFY(!err.isEmpty());
+        QFile checkIntact(dst);
+        QVERIFY(checkIntact.open(QIODevice::ReadOnly));
+        QCOMPARE(checkIntact.readAll(), QByteArrayLiteral("new-atomic-payload-001"));
+    }
+
+    void workspaceMovePageMultiDocIntegrity()
+    {
+        QTemporaryDir imgDir;
+        QVERIFY(imgDir.isValid());
+        const QString p0 = createSampleImage(imgDir.filePath(QStringLiteral("p0.png")), QStringLiteral("P0"));
+        const QString p1 = createSampleImage(imgDir.filePath(QStringLiteral("p1.png")), QStringLiteral("P1"));
+        const QString p2 = createSampleImage(imgDir.filePath(QStringLiteral("p2.png")), QStringLiteral("P2"));
+        const QString p3 = createSampleImage(imgDir.filePath(QStringLiteral("p3.png")), QStringLiteral("P3"));
+
+        Workspace ws;
+        ws.appendImagePaths({p0, p1, p2, p3}, 300, {}, {});
+        QCOMPARE(ws.pageCount(), 4);
+        QVERIFY(ws.toggleSplitAtPage(2));
+        QCOMPARE(ws.documentCount(), 2);
+
+        const int id0 = ws.pages().at(0).id;
+        const int id1 = ws.pages().at(1).id;
+        const int id2 = ws.pages().at(2).id;
+        const int id3 = ws.pages().at(3).id;
+
+        ws.setSelectedPageIndex(0);
+        ws.activeDocMeta().title = QStringLiteral("Doc A");
+        ws.setSelectedPageIndex(2);
+        ws.activeDocMeta().title = QStringLiteral("Doc B");
+
+        // Move Doc 1 anchor (idx 2 -> idx 3): sibling id3 becomes anchor keeping "Doc B"
+        QVERIFY(ws.movePage(2, 3));
+        QCOMPARE(ws.documentCount(), 2);
+        QCOMPARE(ws.pages().at(0).id, id0);
+        QCOMPARE(ws.pages().at(1).id, id1);
+        QCOMPARE(ws.pages().at(2).id, id3);
+        QCOMPARE(ws.pages().at(3).id, id2);
+        QCOMPARE(ws.pages().at(2).startsNewDoc, true);
+        QCOMPARE(ws.metaForAnchor(id0).title, QStringLiteral("Doc A"));
+        QCOMPARE(ws.metaForAnchor(id3).title, QStringLiteral("Doc B"));
+
+        // Promote sibling back to front of Doc 1 (idx 3 -> idx 2): id2 becomes anchor again with "Doc B"
+        QVERIFY(ws.movePage(3, 2));
+        QCOMPARE(ws.documentCount(), 2);
+        QCOMPARE(ws.pages().at(2).id, id2);
+        QCOMPARE(ws.pages().at(3).id, id3);
+        QCOMPARE(ws.pages().at(2).startsNewDoc, true);
+        QCOMPARE(ws.metaForAnchor(id2).title, QStringLiteral("Doc B"));
+
+        // Move Doc 1 anchor across boundary to idx 0: Doc 0 -> [id2, id0, id1], Doc 1 -> [id3]
+        QVERIFY(ws.movePage(2, 0));
+        QCOMPARE(ws.documentCount(), 2);
+        QCOMPARE(ws.pages().at(0).id, id2);
+        QCOMPARE(ws.pages().at(1).id, id0);
+        QCOMPARE(ws.pages().at(2).id, id1);
+        QCOMPARE(ws.pages().at(3).id, id3);
+        QCOMPARE(ws.pages().at(3).startsNewDoc, true);
+        QCOMPARE(ws.metaForAnchor(id2).title, QStringLiteral("Doc A"));
+        QCOMPARE(ws.metaForAnchor(id3).title, QStringLiteral("Doc B"));
+
+        QVERIFY(ws.undo());
+        QCOMPARE(ws.documentCount(), 2);
+        QCOMPARE(ws.pages().at(0).id, id0);
+        QCOMPARE(ws.pages().at(2).id, id2);
+        QCOMPARE(ws.pages().at(2).startsNewDoc, true);
+        QCOMPARE(ws.metaForAnchor(id0).title, QStringLiteral("Doc A"));
+        QCOMPARE(ws.metaForAnchor(id2).title, QStringLiteral("Doc B"));
+
+        QVERIFY(ws.redo());
+        QCOMPARE(ws.documentCount(), 2);
+        QCOMPARE(ws.pages().at(0).id, id2);
+        QCOMPARE(ws.pages().at(3).id, id3);
+        QCOMPARE(ws.pages().at(3).startsNewDoc, true);
+
+        // Standalone Doc 0 [P0 | P1, P2] movePage(0, 1) -> [P1 | P0, P2], 2 docs preserved
+        Workspace ws2;
+        ws2.appendImagePaths({p0, p1, p2}, 300, {}, {});
+        QVERIFY(ws2.toggleSplitAtPage(1));
+        QCOMPARE(ws2.documentCount(), 2);
+        const int a0 = ws2.pages().at(0).id;
+        const int a1 = ws2.pages().at(1).id;
+        const int a2 = ws2.pages().at(2).id;
+        ws2.setSelectedPageIndex(0);
+        ws2.activeDocMeta().title = QStringLiteral("Single A");
+        ws2.setSelectedPageIndex(1);
+        ws2.activeDocMeta().title = QStringLiteral("Pair B");
+
+        QVERIFY(ws2.movePage(0, 1));
+        QCOMPARE(ws2.documentCount(), 2);
+        QCOMPARE(ws2.pages().at(0).id, a1);
+        QCOMPARE(ws2.pages().at(1).id, a0);
+        QCOMPARE(ws2.pages().at(2).id, a2);
+        QCOMPARE(ws2.pages().at(1).startsNewDoc, true);
+        QCOMPARE(ws2.metaForAnchor(a1).title, QStringLiteral("Pair B"));
+        QCOMPARE(ws2.metaForAnchor(a0).title, QStringLiteral("Single A"));
+    }
+
+    void bookletBackCropMirrorAndUnpairedSampling()
+    {
+        QCOMPARE(PageEnhancer::shouldMirrorBookletBackCrop(90, 270), true);
+        QCOMPARE(PageEnhancer::shouldMirrorBookletBackCrop(270, 90), true);
+        QCOMPARE(PageEnhancer::shouldMirrorBookletBackCrop(0, 180), true);
+        QCOMPARE(PageEnhancer::shouldMirrorBookletBackCrop(180, 0), true);
+        QCOMPARE(PageEnhancer::shouldMirrorBookletBackCrop(90, 90), false);
+        QCOMPARE(PageEnhancer::shouldMirrorBookletBackCrop(0, 0), false);
+        QCOMPARE(PageEnhancer::shouldMirrorBookletBackCrop(90, 0), false);
+
+        BookletOptions opts90_270;
+        opts90_270.frontRotation = 90;
+        opts90_270.backRotation = 270;
+        opts90_270.splitRatio = 0.45;
+        opts90_270.spreadCropRect = QRectF(0.30, 0.05, 0.65, 0.90);
+        const QList<BookletHalfSpec> planMirrored = PageEnhancer::computeBookletPlan(2, opts90_270);
+        QCOMPARE(planMirrored.size(), 4);
+        for (const BookletHalfSpec &spec : planMirrored) {
+            if (spec.isBackSide) {
+                QVERIFY(qAbs(spec.spreadCropRect.x() - 0.05) < 1e-6);
+                QVERIFY(qAbs(spec.spreadCropRect.width() - 0.65) < 1e-6);
+                QVERIFY(qAbs(spec.splitRatio - 0.55) < 1e-6);
+            } else {
+                QVERIFY(qAbs(spec.spreadCropRect.x() - 0.30) < 1e-6);
+                QVERIFY(qAbs(spec.splitRatio - 0.45) < 1e-6);
+            }
+        }
+
+        BookletOptions opts90_90 = opts90_270;
+        opts90_90.backRotation = 90;
+        const QList<BookletHalfSpec> planUnmirrored = PageEnhancer::computeBookletPlan(2, opts90_90);
+        QCOMPARE(planUnmirrored.size(), 4);
+        for (const BookletHalfSpec &spec : planUnmirrored) {
+            QVERIFY(qAbs(spec.spreadCropRect.x() - 0.30) < 1e-6);
+            QVERIFY(qAbs(spec.spreadCropRect.width() - 0.65) < 1e-6);
+            if (spec.isBackSide)
+                QVERIFY(qAbs(spec.splitRatio - 0.55) < 1e-6);
+            else
+                QVERIFY(qAbs(spec.splitRatio - 0.45) < 1e-6);
+        }
+
+        // Right-anchored spread on white bed where BOTH Front and Back need 90 CW:
+        // upright has dark content in [420..1080] -> rotated by 270 so +90 CW restores upright.
+        QTemporaryDir dir;
+        QTemporaryDir cfgDir1;
+        QTemporaryDir cfgDir2;
+        QVERIFY(dir.isValid() && cfgDir1.isValid() && cfgDir2.isValid());
+
+        auto makeRightAnchoredSpread = [&](const QString &fileName, const QString &tag) {
+            QImage img(1100, 850, QImage::Format_RGB32);
+            img.fill(Qt::white);
+            QPainter p(&img);
+            p.setPen(Qt::black);
+            p.setFont(QFont(QStringLiteral("Sans"), 22));
+            for (int r = 0; r < 8; ++r) {
+                p.drawText(430, 100 + r * 85, QStringLiteral("%1 RIGHT SPREAD CONTENT %2").arg(tag).arg(r + 1));
+            }
+            p.end();
+            QTransform tr;
+            tr.rotate(270);
+            const QString out = dir.filePath(fileName);
+            QFile::remove(out);
+            const bool saved = img.transformed(tr).save(out, "PNG");
+            return saved ? out : QString();
+        };
+
+        const QString f0 = makeRightAnchoredSpread(QStringLiteral("ra_f0.png"), QStringLiteral("F0"));
+        const QString b0 = makeRightAnchoredSpread(QStringLiteral("ra_b0.png"), QStringLiteral("B0"));
+        const QString f1 = makeRightAnchoredSpread(QStringLiteral("ra_f1.png"), QStringLiteral("F1"));
+        const QString b1 = makeRightAnchoredSpread(QStringLiteral("ra_b1.png"), QStringLiteral("B1"));
+        QVERIFY(!f0.isEmpty() && !b0.isEmpty() && !f1.isEmpty() && !b1.isEmpty());
+
+        const QRectF rightCrop90_90 = PageEnhancer::detectBookletOuterCrop(
+            {BookletSampleSide{f0, 0, 0.0, {}, 100}},
+            {BookletSampleSide{b0, 0, 0.0, {}, 100}},
+            90, 90);
+        QVERIFY(PageEnhancer::hasCrop(rightCrop90_90));
+        QVERIFY2(rightCrop90_90.left() > 0.25,
+                 qPrintable(QStringLiteral("Expected right-anchored crop left > 0.25, got %1").arg(rightCrop90_90.left())));
+
+        // Verify Backend::requestBookletAutoCrop with unpaired simplex ordering (duplex=false, swapFrontBack=true)
+        // [b1, b0, f0, f1] -> Front pass indices [2,3], Back pass indices [1,0] (when reverseBackPass=true)
+        FakeFilePicker picker;
+        Backend backendA(cfgDir1.path(), &picker);
+        backendA.addPageImagesForTesting({b1, b0, f0, f1}, 100);
+        QVariantMap cropOpts;
+        cropOpts.insert(QStringLiteral("duplex"), false);
+        cropOpts.insert(QStringLiteral("reverseBackPass"), true);
+        cropOpts.insert(QStringLiteral("swapFrontBack"), true);
+        cropOpts.insert(QStringLiteral("outerFirst"), true);
+
+        QSignalSpy cropSpy(&backendA, &Backend::bookletOuterCropDetected);
+        backendA.requestBookletAutoCrop(90, 90, cropOpts);
+        QTRY_VERIFY_WITH_TIMEOUT(cropSpy.count() == 1, 5000);
+        QVERIFY(cropSpy.at(0).at(1).toBool());
+        const QRectF detRect = cropSpy.at(0).at(0).toRectF();
+        QVERIFY2(detRect.left() > 0.25,
+                 qPrintable(QStringLiteral("Expected requestBookletAutoCrop left > 0.25, got %1").arg(detRect.left())));
+
+        // Distinct equal-length documents yield distinct activeDocFingerprint values
+        Backend backendB(cfgDir2.path(), &picker);
+        backendB.addPageImagesForTesting({f0, b0, f1, b1}, 100);
+        const QString fpA = backendA.activeDocFingerprint();
+        backendA.addPageImagesForTesting({f0, b0, f1, b1}, 100);
+        backendA.toggleSplitAtPage(4);
+        backendA.selectPage(0);
+        const QString fpDoc0 = backendA.activeDocFingerprint();
+        backendA.selectPage(4);
+        const QString fpDoc1 = backendA.activeDocFingerprint();
+        QVERIFY(!fpA.isEmpty() && !fpDoc0.isEmpty() && !fpDoc1.isEmpty());
+        QCOMPARE(fpDoc0, fpA);
+        QVERIFY(fpDoc0 != fpDoc1);
+        QVERIFY(!backendB.activeDocFingerprint().isEmpty());
+    }
+
+    void editableSourcePdfUnbindOnDeleteAllSourcePages()
+    {
+        QTemporaryDir cfgDir;
+        QTemporaryDir workDir;
+        QVERIFY(cfgDir.isValid() && workDir.isValid());
+
+        const QString srcPdf = createVectorPdf(workDir.filePath(QStringLiteral("editable_source.pdf")),
+                                               {QStringLiteral("Page One Text"), QStringLiteral("Page Two Text")});
+        QVERIFY(QFileInfo::exists(srcPdf));
+        const QString extraImg = createSampleImage(workDir.filePath(QStringLiteral("extra.png")), QStringLiteral("Extra"));
+
+        FakeFilePicker picker;
+        Backend backend(cfgDir.path(), &picker);
+        backend.setAutoDeskew(false);
+        backend.setSkipBlankPages(false);
+
+        backend.importLocalFiles({srcPdf});
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy(), 10000);
+        QCOMPARE(backend.pageCount(), 2);
+        QVERIFY(backend.canOverwriteSourcePdf());
+
+        // Appending a scanned/imported image preserves editableSourcePdf link
+        backend.addPageImagesForTesting({extraImg}, 300);
+        QCOMPARE(backend.pageCount(), 3);
+        QVERIFY(backend.canOverwriteSourcePdf());
+
+        // Deleting all pages originating from the PDF unbinds editableSourcePdf
+        backend.deletePage(0);
+        QVERIFY(backend.canOverwriteSourcePdf()); // one PDF page still remains
+        backend.deletePage(0);
+        QCOMPARE(backend.pageCount(), 1);
+        QCOMPARE(backend.canOverwriteSourcePdf(), false);
+
+        // Undo restores the deleted PDF page AND re-binds editableSourcePdf
+        backend.undo();
+        QCOMPARE(backend.pageCount(), 2);
+        QCOMPARE(backend.canOverwriteSourcePdf(), true);
+    }
+
+    void partialPreOcrBatchesMissingPagesInOrder()
+    {
+        if (Archiver::findExecutable(QStringLiteral("ocrmypdf")).isEmpty() ||
+            Archiver::findExecutable(QStringLiteral("qpdf")).isEmpty()) {
+            QSKIP("ocrmypdf and qpdf are required for partial pre-OCR batching verification.");
+        }
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+
+        auto makeClearTextPage = [&](const QString &fileName, const QString &headline) {
+            QImage img(1000, 360, QImage::Format_RGB32);
+            img.fill(Qt::white);
+            QPainter p(&img);
+            p.setPen(Qt::black);
+            p.setFont(QFont(QStringLiteral("Sans"), 28, QFont::Bold));
+            p.drawText(60, 140, headline);
+            p.drawText(60, 230, QStringLiteral("DOCUMENT VERIFICATION LINE %1").arg(headline));
+            p.end();
+            const QString out = dir.filePath(fileName);
+            return img.save(out, "PNG") ? out : QString();
+        };
+
+        const QString img1 = makeClearTextPage(QStringLiteral("p1.png"), QStringLiteral("CACHED ONE"));
+        const QString img2 = makeClearTextPage(QStringLiteral("p2.png"), QStringLiteral("MISSING TWO"));
+        const QString img3 = makeClearTextPage(QStringLiteral("p3.png"), QStringLiteral("CACHED THREE"));
+        const QString img4 = makeClearTextPage(QStringLiteral("p4.png"), QStringLiteral("MISSING FOUR"));
+        QVERIFY(!img1.isEmpty() && !img2.isEmpty() && !img3.isEmpty() && !img4.isEmpty());
+
+        PageItem item1;
+        item1.id = 201;
+        item1.imagePath = img1;
+        item1.dpi = 150;
+        item1.enhanceMode = QStringLiteral("none");
+        item1.autoDeskewChecked = false;
+
+        PageItem item2;
+        item2.id = 202;
+        item2.imagePath = img2;
+        item2.dpi = 150;
+        item2.enhanceMode = QStringLiteral("none");
+        item2.autoDeskewChecked = false;
+
+        PageItem item3;
+        item3.id = 203;
+        item3.imagePath = img3;
+        item3.dpi = 150;
+        item3.enhanceMode = QStringLiteral("none");
+        item3.autoDeskewChecked = true;
+
+        PageItem item4;
+        item4.id = 204;
+        item4.imagePath = img4;
+        item4.dpi = 150;
+        item4.enhanceMode = QStringLiteral("none");
+        item4.autoDeskewChecked = true;
+
+        OcrOptions baseOpts;
+        baseOpts.language = QStringLiteral("eng");
+        baseOpts.autoRotate = false;
+        baseOpts.deskew = true;
+        baseOpts.cleanMode = QStringLiteral("off");
+        baseOpts.optimizeLevel = 0;
+
+        OcrOptions cached3Opts = baseOpts;
+        cached3Opts.deskew = false;
+
+        const QString cached1Pdf = dir.filePath(QStringLiteral("cached1.pdf"));
+        const QString cached3Pdf = dir.filePath(QStringLiteral("cached3.pdf"));
+        QString err;
+        QVERIFY2(Archiver::assemblePdf({item1}, cached1Pdf, &err), qPrintable(err));
+        QVERIFY2(Archiver::assemblePdf({item3}, cached3Pdf, &err), qPrintable(err));
+
+        QHash<QString, QString> cache;
+        cache.insert(Archiver::preOcrCacheKey(item1, baseOpts), cached1Pdf);
+        cache.insert(Archiver::preOcrCacheKey(item3, cached3Opts), cached3Pdf);
+
+        QString outPdf;
+        bool owned = false;
+        QStringList progressMsgs;
+        QVERIFY2(Archiver::buildDocumentPdf({item1, item2, item3, item4}, QString(), true,
+                                            baseOpts, cache, dir.path(), QStringLiteral("batch_partial"),
+                                            [&](const QString &msg) { progressMsgs.append(msg); },
+                                            &outPdf, &owned, &err),
+                 qPrintable(err));
+        QVERIFY(owned);
+        QCOMPARE(pdfPageCount(outPdf), 4);
+        QVERIFY(progressMsgs.contains(QStringLiteral("Running OCR (2 pages)...")));
+        QVERIFY(progressMsgs.contains(QStringLiteral("Merging pre-OCR pages...")));
+
+        if (!Archiver::findExecutable(QStringLiteral("pdftotext")).isEmpty()) {
+            const QHash<int, QString> texts = Archiver::extractPdfPagesText(outPdf, 4);
+            QVERIFY2(texts.value(2).contains(QStringLiteral("MISSING"), Qt::CaseInsensitive) &&
+                     texts.value(2).contains(QStringLiteral("TWO"), Qt::CaseInsensitive),
+                     qPrintable(QStringLiteral("Unexpected page 2 OCR text: %1").arg(texts.value(2))));
+            QVERIFY2(texts.value(4).contains(QStringLiteral("MISSING"), Qt::CaseInsensitive) &&
+                     texts.value(4).contains(QStringLiteral("FOUR"), Qt::CaseInsensitive),
+                     qPrintable(QStringLiteral("Unexpected page 4 OCR text: %1").arg(texts.value(4))));
+        }
+        QFile::remove(outPdf);
+    }
+
+    void codeReviewRegressions()
+    {
+        QTemporaryDir dir;
+        QTemporaryDir cfgDir;
+        QTemporaryDir archDir;
+        QVERIFY(dir.isValid() && cfgDir.isValid() && archDir.isValid());
+
+        // 1. White-bed sparse cover + dense full-frame interior spread must NOT clip interior pages
+        QImage sparseCover(1100, 850, QImage::Format_RGB32);
+        sparseCover.fill(Qt::white);
+        {
+            QPainter p(&sparseCover);
+            p.setPen(Qt::black);
+            p.setFont(QFont(QStringLiteral("Sans"), 22, QFont::Bold));
+            p.drawText(380, 260, QStringLiteral("COVER TITLE"));
+            p.drawText(380, 320, QStringLiteral("BOOKLET LOGO"));
+            p.end();
+        }
+        QImage denseInterior(1100, 850, QImage::Format_RGB32);
+        denseInterior.fill(Qt::white);
+        {
+            QPainter p(&denseInterior);
+            p.setPen(Qt::black);
+            p.setFont(QFont(QStringLiteral("Sans"), 24));
+            for (int r = 0; r < 11; ++r) {
+                const int y = 65 + r * 72;
+                p.drawText(30, y, QStringLiteral("LEFT PAGE POLICY CLAUSE SECTION %1").arg(r + 1));
+                p.drawText(580, y, QStringLiteral("RIGHT PAGE POLICY CLAUSE SECTION %1").arg(r + 1));
+            }
+            p.end();
+        }
+        const QString coverPath = dir.filePath(QStringLiteral("sparse_cover.png"));
+        const QString interiorPath = dir.filePath(QStringLiteral("dense_interior.png"));
+        QVERIFY(sparseCover.save(coverPath, "PNG"));
+        QVERIFY(denseInterior.save(interiorPath, "PNG"));
+
+        const QRectF unionedCrop = PageEnhancer::detectBookletOuterCrop(
+            {BookletSampleSide{coverPath, 0, 0.0, {}, 100}, BookletSampleSide{interiorPath, 0, 0.0, {}, 100}},
+            {BookletSampleSide{interiorPath, 0, 0.0, {}, 100}, BookletSampleSide{interiorPath, 0, 0.0, {}, 100}},
+            0, 0);
+        QVERIFY2(!PageEnhancer::hasCrop(unionedCrop),
+                 qPrintable(QStringLiteral("Expected full-frame interior to suppress sparse-cover crop, got (%1,%2 %3x%4)")
+                                .arg(unionedCrop.x()).arg(unionedCrop.y()).arg(unionedCrop.width()).arg(unionedCrop.height())));
+
+        // 2. Transforming unrelated scanned pages must NOT mark m_editableSourceTransformed = true
+        const QString pdfImg1 = createSampleImage(dir.filePath(QStringLiteral("pdf1.png")), QStringLiteral("PDF1"));
+        const QString pdfImg2 = createSampleImage(dir.filePath(QStringLiteral("pdf2.png")), QStringLiteral("PDF2"));
+        const QString scanImg = createSampleImage(dir.filePath(QStringLiteral("scan1.png")), QStringLiteral("Scan1"));
+        const QString replImg = createSampleImage(dir.filePath(QStringLiteral("repl1.png")), QStringLiteral("Repl1"));
+        const QString snapPdf = createVectorPdf(dir.filePath(QStringLiteral("orig.pdf")),
+                                                {QStringLiteral("One"), QStringLiteral("Two")});
+
+        Workspace ws;
+        ws.appendImagePaths({pdfImg1, pdfImg2}, 300, snapPdf, {});
+        ws.setEditableSourcePdf(snapPdf, snapPdf);
+        ws.appendImagePaths({scanImg}, 300, {}, {});
+        QVERIFY(ws.replacePageAt(2, replImg, 300)); // unrelated page index 2
+        QCOMPARE(ws.editableSourcePdf(), snapPdf);
+        QVERIFY(ws.deletePage(0));
+        QVERIFY(ws.deletePage(0));
+        QCOMPARE(ws.editableSourcePdf(), QString()); // unbound cleanly once all PDF pages gone
+
+        // 3. Archiving while bookletScanActive & awaitingBackSides clears state cleanly & emits bookletScanAborted
+        FakeFilePicker picker;
+        Backend backend(cfgDir.path(), &picker);
+        backend.saveSettings(archDir.path(), QString(), QStringLiteral("{date}_{subject}"),
+                             false, QStringLiteral("eng"), false, QStringLiteral("auto"), {}, {}, {}, false);
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy(), 5000);
+        backend.setAutoDeskew(false);
+        backend.setSkipBlankPages(false);
+
+        backend.setScanPassStateForTesting(true, true, false);
+        backend.simulateScannerPageForTesting(pdfImg1, 300, false);
+        backend.simulateScannerPageForTesting(pdfImg2, 300, false);
+        backend.simulateScannerCompletedForTesting({pdfImg1, pdfImg2});
+        QCOMPARE(backend.bookletScanActive(), true);
+        QCOMPARE(backend.awaitingBackSides(), true);
+
+        QSignalSpy abortedSpy(&backend, &Backend::bookletScanAborted);
+        backend.setSubject(QStringLiteral("Early Archived Booklet Fronts"));
+        backend.archiveDocument();
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy(), 10000);
+        QCOMPARE(abortedSpy.count(), 1);
+        QCOMPARE(backend.bookletScanActive(), false);
+        QCOMPARE(backend.awaitingBackSides(), false);
+    }
+
 private:
     static void write(const QString &path, const QByteArray &contents)
     {
@@ -3175,6 +4981,70 @@ private:
         p.end();
         img.save(path, "PNG");
         return path;
+    }
+
+    static QString createVectorPdf(const QString &path, const QStringList &pageTexts)
+    {
+        QPdfWriter writer(path);
+        writer.setPageSize(QPageSize(QPageSize::Letter));
+        writer.setResolution(300);
+        QPainter painter(&writer);
+        painter.setFont(QFont(QStringLiteral("Sans"), 18));
+        painter.setPen(Qt::black);
+        for (int i = 0; i < pageTexts.size(); ++i) {
+            if (i > 0)
+                writer.newPage();
+            painter.drawText(200, 300, pageTexts.at(i));
+        }
+        painter.end();
+        return path;
+    }
+
+    static int pdfPageCount(const QString &path)
+    {
+        QProcess proc;
+        proc.start(QStringLiteral("pdfinfo"), {path});
+        if (!proc.waitForFinished(10000) || proc.exitCode() != 0)
+            return -1;
+        const QString out = QString::fromUtf8(proc.readAllStandardOutput());
+        for (const QString &line : out.split(QLatin1Char('\n'))) {
+            if (line.startsWith(QStringLiteral("Pages:")))
+                return line.mid(6).trimmed().toInt();
+        }
+        return -1;
+    }
+
+    static int pdfPageRotation(const QString &path, int page)
+    {
+        QProcess proc;
+        proc.start(QStringLiteral("pdfinfo"),
+                   {QStringLiteral("-f"), QString::number(page), QStringLiteral("-l"), QString::number(page), path});
+        if (!proc.waitForFinished(10000) || proc.exitCode() != 0)
+            return -1;
+        const QString out = QString::fromUtf8(proc.readAllStandardOutput());
+        const QRegularExpression rotRe(QStringLiteral(R"re(^Page\s+\d+\s+rot:\s+(-?\d+))re"));
+        for (const QString &line : out.split(QLatin1Char('\n'))) {
+            const auto m = rotRe.match(line.trimmed());
+            if (m.hasMatch())
+                return m.captured(1).toInt();
+        }
+        return -1;
+    }
+
+    static QSizeF pdfPageSizePts(const QString &path)
+    {
+        QProcess proc;
+        proc.start(QStringLiteral("pdfinfo"), {path});
+        if (!proc.waitForFinished(10000) || proc.exitCode() != 0)
+            return {};
+        const QString out = QString::fromUtf8(proc.readAllStandardOutput());
+        const QRegularExpression re(QStringLiteral(R"re(^Page\s+size:\s+([0-9.]+)\s+x\s+([0-9.]+)\s+pts)re"));
+        for (const QString &line : out.split(QLatin1Char('\n'))) {
+            const auto m = re.match(line.trimmed());
+            if (m.hasMatch())
+                return QSizeF(m.captured(1).toDouble(), m.captured(2).toDouble());
+        }
+        return {};
     }
 };
 

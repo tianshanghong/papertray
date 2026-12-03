@@ -92,8 +92,10 @@ Rectangle {
                                 { key: "Ctrl + / - / 0", desc: qsTr("Zoom in / out / fit preview") },
                                 { key: "[ / ]", desc: qsTr("Rotate selected page left / right") },
                                 { key: "Up / Down", desc: qsTr("Select previous / next page") },
-                                { key: "I", desc: qsTr("Combine front & back sides") },
+                                { key: "I", desc: qsTr("Interleave front & back sides") },
                                 { key: "Del / Backspace", desc: qsTr("Delete selected page") },
+                                { key: qsTr("Drag thumbnail"), desc: qsTr("Reorder pages") },
+                                { key: qsTr("Right-click page"), desc: qsTr("Insert, rescan, or reorder page") },
                                 { key: "Ctrl + Z / Ctrl + Shift + Z", desc: qsTr("Undo / Redo") },
                                 { key: "Ctrl + ,", desc: qsTr("Open settings") },
                                 { key: "?", desc: qsTr("Toggle shortcuts") },
@@ -113,7 +115,12 @@ Rectangle {
                                 border.color: "#323444"
 
                                 Label {
-                                    anchors.centerIn: parent
+                                    anchors.fill: parent
+                                    anchors.leftMargin: 6
+                                    anchors.rightMargin: 6
+                                    horizontalAlignment: Text.AlignHCenter
+                                    verticalAlignment: Text.AlignVCenter
+                                    elide: Text.ElideRight
                                     text: modelData.key
                                     font.pixelSize: 12
                                     font.family: "monospace"

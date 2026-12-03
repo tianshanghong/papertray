@@ -78,5 +78,21 @@
   "Restored %n unarchived page(s) from previous session.": {
     "one": "Restored %n unarchived page from previous session.",
     "other": "Restored %n unarchived pages from previous session."
+  },
+  "Inserted %n scanned page(s).": {
+    "one": "Inserted %n scanned page.",
+    "other": "Inserted %n scanned pages."
+  },
+  "Replace \"%1\" on disk with the edited %n page(s)?": {
+    "one": "Replace \"%1\" on disk with the edited %n page?",
+    "other": "Replace \"%1\" on disk with the edited %n pages?"
+  },
+  "Replaced page (%n scanned).": {
+    "one": "Replaced page (%n scanned).",
+    "other": "Replaced page (%n scanned)."
+  },
+  "Running OCR (%n pages)...": {
+    "one": "Running OCR (%n page)...",
+    "other": "Running OCR (%n pages)..."
   }
 }

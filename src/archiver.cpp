@@ -32,8 +32,13 @@
 #include <QUuid>
 
 #include <algorithm>
+#include <cerrno>
 #include <cmath>
+#include <cstring>
 #include <deque>
+#ifdef Q_OS_UNIX
+#include <unistd.h>
+#endif
 
 namespace {
 
@@ -1128,6 +1133,160 @@ QString Archiver::preOcrCacheKey(const PageItem &page, const OcrOptions &opts) {
         .arg(cropTag, redactTag);
 }
 
+bool Archiver::isPageLosslessNativePdf(const PageItem &page) {
+    const QString src = page.sourcePdfPath.trimmed();
+    if (src.isEmpty() || page.sourcePdfPage <= 0)
+        return false;
+    const QFileInfo fi(src);
+    if (!fi.exists() || fi.size() <= 0)
+        return false;
+    return std::abs(PageEnhancer::clampFineAngle(page.fineAngle)) < 0.05 &&
+           PageEnhancer::normalizeEnhanceMode(page.enhanceMode) == QStringLiteral("none") &&
+           !PageEnhancer::hasCrop(page.cropRect) &&
+           PageEnhancer::normalizeRedactions(page.redactions).isEmpty();
+}
+
+QHash<int, QString> Archiver::extractPdfPagesText(const QString &pdfPath, int expectedPages) {
+    QHash<int, QString> result;
+    const QString cleanPath = pdfPath.trimmed();
+    if (cleanPath.isEmpty() || !QFileInfo::exists(cleanPath) || QFileInfo(cleanPath).size() <= 0)
+        return result;
+
+    const QString pdftotext = findExecutable(QStringLiteral("pdftotext"));
+    if (pdftotext.isEmpty())
+        return result;
+
+    QString out, err;
+    if (!runCommand(pdftotext, {cleanPath, QStringLiteral("-")}, 30000, &out, &err))
+        return result;
+
+    QStringList chunks = out.split(QLatin1Char('\f'));
+    if (!chunks.isEmpty() && chunks.last().isEmpty())
+        chunks.removeLast();
+    const int count = (expectedPages > 0) ? qMin(expectedPages, chunks.size()) : chunks.size();
+    for (int i = 0; i < count; ++i)
+        result.insert(i + 1, chunks.at(i).trimmed());
+    return result;
+}
+
+bool Archiver::extractPdfPage(const QString &sourcePdfPath, int oneBasedPage, int rotationDegrees,
+                              const QString &outputPath, QString *errorOut) {
+    if (sourcePdfPath.trimmed().isEmpty() || oneBasedPage <= 0 ||
+        !QFileInfo::exists(sourcePdfPath) || QFileInfo(sourcePdfPath).size() <= 0) {
+        if (errorOut)
+            *errorOut = QObject::tr("Source PDF page is missing.");
+        return false;
+    }
+
+    const QString qpdf = findExecutable(QStringLiteral("qpdf"));
+    if (qpdf.isEmpty()) {
+        if (errorOut)
+            *errorOut = QObject::tr("qpdf was not found to extract PDF pages.");
+        return false;
+    }
+
+    QDir().mkpath(QFileInfo(outputPath).absolutePath());
+    const QString tempOut = outputPath + QStringLiteral(".extract.tmp");
+    QFile::remove(tempOut);
+
+    QStringList args{
+        QStringLiteral("--empty"),
+        QStringLiteral("--pages"),
+        sourcePdfPath,
+        QString::number(oneBasedPage),
+        QStringLiteral("--"),
+    };
+    const int rot = ((rotationDegrees % 360) + 360) % 360;
+    if (rot != 0)
+        args << QStringLiteral("--rotate=+%1:1").arg(rot);
+    args << tempOut;
+
+    QString out, err;
+    int exitCode = -1;
+    bool ok = runCommand(qpdf, args, 30000, &out, &err, &exitCode);
+    if (!ok && exitCode == 3 && QFileInfo::exists(tempOut) && QFileInfo(tempOut).size() > 0)
+        ok = true;
+    if (!ok || QFileInfo(tempOut).size() <= 0) {
+        QFile::remove(tempOut);
+        if (errorOut)
+            *errorOut = err.isEmpty() ? QObject::tr("Failed to extract PDF page.") : err;
+        return false;
+    }
+
+    QFile::remove(outputPath);
+    if (!QFile::rename(tempOut, outputPath)) {
+        QFile::remove(tempOut);
+        if (errorOut)
+            *errorOut = QObject::tr("Unable to finalize extracted PDF page: %1").arg(outputPath);
+        return false;
+    }
+    return true;
+}
+
+bool Archiver::mergePdfSpecs(const QList<PdfPageSpec> &specs, const QString &outputPath, QString *errorOut) {
+    if (specs.isEmpty()) {
+        if (errorOut)
+            *errorOut = QObject::tr("No PDF pages to merge.");
+        return false;
+    }
+
+    QDir().mkpath(QFileInfo(outputPath).absolutePath());
+    if (specs.size() == 1 && specs.first().startPage <= 1 && specs.first().endPage <= 0) {
+        return copyFileAtomically(specs.first().pdfPath, outputPath, true, errorOut);
+    }
+
+    const QString qpdf = findExecutable(QStringLiteral("qpdf"));
+    if (qpdf.isEmpty()) {
+        if (errorOut)
+            *errorOut = QObject::tr("qpdf was not found to merge PDF pages.");
+        return false;
+    }
+
+    const QString tempOut = outputPath + QStringLiteral(".merge.tmp");
+    QFile::remove(tempOut);
+
+    QStringList args{QStringLiteral("--empty"), QStringLiteral("--pages")};
+    for (const PdfPageSpec &spec : specs) {
+        if (spec.pdfPath.trimmed().isEmpty() || !QFileInfo::exists(spec.pdfPath) ||
+            QFileInfo(spec.pdfPath).size() <= 0) {
+            if (errorOut)
+                *errorOut = QObject::tr("Source PDF is missing: %1").arg(spec.pdfPath);
+            return false;
+        }
+        args << spec.pdfPath;
+        if (spec.endPage <= 0) {
+            args << QStringLiteral("1-z");
+        } else {
+            const int start = qMax(1, spec.startPage);
+            const int end = qMax(start, spec.endPage);
+            args << (start == end ? QString::number(start) : QStringLiteral("%1-%2").arg(start).arg(end));
+        }
+    }
+    args << QStringLiteral("--") << tempOut;
+
+    QString out, err;
+    int exitCode = -1;
+    bool ok = runCommand(qpdf, args, 60000, &out, &err, &exitCode);
+    // qpdf exits 3 on non-fatal warnings while still producing a complete valid output file.
+    if (!ok && exitCode == 3 && QFileInfo::exists(tempOut) && QFileInfo(tempOut).size() > 0)
+        ok = true;
+    if (!ok || QFileInfo(tempOut).size() <= 0) {
+        QFile::remove(tempOut);
+        if (errorOut)
+            *errorOut = err.isEmpty() ? QObject::tr("Failed to merge PDF pages.") : err;
+        return false;
+    }
+
+    QFile::remove(outputPath);
+    if (!QFile::rename(tempOut, outputPath)) {
+        QFile::remove(tempOut);
+        if (errorOut)
+            *errorOut = QObject::tr("Unable to finalize merged PDF file: %1").arg(outputPath);
+        return false;
+    }
+    return true;
+}
+
 bool Archiver::buildDocumentPdf(const QList<PageItem> &pages, const QString &directSourcePdf,
                                 bool doOcr, const OcrOptions &baseOcrOpts,
                                 const QHash<QString, QString> &preOcrCache,
@@ -1154,20 +1313,128 @@ bool Archiver::buildDocumentPdf(const QList<PageItem> &pages, const QString &dir
                !PageEnhancer::normalizeRedactions(p.redactions).isEmpty();
     });
 
+    const bool hasQpdf = !findExecutable(QStringLiteral("qpdf")).isEmpty();
+    const bool anyLosslessNative = hasQpdf && std::any_of(pages.cbegin(), pages.cend(), isPageLosslessNativePdf);
+
     QString workingPdf;
     bool workingOwned = false;
 
-    if (!doOcr) {
-        if (!hasVisualEdits && !directSourcePdf.isEmpty() && QFileInfo::exists(directSourcePdf)) {
-            workingPdf = directSourcePdf;
-            workingOwned = false;
-        } else {
-            const QString rawPdf = workPath + QStringLiteral("/assembled_%1.pdf").arg(fileTag);
-            if (!assemblePdf(pages, rawPdf, errorOut, meta))
-                return false;
-            workingPdf = rawPdf;
-            workingOwned = true;
+    if (!doOcr && !hasVisualEdits && !directSourcePdf.isEmpty() && QFileInfo::exists(directSourcePdf)) {
+        workingPdf = directSourcePdf;
+        workingOwned = false;
+    } else if (anyLosslessNative) {
+        QList<PdfPageSpec> specs;
+        QStringList ownedTemps;
+        auto cleanupTemps = [&]() {
+            for (const QString &tmp : ownedTemps)
+                QFile::remove(tmp);
+            ownedTemps.clear();
+        };
+
+        auto pageOcrOpts = [&](const PageItem &pg) {
+            OcrOptions opts = baseOcrOpts;
+            opts.deskew = baseOcrOpts.deskew && !pg.autoDeskewChecked &&
+                          (std::abs(PageEnhancer::clampFineAngle(pg.fineAngle)) < 0.05);
+            opts.jobs = 0;
+            return opts;
+        };
+
+        for (int i = 0; i < pages.size(); ++i) {
+            const PageItem &pg = pages.at(i);
+            const int rot = ((pg.rotation % 360) + 360) % 360;
+
+            if (isPageLosslessNativePdf(pg) && (!doOcr || pg.sourcePdfHasText)) {
+                if (rot == 0 && !specs.isEmpty() && specs.last().pdfPath == pg.sourcePdfPath &&
+                    specs.last().endPage > 0 && specs.last().endPage + 1 == pg.sourcePdfPage) {
+                    specs.last().endPage = pg.sourcePdfPage;
+                } else if (rot == 0) {
+                    specs.append(PdfPageSpec{pg.sourcePdfPath, pg.sourcePdfPage, pg.sourcePdfPage});
+                } else {
+                    const QString rotPdf = workPath + QStringLiteral("/native_rot_%1_%2.pdf").arg(fileTag).arg(i);
+                    if (!extractPdfPage(pg.sourcePdfPath, pg.sourcePdfPage, rot, rotPdf, errorOut)) {
+                        cleanupTemps();
+                        return false;
+                    }
+                    ownedTemps.append(rotPdf);
+                    specs.append(PdfPageSpec{rotPdf, 1, 1});
+                }
+            } else if (isPageLosslessNativePdf(pg) && doOcr && !pg.sourcePdfHasText) {
+                const OcrOptions opts = pageOcrOpts(pg);
+                const QString cached = preOcrCache.value(preOcrCacheKey(pg, opts));
+                if (!cached.isEmpty() && QFileInfo::exists(cached) && QFileInfo(cached).size() > 0) {
+                    specs.append(PdfPageSpec{cached, 1, 1});
+                } else {
+                    const QString pRaw = workPath + QStringLiteral("/part_native_%1_%2.pdf").arg(fileTag).arg(i);
+                    const QString pOcr = workPath + QStringLiteral("/part_ocr_%1_%2.pdf").arg(fileTag).arg(i);
+                    if (!extractPdfPage(pg.sourcePdfPath, pg.sourcePdfPage, rot, pRaw, errorOut)) {
+                        cleanupTemps();
+                        return false;
+                    }
+                    notify(QObject::tr("Running OCR..."));
+                    const bool ocrOk = runOcr(pRaw, pOcr, opts, errorOut, meta);
+                    QFile::remove(pRaw);
+                    if (!ocrOk) {
+                        QFile::remove(pOcr);
+                        cleanupTemps();
+                        return false;
+                    }
+                    ownedTemps.append(pOcr);
+                    specs.append(PdfPageSpec{pOcr, 1, 1});
+                }
+            } else if (!doOcr) {
+                int j = i + 1;
+                while (j < pages.size() && !isPageLosslessNativePdf(pages.at(j)))
+                    ++j;
+                const QString pRaw = workPath + QStringLiteral("/part_raster_%1_%2.pdf").arg(fileTag).arg(i);
+                if (!assemblePdf(pages.mid(i, j - i), pRaw, errorOut, meta)) {
+                    cleanupTemps();
+                    return false;
+                }
+                ownedTemps.append(pRaw);
+                specs.append(PdfPageSpec{pRaw, 1, j - i});
+                i = j - 1;
+            } else {
+                const OcrOptions opts = pageOcrOpts(pg);
+                const QString cached = preOcrCache.value(preOcrCacheKey(pg, opts));
+                if (!cached.isEmpty() && QFileInfo::exists(cached) && QFileInfo(cached).size() > 0) {
+                    specs.append(PdfPageSpec{cached, 1, 1});
+                } else {
+                    notify(QObject::tr("Running OCR..."));
+                    const QString pRaw = workPath + QStringLiteral("/part_raw_%1_%2.pdf").arg(fileTag).arg(i);
+                    const QString pOcr = workPath + QStringLiteral("/part_ocr_%1_%2.pdf").arg(fileTag).arg(i);
+                    if (!assemblePdf({pg}, pRaw, errorOut, meta)) {
+                        cleanupTemps();
+                        return false;
+                    }
+                    const bool ocrOk = runOcr(pRaw, pOcr, opts, errorOut, meta);
+                    QFile::remove(pRaw);
+                    if (!ocrOk) {
+                        QFile::remove(pOcr);
+                        cleanupTemps();
+                        return false;
+                    }
+                    ownedTemps.append(pOcr);
+                    specs.append(PdfPageSpec{pOcr, 1, 1});
+                }
+            }
         }
+
+        notify(QObject::tr("Merging PDF pages..."));
+        const QString mergedPdf = workPath + QStringLiteral("/merged_%1.pdf").arg(fileTag);
+        const bool merged = mergePdfSpecs(specs, mergedPdf, errorOut);
+        cleanupTemps();
+        if (!merged) {
+            QFile::remove(mergedPdf);
+            return false;
+        }
+        workingPdf = mergedPdf;
+        workingOwned = true;
+    } else if (!doOcr) {
+        const QString rawPdf = workPath + QStringLiteral("/assembled_%1.pdf").arg(fileTag);
+        if (!assemblePdf(pages, rawPdf, errorOut, meta))
+            return false;
+        workingPdf = rawPdf;
+        workingOwned = true;
     } else {
         QStringList pageOcrPdfs;
         QList<int> missingIndices;
@@ -1194,39 +1461,122 @@ bool Archiver::buildDocumentPdf(const QList<PageItem> &pages, const QString &dir
             workingPdf = mergedPdf;
             workingOwned = true;
         } else if (missingIndices.size() < pages.size()) {
-            QStringList ownedSinglePdfs;
-            for (int idx : missingIndices) {
-                notify(QObject::tr("Running OCR..."));
-                const PageItem &pg = pages.at(idx);
-                const QString pRaw = workPath + QStringLiteral("/part_raw_%1_%2.pdf").arg(fileTag).arg(idx);
-                const QString pOcr = workPath + QStringLiteral("/part_ocr_%1_%2.pdf").arg(fileTag).arg(idx);
-                if (!assemblePdf({pg}, pRaw, errorOut, meta)) {
-                    for (const QString &tmp : ownedSinglePdfs)
-                        QFile::remove(tmp);
-                    return false;
-                }
-                OcrOptions pageOpts = baseOcrOpts;
-                pageOpts.deskew = baseOcrOpts.deskew && !pg.autoDeskewChecked &&
-                                  (std::abs(PageEnhancer::clampFineAngle(pg.fineAngle)) < 0.05);
-                pageOpts.jobs = 0;
-                const bool ocrOk = runOcr(pRaw, pOcr, pageOpts, errorOut, meta);
-                QFile::remove(pRaw);
-                if (!ocrOk) {
-                    QFile::remove(pOcr);
-                    for (const QString &tmp : ownedSinglePdfs)
-                        QFile::remove(tmp);
-                    return false;
-                }
-                ownedSinglePdfs.append(pOcr);
-                pageOcrPdfs[idx] = pOcr;
-            }
-            notify(QObject::tr("Merging pre-OCR pages..."));
+            notify(QObject::tr("Running OCR (%n pages)...", "", missingIndices.size()));
             const QString mergedPdf = workPath + QStringLiteral("/merged_%1.pdf").arg(fileTag);
-            const bool merged = mergePdfs(pageOcrPdfs, mergedPdf, errorOut);
-            for (const QString &tmp : ownedSinglePdfs)
-                QFile::remove(tmp);
-            if (!merged)
-                return false;
+            if (hasQpdf) {
+                QList<int> noDeskewIdxs;
+                QList<int> deskewIdxs;
+                for (int idx : missingIndices) {
+                    const PageItem &pg = pages.at(idx);
+                    const bool wantDeskew = baseOcrOpts.deskew && !pg.autoDeskewChecked &&
+                                            (std::abs(PageEnhancer::clampFineAngle(pg.fineAngle)) < 0.05);
+                    if (wantDeskew)
+                        deskewIdxs.append(idx);
+                    else
+                        noDeskewIdxs.append(idx);
+                }
+
+                QHash<int, PdfPageSpec> missingSpecs;
+                QStringList ownedBatchPdfs;
+                auto cleanupBatches = [&]() {
+                    for (const QString &tmp : ownedBatchPdfs)
+                        QFile::remove(tmp);
+                    ownedBatchPdfs.clear();
+                };
+
+                const QList<QPair<bool, QList<int>>> batches{
+                    {false, noDeskewIdxs},
+                    {true, deskewIdxs},
+                };
+                for (int batchId = 0; batchId < batches.size(); ++batchId) {
+                    const QList<int> &batchIdxs = batches.at(batchId).second;
+                    if (batchIdxs.isEmpty())
+                        continue;
+
+                    QList<PageItem> batchPages;
+                    batchPages.reserve(batchIdxs.size());
+                    for (int idx : batchIdxs)
+                        batchPages.append(pages.at(idx));
+
+                    const QString batchRaw = workPath + QStringLiteral("/part_batch_raw_%1_%2.pdf")
+                                                            .arg(fileTag)
+                                                            .arg(batchId);
+                    const QString batchOcr = workPath + QStringLiteral("/part_batch_ocr_%1_%2.pdf")
+                                                            .arg(fileTag)
+                                                            .arg(batchId);
+                    if (!assemblePdf(batchPages, batchRaw, errorOut, meta)) {
+                        cleanupBatches();
+                        return false;
+                    }
+                    OcrOptions batchOpts = baseOcrOpts;
+                    batchOpts.deskew = batches.at(batchId).first;
+                    batchOpts.jobs = 0;
+                    const bool ocrOk = runOcr(batchRaw, batchOcr, batchOpts, errorOut, meta);
+                    QFile::remove(batchRaw);
+                    if (!ocrOk) {
+                        QFile::remove(batchOcr);
+                        cleanupBatches();
+                        return false;
+                    }
+                    ownedBatchPdfs.append(batchOcr);
+                    for (int k = 0; k < batchIdxs.size(); ++k)
+                        missingSpecs.insert(batchIdxs.at(k), PdfPageSpec{batchOcr, k + 1, k + 1});
+                }
+
+                QList<PdfPageSpec> finalSpecs;
+                finalSpecs.reserve(pages.size());
+                for (int i = 0; i < pages.size(); ++i) {
+                    const PdfPageSpec spec = missingSpecs.contains(i)
+                                                 ? missingSpecs.value(i)
+                                                 : PdfPageSpec{pageOcrPdfs.at(i), 1, 1};
+                    if (!finalSpecs.isEmpty() && finalSpecs.last().pdfPath == spec.pdfPath &&
+                        finalSpecs.last().endPage > 0 && finalSpecs.last().endPage + 1 == spec.startPage) {
+                        finalSpecs.last().endPage = spec.endPage;
+                    } else {
+                        finalSpecs.append(spec);
+                    }
+                }
+
+                notify(QObject::tr("Merging pre-OCR pages..."));
+                const bool merged = mergePdfSpecs(finalSpecs, mergedPdf, errorOut);
+                cleanupBatches();
+                if (!merged) {
+                    QFile::remove(mergedPdf);
+                    return false;
+                }
+            } else {
+                QStringList ownedSinglePdfs;
+                for (int idx : missingIndices) {
+                    const PageItem &pg = pages.at(idx);
+                    const QString pRaw = workPath + QStringLiteral("/part_raw_%1_%2.pdf").arg(fileTag).arg(idx);
+                    const QString pOcr = workPath + QStringLiteral("/part_ocr_%1_%2.pdf").arg(fileTag).arg(idx);
+                    if (!assemblePdf({pg}, pRaw, errorOut, meta)) {
+                        for (const QString &tmp : ownedSinglePdfs)
+                            QFile::remove(tmp);
+                        return false;
+                    }
+                    OcrOptions pageOpts = baseOcrOpts;
+                    pageOpts.deskew = baseOcrOpts.deskew && !pg.autoDeskewChecked &&
+                                      (std::abs(PageEnhancer::clampFineAngle(pg.fineAngle)) < 0.05);
+                    pageOpts.jobs = 0;
+                    const bool ocrOk = runOcr(pRaw, pOcr, pageOpts, errorOut, meta);
+                    QFile::remove(pRaw);
+                    if (!ocrOk) {
+                        QFile::remove(pOcr);
+                        for (const QString &tmp : ownedSinglePdfs)
+                            QFile::remove(tmp);
+                        return false;
+                    }
+                    ownedSinglePdfs.append(pOcr);
+                    pageOcrPdfs[idx] = pOcr;
+                }
+                notify(QObject::tr("Merging pre-OCR pages..."));
+                const bool merged = mergePdfs(pageOcrPdfs, mergedPdf, errorOut);
+                for (const QString &tmp : ownedSinglePdfs)
+                    QFile::remove(tmp);
+                if (!merged)
+                    return false;
+            }
             workingPdf = mergedPdf;
             workingOwned = true;
         } else {
@@ -1242,7 +1592,7 @@ bool Archiver::buildDocumentPdf(const QList<PageItem> &pages, const QString &dir
                 deleteSrc = true;
             }
 
-            notify(QObject::tr("Running OCR..."));
+            notify(QObject::tr("Running OCR (%n pages)...", "", pages.size()));
             const QString ocrPdf = workPath + QStringLiteral("/ocr_%1.pdf").arg(fileTag);
             OcrOptions docOpts = baseOcrOpts;
             const bool anyHandled = std::any_of(pages.cbegin(), pages.cend(), [](const PageItem &p) {
@@ -1750,42 +2100,126 @@ bool Archiver::copyFileAtomically(const QString &srcPath, const QString &dstPath
         return false;
     }
 
-    if (!overwrite && QFileInfo::exists(dstPath)) {
+    const QFileInfo origDstInfo(dstPath);
+    if (!overwrite && (origDstInfo.exists() || origDstInfo.isSymLink())) {
         if (errorOut)
             *errorOut = QObject::tr("Target file already exists at %1").arg(dstPath);
         return false;
     }
 
-    const QFileInfo targetInfo(dstPath);
+    QString finalDst = dstPath;
+    if (overwrite && origDstInfo.isSymLink()) {
+        const QString canon = origDstInfo.canonicalFilePath();
+        if (!canon.isEmpty()) {
+            finalDst = canon;
+        } else {
+            const QString target = origDstInfo.symLinkTarget();
+            if (!target.isEmpty())
+                finalDst = target;
+        }
+    }
+
+    const QFileInfo targetInfo(finalDst);
     if (!QDir().mkpath(targetInfo.absolutePath())) {
         if (errorOut)
             *errorOut = QObject::tr("Failed to create folder %1").arg(targetInfo.absolutePath());
         return false;
     }
 
-    const QString tempTarget = targetInfo.dir().filePath(QStringLiteral(".papertray.tmp.%1.part")
-                                                             .arg(QDateTime::currentMSecsSinceEpoch()));
+    const QString nonce = QUuid::createUuid().toString(QUuid::Id128).left(8);
+    const QString tempTarget = targetInfo.dir().filePath(QStringLiteral(".papertray.tmp.%1.%2.part")
+                                                             .arg(QDateTime::currentMSecsSinceEpoch())
+                                                             .arg(nonce));
     QFile::remove(tempTarget);
-    if (!QFile::copy(srcPath, tempTarget)) {
+
+    QFile inFile(srcPath);
+    if (!inFile.open(QIODevice::ReadOnly)) {
         if (errorOut)
             *errorOut = QObject::tr("Failed to write file to %1").arg(targetInfo.absolutePath());
         return false;
     }
 
-    if (QFileInfo(tempTarget).size() != srcInfo.size()) {
-        QFile::remove(tempTarget);
+    QFile outFile(tempTarget);
+    if (!outFile.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        inFile.close();
         if (errorOut)
-            *errorOut = QObject::tr("Copied file size mismatch at %1").arg(dstPath);
+            *errorOut = QObject::tr("Failed to write file to %1").arg(targetInfo.absolutePath());
         return false;
     }
 
-    if (overwrite)
-        QFile::remove(dstPath);
+    bool writeOk = true;
+    qint64 totalWritten = 0;
+    QByteArray buf;
+    buf.resize(64 * 1024);
+    while (!inFile.atEnd()) {
+        const qint64 n = inFile.read(buf.data(), buf.size());
+        if (n < 0) {
+            writeOk = false;
+            break;
+        }
+        if (n == 0)
+            continue;
+        qint64 off = 0;
+        while (off < n) {
+            const qint64 w = outFile.write(buf.constData() + off, n - off);
+            if (w <= 0) {
+                writeOk = false;
+                break;
+            }
+            off += w;
+            totalWritten += w;
+        }
+        if (!writeOk)
+            break;
+    }
+    inFile.close();
 
-    if (!QFile::rename(tempTarget, dstPath)) {
+    if (writeOk)
+        writeOk = outFile.flush();
+#ifdef Q_OS_UNIX
+    if (writeOk && outFile.handle() >= 0) {
+        if (::fsync(outFile.handle()) != 0 && errno != EINVAL && errno != ENOTSUP)
+            writeOk = false;
+    }
+#endif
+    outFile.close();
+
+    if (!writeOk || totalWritten != srcInfo.size() || QFileInfo(tempTarget).size() != srcInfo.size()) {
         QFile::remove(tempTarget);
         if (errorOut)
-            *errorOut = QObject::tr("Unable to finalize file at %1").arg(dstPath);
+            *errorOut = writeOk
+                            ? QObject::tr("Copied file size mismatch at %1").arg(finalDst)
+                            : QObject::tr("Failed to write file to %1").arg(targetInfo.absolutePath());
+        return false;
+    }
+
+    if (overwrite && targetInfo.exists())
+        QFile::setPermissions(tempTarget, targetInfo.permissions());
+    else
+        QFile::setPermissions(tempTarget, srcInfo.permissions());
+
+#ifdef Q_OS_UNIX
+    if (overwrite) {
+        if (::rename(QFile::encodeName(tempTarget).constData(),
+                     QFile::encodeName(finalDst).constData()) != 0) {
+            const int errNo = errno;
+            QFile::remove(tempTarget);
+            if (errorOut)
+                *errorOut = QObject::tr("Unable to finalize file at %1 (%2)")
+                                .arg(finalDst, QString::fromLocal8Bit(std::strerror(errNo)));
+            return false;
+        }
+        return true;
+    }
+#endif
+
+    if (overwrite)
+        QFile::remove(finalDst);
+
+    if (!QFile::rename(tempTarget, finalDst)) {
+        QFile::remove(tempTarget);
+        if (errorOut)
+            *errorOut = QObject::tr("Unable to finalize file at %1").arg(finalDst);
         return false;
     }
     return true;

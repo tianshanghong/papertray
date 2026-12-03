@@ -19,7 +19,31 @@ ApplicationWindow {
 
     property bool helpVisible: false
     property bool forceClose: false
+    property var pendingBookletHints: null
     readonly property bool compactLayout: width < 1040
+    readonly property bool modalDialogOpen: settingsDialog.opened || confirmDialog.opened ||
+                                            presetEditorDialog.opened || bookletSplitDialog.opened ||
+                                            bookletScanGuideDialog.opened
+
+    Connections {
+        target: backend
+        function onBookletScanReady() {
+            var hints = win.pendingBookletHints
+            win.pendingBookletHints = null
+            bookletSplitDialog.openForActiveDoc(hints)
+        }
+        function onBookletScanAborted() {
+            win.pendingBookletHints = null
+        }
+        function onPagesChanged() {
+            if (backend.pageCount === 0)
+                win.pendingBookletHints = null
+        }
+        function onBusyChanged() {
+            if (backend.busy && scanModesPopup.visible)
+                scanModesPopup.close()
+        }
+    }
     readonly property bool textInputActive: activeFocusItem !== null &&
                                             (activeFocusItem instanceof TextInput || activeFocusItem instanceof TextEdit)
 
@@ -50,61 +74,61 @@ ApplicationWindow {
     Shortcut {
         sequence: "?"
         context: Qt.ApplicationShortcut
-        enabled: !win.textInputActive && !settingsDialog.opened && !confirmDialog.opened && !presetEditorDialog.opened
+        enabled: !win.textInputActive && !win.modalDialogOpen
         onActivated: win.helpVisible = !win.helpVisible
     }
     Shortcut {
         sequence: "Q"
         context: Qt.ApplicationShortcut
-        enabled: !win.textInputActive && !settingsDialog.opened && !confirmDialog.opened && !presetEditorDialog.opened && !win.helpVisible
+        enabled: !win.textInputActive && !win.modalDialogOpen && !win.helpVisible
         onActivated: win.requestQuit()
     }
     Shortcut {
         sequence: "Space"
         context: Qt.ApplicationShortcut
-        enabled: !win.textInputActive && !settingsDialog.opened && !confirmDialog.opened && !presetEditorDialog.opened && !win.helpVisible
+        enabled: !win.textInputActive && !win.modalDialogOpen && !win.helpVisible
         onActivated: backend.scan()
     }
     Shortcut {
         sequence: "Shift+Space"
         context: Qt.ApplicationShortcut
-        enabled: !win.textInputActive && !settingsDialog.opened && !confirmDialog.opened && !presetEditorDialog.opened && !win.helpVisible
+        enabled: !win.textInputActive && !win.modalDialogOpen && !win.helpVisible
         onActivated: backend.scanBackSidesAndInterleave()
     }
     Shortcut {
         sequence: "Ctrl+O"
         context: Qt.ApplicationShortcut
-        enabled: !settingsDialog.opened && !confirmDialog.opened && !presetEditorDialog.opened
+        enabled: !win.modalDialogOpen
         onActivated: backend.openImportDialog()
     }
     Shortcut {
         sequence: "Ctrl+G"
         context: Qt.ApplicationShortcut
-        enabled: !settingsDialog.opened && !confirmDialog.opened && !presetEditorDialog.opened && !win.helpVisible
+        enabled: !win.modalDialogOpen && !win.helpVisible
         onActivated: backend.autoFillWithAi()
     }
     Shortcut {
         sequence: "Ctrl+Shift+G"
         context: Qt.ApplicationShortcut
-        enabled: !settingsDialog.opened && !confirmDialog.opened && !presetEditorDialog.opened && !win.helpVisible && backend.pageCount >= 2
+        enabled: !win.modalDialogOpen && !win.helpVisible && backend.pageCount >= 2
         onActivated: backend.autoSplitWithAi()
     }
     Shortcut {
         sequence: "S"
         context: Qt.ApplicationShortcut
-        enabled: !backend.busy && !win.textInputActive && !settingsDialog.opened && !confirmDialog.opened && !presetEditorDialog.opened && !win.helpVisible && backend.selectedPageIndex > 0
+        enabled: !backend.busy && !win.textInputActive && !win.modalDialogOpen && !win.helpVisible && backend.selectedPageIndex > 0
         onActivated: backend.toggleSplitAtPage(backend.selectedPageIndex)
     }
     Shortcut {
         sequence: "Ctrl+,"
         context: Qt.ApplicationShortcut
-        enabled: !confirmDialog.opened && !presetEditorDialog.opened
+        enabled: !confirmDialog.opened && !presetEditorDialog.opened && !bookletSplitDialog.opened && !bookletScanGuideDialog.opened
         onActivated: settingsDialog.openWithCurrent()
     }
     Shortcut {
         sequence: "Ctrl+Return"
         context: Qt.ApplicationShortcut
-        enabled: !backend.busy && !settingsDialog.opened && !confirmDialog.opened && !presetEditorDialog.opened && backend.pageCount > 0
+        enabled: !backend.busy && !win.modalDialogOpen && backend.pageCount > 0
         onActivated: {
             if (backend.documentCount > 1)
                 backend.archiveAllDocuments()
@@ -115,133 +139,134 @@ ApplicationWindow {
     Shortcut {
         sequence: "Ctrl+Shift+C"
         context: Qt.ApplicationShortcut
-        enabled: !backend.busy && !settingsDialog.opened && !confirmDialog.opened && !presetEditorDialog.opened && !win.helpVisible && backend.pageCount > 0
+        enabled: !backend.busy && !win.modalDialogOpen && !win.helpVisible && backend.pageCount > 0
         onActivated: backend.copyDocumentPdfToClipboard()
     }
     Shortcut {
         sequence: "Ctrl+Shift+S"
         context: Qt.ApplicationShortcut
-        enabled: !backend.busy && !settingsDialog.opened && !confirmDialog.opened && !presetEditorDialog.opened && !win.helpVisible && backend.pageCount > 0
+        enabled: !backend.busy && !win.modalDialogOpen && !win.helpVisible && backend.pageCount > 0
         onActivated: backend.saveDocumentPdfAs()
     }
     Shortcut {
         sequence: "Ctrl+N"
         context: Qt.ApplicationShortcut
-        enabled: !backend.busy && !settingsDialog.opened && !confirmDialog.opened && !presetEditorDialog.opened && !win.helpVisible && backend.pageCount > 0
+        enabled: !backend.busy && !win.modalDialogOpen && !win.helpVisible && backend.pageCount > 0
         onActivated: win.requestClearWorkspace()
     }
     Shortcut {
         sequences: [StandardKey.Undo]
         context: Qt.ApplicationShortcut
-        enabled: !backend.busy && !win.textInputActive && !settingsDialog.opened && !confirmDialog.opened && !presetEditorDialog.opened
+        enabled: !backend.busy && !win.textInputActive && !win.modalDialogOpen
         onActivated: backend.undo()
     }
     Shortcut {
         sequences: [StandardKey.Redo]
         context: Qt.ApplicationShortcut
-        enabled: !backend.busy && !win.textInputActive && !settingsDialog.opened && !confirmDialog.opened && !presetEditorDialog.opened
+        enabled: !backend.busy && !win.textInputActive && !win.modalDialogOpen
         onActivated: backend.redo()
     }
     Shortcut {
         sequence: "["
         context: Qt.ApplicationShortcut
-        enabled: !backend.busy && !win.textInputActive && !settingsDialog.opened && !confirmDialog.opened && !presetEditorDialog.opened
+        enabled: !backend.busy && !win.textInputActive && !win.modalDialogOpen
         onActivated: backend.rotatePage(backend.selectedPageIndex, -90)
     }
     Shortcut {
         sequence: "]"
         context: Qt.ApplicationShortcut
-        enabled: !backend.busy && !win.textInputActive && !settingsDialog.opened && !confirmDialog.opened && !presetEditorDialog.opened
+        enabled: !backend.busy && !win.textInputActive && !win.modalDialogOpen
         onActivated: backend.rotatePage(backend.selectedPageIndex, 90)
     }
     Shortcut {
         sequence: "I"
         context: Qt.ApplicationShortcut
-        enabled: !backend.busy && !win.textInputActive && !settingsDialog.opened && !confirmDialog.opened && !presetEditorDialog.opened
+        enabled: !backend.busy && !backend.awaitingBackSides && backend.canCombineSides &&
+                 !win.textInputActive && !win.modalDialogOpen && !win.helpVisible
         onActivated: backend.combineSides()
     }
     Shortcut {
         sequence: "D"
         context: Qt.ApplicationShortcut
-        enabled: !backend.busy && !win.textInputActive && !settingsDialog.opened && !confirmDialog.opened && !presetEditorDialog.opened && !win.helpVisible && backend.pageCount > 0
+        enabled: !backend.busy && !win.textInputActive && !win.modalDialogOpen && !win.helpVisible && backend.pageCount > 0
         onActivated: backend.autoDeskewPage(backend.selectedPageIndex)
     }
     Shortcut {
         sequence: "E"
         context: Qt.ApplicationShortcut
-        enabled: !win.textInputActive && !settingsDialog.opened && !confirmDialog.opened && !presetEditorDialog.opened && !win.helpVisible && backend.pageCount > 0
+        enabled: !win.textInputActive && !win.modalDialogOpen && !win.helpVisible && backend.pageCount > 0
         onActivated: pagePreview.toggleEnhanceBar()
     }
     Shortcut {
         sequence: "C"
         context: Qt.ApplicationShortcut
-        enabled: !win.textInputActive && !settingsDialog.opened && !confirmDialog.opened && !presetEditorDialog.opened && !win.helpVisible && backend.pageCount > 0
+        enabled: !win.textInputActive && !win.modalDialogOpen && !win.helpVisible && backend.pageCount > 0
         onActivated: pagePreview.toggleCropMode()
     }
     Shortcut {
         sequence: "R"
         context: Qt.ApplicationShortcut
-        enabled: !win.textInputActive && !settingsDialog.opened && !confirmDialog.opened && !presetEditorDialog.opened && !win.helpVisible && backend.pageCount > 0
+        enabled: !win.textInputActive && !win.modalDialogOpen && !win.helpVisible && backend.pageCount > 0
         onActivated: pagePreview.toggleRedactMode()
     }
     Shortcut {
         sequence: "M"
         context: Qt.ApplicationShortcut
-        enabled: !backend.busy && !win.textInputActive && !settingsDialog.opened && !confirmDialog.opened && !presetEditorDialog.opened && !win.helpVisible && backend.canMergeTwoUp
+        enabled: !backend.busy && !win.textInputActive && !win.modalDialogOpen && !win.helpVisible && backend.canMergeTwoUp
         onActivated: backend.mergeSelectedWithAdjacentTwoUp()
     }
     Shortcut {
         sequences: ["Ctrl+=", "Ctrl++"]
         context: Qt.ApplicationShortcut
-        enabled: !settingsDialog.opened && !confirmDialog.opened && !presetEditorDialog.opened && !win.helpVisible && backend.pageCount > 0
+        enabled: !win.modalDialogOpen && !win.helpVisible && backend.pageCount > 0
         onActivated: pagePreview.zoomIn()
     }
     Shortcut {
         sequence: "Ctrl+-"
         context: Qt.ApplicationShortcut
-        enabled: !settingsDialog.opened && !confirmDialog.opened && !presetEditorDialog.opened && !win.helpVisible && backend.pageCount > 0
+        enabled: !win.modalDialogOpen && !win.helpVisible && backend.pageCount > 0
         onActivated: pagePreview.zoomOut()
     }
     Shortcut {
         sequence: "Ctrl+0"
         context: Qt.ApplicationShortcut
-        enabled: !settingsDialog.opened && !confirmDialog.opened && !presetEditorDialog.opened && !win.helpVisible && backend.pageCount > 0
+        enabled: !win.modalDialogOpen && !win.helpVisible && backend.pageCount > 0
         onActivated: pagePreview.fitZoom()
     }
     Shortcut {
         sequences: [StandardKey.Delete, "Backspace"]
         context: Qt.ApplicationShortcut
-        enabled: !backend.busy && !win.textInputActive && !settingsDialog.opened && !confirmDialog.opened && !presetEditorDialog.opened
+        enabled: !backend.busy && !win.textInputActive && !win.modalDialogOpen
         onActivated: backend.deletePage(backend.selectedPageIndex)
     }
     Shortcut {
         sequence: "Up"
         context: Qt.ApplicationShortcut
-        enabled: !win.textInputActive && !settingsDialog.opened && !confirmDialog.opened && !presetEditorDialog.opened
+        enabled: !win.textInputActive && !win.modalDialogOpen
         onActivated: backend.selectPage(backend.selectedPageIndex - 1)
     }
     Shortcut {
         sequence: "Down"
         context: Qt.ApplicationShortcut
-        enabled: !win.textInputActive && !settingsDialog.opened && !confirmDialog.opened && !presetEditorDialog.opened
+        enabled: !win.textInputActive && !win.modalDialogOpen
         onActivated: backend.selectPage(backend.selectedPageIndex + 1)
     }
     Shortcut {
         sequence: "Left"
         context: Qt.ApplicationShortcut
-        enabled: win.compactLayout && !win.textInputActive && !settingsDialog.opened && !confirmDialog.opened && !presetEditorDialog.opened
+        enabled: win.compactLayout && !win.textInputActive && !win.modalDialogOpen
         onActivated: backend.selectPage(backend.selectedPageIndex - 1)
     }
     Shortcut {
         sequence: "Right"
         context: Qt.ApplicationShortcut
-        enabled: win.compactLayout && !win.textInputActive && !settingsDialog.opened && !confirmDialog.opened && !presetEditorDialog.opened
+        enabled: win.compactLayout && !win.textInputActive && !win.modalDialogOpen
         onActivated: backend.selectPage(backend.selectedPageIndex + 1)
     }
     Shortcut {
         sequences: ["Return", "Enter"]
         context: Qt.ApplicationShortcut
-        enabled: (pagePreview.cropMode || pagePreview.redactMode) && !win.textInputActive && !settingsDialog.opened && !confirmDialog.opened && !presetEditorDialog.opened && !win.helpVisible
+        enabled: (pagePreview.cropMode || pagePreview.redactMode) && !win.textInputActive && !win.modalDialogOpen && !win.helpVisible
         onActivated: {
             pagePreview.cropMode = false
             pagePreview.redactMode = false
@@ -250,11 +275,16 @@ ApplicationWindow {
     Shortcut {
         sequence: "Escape"
         context: Qt.ApplicationShortcut
-        enabled: !settingsDialog.opened && !confirmDialog.opened && !presetEditorDialog.opened
+        enabled: !win.modalDialogOpen
         onActivated: {
             if (win.helpVisible) {
                 win.helpVisible = false
-            } else if (pagePreview.closeOpenPopups() || archivePanel.closeOpenPopups()) {
+            } else if (scanModesPopup.visible || profilePopup.visible || processPopup.visible) {
+                scanModesPopup.close()
+                profilePopup.close()
+                processPopup.close()
+            } else if (pagePreview.closeOpenPopups() || archivePanel.closeOpenPopups() ||
+                       pageStripV.closeOpenPopups() || pageStripH.closeOpenPopups()) {
                 return
             } else if (pagePreview.cropMode) {
                 pagePreview.cropMode = false
@@ -348,17 +378,286 @@ ApplicationWindow {
                     }
 
                     AppButton {
-                        text: backend.scanning
-                              ? qsTr("Cancel")
-                              : (backend.awaitingBackSides ? qsTr("Scan Backs") : qsTr("Scan"))
-                        variant: backend.scanning ? "danger" : "primary"
-                        shortcutHint: (!win.compactLayout && !backend.scanning) ? "Space" : ""
-                        enabled: backend.scanning || (!backend.busy && backend.scanners.length > 0)
-                        onClicked: {
-                            if (backend.scanning)
-                                backend.cancelOperation()
-                            else
-                                backend.scan()
+                        visible: backend.scanning
+                        text: qsTr("Cancel")
+                        variant: "danger"
+                        enabled: true
+                        onClicked: backend.cancelOperation()
+                    }
+
+                    Item {
+                        id: scanSplitWrapper
+                        visible: !backend.scanning
+                        implicitWidth: scanSplitGroup.implicitWidth
+                        implicitHeight: 34
+
+                        Rectangle {
+                            id: scanSplitGroup
+                            objectName: "scanSplitGroup"
+                            anchors.fill: parent
+                            implicitWidth: scanSplitRow.implicitWidth
+                            implicitHeight: 34
+                            readonly property bool canTrigger: !backend.busy && backend.scanners.length > 0
+                            radius: Math.min(5, theme.radius)
+                            clip: true
+                            color: canTrigger ? theme.accent : "#1b1c23"
+                            border.width: canTrigger ? 0 : 1
+                            border.color: "#242530"
+
+                            Row {
+                                id: scanSplitRow
+                                anchors.fill: parent
+                                spacing: 0
+
+                                AbstractButton {
+                                    id: scanPrimaryBtn
+                                    objectName: "scanPrimaryBtn"
+                                    height: 34
+                                    implicitWidth: scanPrimaryRow.implicitWidth + leftPadding + rightPadding
+                                    leftPadding: 12
+                                    rightPadding: 10
+                                    topPadding: 0
+                                    bottomPadding: 0
+                                    hoverEnabled: true
+                                    enabled: !backend.busy && backend.scanners.length > 0
+
+                                    ToolTip.visible: hovered && !scanModesPopup.visible
+                                    ToolTip.delay: 450
+                                    ToolTip.text: backend.awaitingBackSides
+                                                  ? qsTr("Scan back sides and interleave (Space)")
+                                                  : qsTr("Scan pages (Space)")
+
+                                    onClicked: {
+                                        if (scanModesPopup.visible)
+                                            scanModesPopup.close()
+                                        backend.scan()
+                                    }
+
+                                    background: Rectangle {
+                                        color: !scanPrimaryBtn.enabled
+                                               ? "transparent"
+                                               : (scanPrimaryBtn.down
+                                                  ? Qt.darker(theme.accent, 1.15)
+                                                  : (scanPrimaryBtn.hovered ? Qt.lighter(theme.accent, 1.07) : "transparent"))
+                                    }
+
+                                    contentItem: Item {
+                                        implicitWidth: scanPrimaryRow.implicitWidth
+                                        implicitHeight: scanPrimaryRow.implicitHeight
+
+                                        Row {
+                                            id: scanPrimaryRow
+                                            anchors.centerIn: parent
+                                            spacing: 6
+
+                                            Label {
+                                                anchors.verticalCenter: parent.verticalCenter
+                                                text: backend.awaitingBackSides ? qsTr("Scan Backs") : qsTr("Scan")
+                                                font.pixelSize: 13
+                                                font.weight: Font.DemiBold
+                                                color: scanPrimaryBtn.enabled ? theme.accentForeground : "#636572"
+                                            }
+
+                                            Label {
+                                                anchors.verticalCenter: parent.verticalCenter
+                                                visible: !win.compactLayout
+                                                text: "Space"
+                                                font.pixelSize: 10
+                                                font.family: "monospace"
+                                                color: !scanPrimaryBtn.enabled
+                                                       ? "#4e505e"
+                                                       : (theme.accentForeground === "black" ? "#80000000" : "#b3ffffff")
+                                            }
+                                        }
+                                    }
+                                }
+
+                                Rectangle {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    width: 1
+                                    height: 20
+                                    color: !scanSplitGroup.canTrigger
+                                           ? "#2d2f3c"
+                                           : (theme.accentForeground === "black" ? "#33000000" : "#40ffffff")
+                                }
+
+                                AbstractButton {
+                                    id: scanModesBtn
+                                    objectName: "scanModesBtn"
+                                    width: 28
+                                    height: 34
+                                    hoverEnabled: true
+                                    enabled: !backend.busy && backend.scanners.length > 0
+
+                                    ToolTip.visible: hovered && !scanModesPopup.visible
+                                    ToolTip.delay: 450
+                                    ToolTip.text: qsTr("More scan modes (Booklet, Back Sides)")
+
+                                    onClicked: {
+                                        if (profilePopup.visible)
+                                            profilePopup.close()
+                                        if (processPopup.visible)
+                                            processPopup.close()
+                                        scanModesPopup.visible ? scanModesPopup.close() : scanModesPopup.open()
+                                    }
+
+                                    background: Rectangle {
+                                        color: !scanModesBtn.enabled
+                                               ? "transparent"
+                                               : (scanModesBtn.down || scanModesPopup.visible
+                                                  ? Qt.darker(theme.accent, 1.15)
+                                                  : (scanModesBtn.hovered ? Qt.lighter(theme.accent, 1.07) : "transparent"))
+                                    }
+
+                                    contentItem: Label {
+                                        horizontalAlignment: Text.AlignHCenter
+                                        verticalAlignment: Text.AlignVCenter
+                                        text: "▾"
+                                        font.pixelSize: 11
+                                        color: scanModesBtn.enabled ? theme.accentForeground : "#636572"
+                                    }
+                                }
+                            }
+                        }
+
+                        Popup {
+                            id: scanModesPopup
+                            objectName: "scanModesPopup"
+                            y: scanSplitWrapper.height + 4
+                            width: Math.min(312, Math.max(264, win.width - 24))
+                            padding: 6
+                            closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
+
+                            onAboutToShow: {
+                                var pos = scanSplitWrapper.mapToItem(win.contentItem, 0, 0)
+                                var desiredX = (Qt.application.layoutDirection === Qt.RightToLeft)
+                                               ? 0
+                                               : (scanSplitWrapper.width - width)
+                                if (pos.x + desiredX + width > win.width - 8)
+                                    desiredX = win.width - 8 - pos.x - width
+                                if (pos.x + desiredX < 8)
+                                    desiredX = 8 - pos.x
+                                x = desiredX
+                            }
+
+                            background: Rectangle {
+                                color: "#181922"
+                                border.width: 1
+                                border.color: "#323444"
+                                radius: Math.min(6, theme.radius)
+                            }
+
+                            contentItem: ColumnLayout {
+                                spacing: 4
+
+                                ItemDelegate {
+                                    id: scanBookletItem
+                                    objectName: "scanBookletMenuItem"
+                                    Layout.fillWidth: true
+                                    implicitHeight: scanBookletCol.implicitHeight + 12
+                                    leftPadding: 10
+                                    rightPadding: 10
+                                    topPadding: 6
+                                    bottomPadding: 6
+                                    hoverEnabled: true
+                                    enabled: !backend.busy && backend.scanners.length > 0 && !backend.awaitingBackSides
+
+                                    background: Rectangle {
+                                        radius: Math.min(4, theme.radius)
+                                        color: (scanBookletItem.enabled && scanBookletItem.hovered) ? "#242736" : "transparent"
+                                    }
+
+                                    contentItem: ColumnLayout {
+                                        id: scanBookletCol
+                                        spacing: 2
+
+                                        Label {
+                                            Layout.fillWidth: true
+                                            text: qsTr("Scan Booklet...")
+                                            font.pixelSize: 12
+                                            font.weight: Font.Medium
+                                            color: !scanBookletItem.enabled ? "#5d606e" : (scanBookletItem.hovered ? "#ffffff" : "#ececf2")
+                                            elide: Text.ElideRight
+                                        }
+
+                                        Label {
+                                            Layout.fillWidth: true
+                                            text: qsTr("Guided saddle-stitch scan & automatic page split")
+                                            font.pixelSize: 10
+                                            color: !scanBookletItem.enabled ? "#4a4d5a" : "#82869a"
+                                            wrapMode: Text.WordWrap
+                                        }
+                                    }
+
+                                    onClicked: {
+                                        scanModesPopup.close()
+                                        bookletScanGuideDialog.open()
+                                    }
+                                }
+
+                                Rectangle {
+                                    Layout.fillWidth: true
+                                    height: 1
+                                    color: "#252734"
+                                }
+
+                                ItemDelegate {
+                                    id: scanBackSidesItem
+                                    objectName: "scanBackSidesMenuItem"
+                                    Layout.fillWidth: true
+                                    implicitHeight: scanBackSidesCol.implicitHeight + 12
+                                    leftPadding: 10
+                                    rightPadding: 10
+                                    topPadding: 6
+                                    bottomPadding: 6
+                                    hoverEnabled: true
+                                    enabled: !backend.busy && backend.scanners.length > 0 && backend.hasAdf && backend.pageCount > 0
+
+                                    background: Rectangle {
+                                        radius: Math.min(4, theme.radius)
+                                        color: (scanBackSidesItem.enabled && scanBackSidesItem.hovered) ? "#242736" : "transparent"
+                                    }
+
+                                    contentItem: ColumnLayout {
+                                        id: scanBackSidesCol
+                                        spacing: 2
+
+                                        RowLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 8
+
+                                            Label {
+                                                Layout.fillWidth: true
+                                                text: qsTr("Scan Back Sides")
+                                                font.pixelSize: 12
+                                                font.weight: Font.Medium
+                                                color: !scanBackSidesItem.enabled ? "#5d606e" : (scanBackSidesItem.hovered ? "#ffffff" : "#ececf2")
+                                                elide: Text.ElideRight
+                                            }
+
+                                            Label {
+                                                text: "Shift+Space"
+                                                font.pixelSize: 10
+                                                font.family: "monospace"
+                                                color: !scanBackSidesItem.enabled ? "#4a4d5a" : "#7f8294"
+                                            }
+                                        }
+
+                                        Label {
+                                            Layout.fillWidth: true
+                                            text: qsTr("Feed flipped stack to interleave back pages")
+                                            font.pixelSize: 10
+                                            color: !scanBackSidesItem.enabled ? "#4a4d5a" : "#82869a"
+                                            wrapMode: Text.WordWrap
+                                        }
+                                    }
+
+                                    onClicked: {
+                                        scanModesPopup.close()
+                                        backend.scanBackSidesAndInterleave()
+                                    }
+                                }
+                            }
                         }
                     }
 
@@ -517,6 +816,8 @@ ApplicationWindow {
                         onClicked: {
                             if (processPopup.visible)
                                 processPopup.close()
+                            if (scanModesPopup.visible)
+                                scanModesPopup.close()
                             profilePopup.visible ? profilePopup.close() : profilePopup.open()
                         }
 
@@ -960,6 +1261,8 @@ ApplicationWindow {
                         onClicked: {
                             if (profilePopup.visible)
                                 profilePopup.close()
+                            if (scanModesPopup.visible)
+                                scanModesPopup.close()
                             processPopup.visible ? processPopup.close() : processPopup.open()
                         }
 
@@ -1224,25 +1527,6 @@ ApplicationWindow {
                             }
                         }
                     }
-
-                    AppButton {
-                        text: qsTr("Scan Backs")
-                        variant: "secondary"
-                        compact: true
-                        visible: backend.pageCount > 0 && backend.hasAdf && !backend.awaitingBackSides && (!backend.hasHardwareDuplex || !backend.manualDuplexMode)
-                        enabled: !backend.busy && backend.scanners.length > 0
-                        onClicked: backend.scanBackSidesAndInterleave()
-                    }
-
-                    AppButton {
-                        text: qsTr("Combine Sides")
-                        variant: "secondary"
-                        compact: true
-                        active: true
-                        visible: backend.canCombineSides && !backend.awaitingBackSides
-                        enabled: !backend.busy
-                        onClicked: backend.combineSides()
-                    }
                 }
             }
 
@@ -1329,6 +1613,7 @@ ApplicationWindow {
                         spacing: 0
 
                         PageStrip {
+                            id: pageStripV
                             visible: !win.compactLayout && backend.pageCount > 0
                             horizontal: false
                             Layout.preferredWidth: 184
@@ -1349,6 +1634,7 @@ ApplicationWindow {
                             Layout.fillHeight: true
                             compact: win.compactLayout
                             dropHighlighted: windowDrop.containsDrag
+                            onOpenBookletDialogRequested: bookletSplitDialog.openForActiveDoc(null)
                         }
                     }
 
@@ -1360,6 +1646,7 @@ ApplicationWindow {
                     }
 
                     PageStrip {
+                        id: pageStripH
                         visible: win.compactLayout && backend.pageCount > 0
                         horizontal: true
                         Layout.fillWidth: true
@@ -1379,6 +1666,7 @@ ApplicationWindow {
                     Layout.preferredWidth: win.compactLayout ? 296 : 332
                     Layout.fillHeight: true
                     onOpenSettingsRequested: settingsDialog.openWithCurrent()
+                    onRequestOverwriteOriginal: confirmDialog.openForOverwrite()
                 }
             }
         }
@@ -1421,10 +1709,19 @@ ApplicationWindow {
                 open()
             }
 
+            function openForOverwrite() {
+                mode = "overwrite"
+                title = qsTr("Overwrite original PDF?")
+                open()
+            }
+
             contentItem: Label {
                 text: confirmDialog.mode === "quit"
                       ? qsTr("You have %n page(s) that have not been archived yet.", "", backend.pageCount)
-                      : qsTr("This removes all %n page(s) from the current workspace.", "", backend.pageCount)
+                      : (confirmDialog.mode === "overwrite"
+                             ? qsTr("Replace \"%1\" on disk with the edited %n page(s)?", "", backend.pageCount)
+                                   .arg(backend.editableSourcePdfName)
+                             : qsTr("This removes all %n page(s) from the current workspace.", "", backend.pageCount))
                 wrapMode: Text.WordWrap
                 color: "#d8d8e0"
             }
@@ -1445,7 +1742,9 @@ ApplicationWindow {
                         onClicked: confirmDialog.reject()
                     }
                     AppButton {
-                        text: confirmDialog.mode === "quit" ? qsTr("Quit") : qsTr("Clear")
+                        text: confirmDialog.mode === "quit"
+                              ? qsTr("Quit")
+                              : (confirmDialog.mode === "overwrite" ? qsTr("Overwrite") : qsTr("Clear"))
                         variant: "danger"
                         onClicked: confirmDialog.accept()
                     }
@@ -1457,6 +1756,8 @@ ApplicationWindow {
                     backend.discardUnsavedSession()
                     win.forceClose = true
                     Qt.quit()
+                } else if (mode === "overwrite") {
+                    backend.overwriteSourcePdf()
                 } else {
                     backend.clearDocument()
                 }
@@ -1465,6 +1766,22 @@ ApplicationWindow {
 
         PresetEditorDialog {
             id: presetEditorDialog
+        }
+
+        BookletScanGuideDialog {
+            id: bookletScanGuideDialog
+            onStartScanRequested: function(outerFirst, feedOrientation) {
+                win.pendingBookletHints = {
+                    outerFirst: outerFirst,
+                    feedOrientation: feedOrientation
+                }
+                backend.startBookletScan()
+            }
+            onImportRequested: backend.openImportDialog()
+        }
+
+        BookletSplitDialog {
+            id: bookletSplitDialog
         }
     }
 }

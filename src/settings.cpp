@@ -16,6 +16,8 @@
 namespace {
 
 QString normalizeLegacyProfileId(const QString &id) {
+    if (id == QStringLiteral("booklet"))
+        return {};
     if (id == QStringLiteral("mail_adf") || id == QStringLiteral("contract_duplex"))
         return QStringLiteral("document");
     if (id == QStringLiteral("envelope_receipt"))

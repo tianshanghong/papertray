@@ -7,6 +7,7 @@ Rectangle {
     color: "#151519"
 
     signal openSettingsRequested()
+    signal requestOverwriteOriginal()
 
     property bool showNewFolderRow: false
     property bool showPdfPassword: false
@@ -1150,31 +1151,52 @@ Rectangle {
 
                     ColumnLayout {
                         Layout.fillWidth: true
-                        spacing: 1
+                        spacing: 2
 
-                        Label {
-                            text: qsTr("Searchable OCR (PDF/A)")
-                            font.pixelSize: 13
-                            color: "#e6e6ec"
-                            elide: Text.ElideRight
+                        RowLayout {
                             Layout.fillWidth: true
+                            spacing: 6
+
+                            Label {
+                                text: qsTr("Searchable OCR (PDF/A)")
+                                font.pixelSize: 13
+                                color: "#e6e6ec"
+                                elide: Text.ElideRight
+                                Layout.fillWidth: true
+                            }
+
+                            Rectangle {
+                                objectName: "ocrPreStatusBadge"
+                                readonly property bool ready: backend.preOcrReadyCount >= backend.pageCount
+                                visible: backend.ocrEnabled && backend.pageCount > 0 &&
+                                         (ready || backend.preOcrBusy || backend.preOcrReadyCount > 0)
+                                implicitWidth: ocrStatusBadgeLbl.implicitWidth + 10
+                                implicitHeight: 18
+                                radius: Math.min(4, theme.radius)
+                                color: ready ? "#1c2b21" : "#1e2436"
+                                border.width: 1
+                                border.color: ready ? "#355a3f" : "#38476b"
+
+                                Label {
+                                    id: ocrStatusBadgeLbl
+                                    anchors.centerIn: parent
+                                    font.pixelSize: 10
+                                    font.weight: Font.Medium
+                                    color: parent.ready ? "#9ece6a" : "#9db8f2"
+                                    text: {
+                                        var _l = translator.language
+                                        return parent.ready
+                                               ? qsTr("OCR ready")
+                                               : qsTr("OCR %1/%2").arg(backend.preOcrReadyCount).arg(backend.pageCount)
+                                    }
+                                }
+                            }
                         }
 
                         Label {
-                            text: {
-                                var _l = translator.language
-                                if (!backend.ocrEnabled || backend.pageCount === 0)
-                                    return backend.ocrLanguageDisplay
-                                if (backend.preOcrReadyCount >= backend.pageCount)
-                                    return backend.ocrLanguageDisplay + " · " + qsTr("OCR ready")
-                                if (backend.preOcrBusy || backend.preOcrReadyCount > 0)
-                                    return backend.ocrLanguageDisplay + " · " + qsTr("OCR %1/%2").arg(backend.preOcrReadyCount).arg(backend.pageCount)
-                                return backend.ocrLanguageDisplay
-                            }
+                            text: backend.ocrLanguageDisplay
                             font.pixelSize: 11
-                            color: (backend.ocrEnabled && backend.pageCount > 0 && backend.preOcrReadyCount >= backend.pageCount)
-                                   ? "#9ece6a"
-                                   : "#7f818d"
+                            color: "#7f818d"
                             elide: Text.ElideRight
                             Layout.fillWidth: true
                         }
@@ -1441,6 +1463,47 @@ Rectangle {
                 anchors.fill: parent
                 anchors.margins: 10
                 spacing: 6
+
+                Rectangle {
+                    Layout.fillWidth: true
+                    visible: backend.canOverwriteSourcePdf
+                    implicitHeight: overwriteRow.implicitHeight + 10
+                    radius: Math.min(6, theme.radius)
+                    color: "#1b1d28"
+                    border.color: "#2d3247"
+
+                    RowLayout {
+                        id: overwriteRow
+                        anchors.fill: parent
+                        anchors.leftMargin: 8
+                        anchors.rightMargin: 6
+                        anchors.topMargin: 5
+                        anchors.bottomMargin: 5
+                        spacing: 6
+
+                        Label {
+                            Layout.fillWidth: true
+                            text: {
+                                var _l = translator.language
+                                return qsTr("Editing %1").arg(backend.editableSourcePdfName)
+                            }
+                            font.pixelSize: 11
+                            color: "#cfd2e0"
+                            elide: Text.ElideMiddle
+                            verticalAlignment: Text.AlignVCenter
+                        }
+
+                        AppButton {
+                            objectName: "overwriteSourcePdfBtn"
+                            text: qsTr("Save Original")
+                            variant: "secondary"
+                            compact: true
+                            enabled: !backend.busy
+                            tooltipText: qsTr("Overwrite the opened original PDF file with your changes")
+                            onClicked: panel.requestOverwriteOriginal()
+                        }
+                    }
+                }
 
                 RowLayout {
                     Layout.fillWidth: true
