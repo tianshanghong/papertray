@@ -1,6 +1,6 @@
 # Maintainer: Wei Wang <me@wwang.tech>
 pkgname=papertray
-pkgver=0.6.0
+pkgver=0.7.0
 pkgrel=1
 pkgdesc='Scan, OCR, AI-name, and archive letters and contracts'
 arch=('x86_64' 'aarch64')
@@ -11,12 +11,12 @@ optdepends=(
   'sane-airscan: Driverless AirScan (eSCL/WSD) network scanning'
   'ocrmypdf: Searchable PDF/A OCR generation'
   'tesseract: OCR engine used by ocrmypdf'
-  'qpdf: Fast pre-OCR merging, PDF metadata, and AES-256 encryption'
+  'qpdf: Lossless native PDF editing/merging, pre-OCR merging, PDF metadata, and AES-256 encryption'
   'gvfs-smb: SMB/CIFS network share archiving via gio'
 )
 makedepends=('gcc' 'make')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('538ac92332546c1cf86324f8dbf57a78b2ccfe792b44a73dd7880f2e00e2a86a')
+sha256sums=('5a1c3eff15c08da95d1df709206b5e17cb75fd3f73aeb44634cd83b2caed4144')
 
 build() {
   cd "$pkgname-$pkgver"
