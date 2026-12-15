@@ -1,6 +1,6 @@
 pkgbase = papertray
 	pkgdesc = Scan, OCR, AI-name, and archive letters and contracts
-	pkgver = 0.7.0
+	pkgver = 0.7.1
 	pkgrel = 1
 	url = https://github.com/tianshanghong/papertray
 	arch = x86_64
@@ -21,7 +21,7 @@ pkgbase = papertray
 	optdepends = tesseract: OCR engine used by ocrmypdf
 	optdepends = qpdf: Lossless native PDF editing/merging, pre-OCR merging, PDF metadata, and AES-256 encryption
 	optdepends = gvfs-smb: SMB/CIFS network share archiving via gio
-	source = papertray-0.7.0.tar.gz::https://github.com/tianshanghong/papertray/archive/refs/tags/v0.7.0.tar.gz
-	sha256sums = 5a1c3eff15c08da95d1df709206b5e17cb75fd3f73aeb44634cd83b2caed4144
+	source = papertray-0.7.1.tar.gz::https://github.com/tianshanghong/papertray/archive/refs/tags/v0.7.1.tar.gz
+	sha256sums = 4990c4598994204bf67899cc649ed8663b23913a8ba3fb1acd3593daf670b39b
 
 pkgname = papertray
