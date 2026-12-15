@@ -2,6 +2,15 @@
 
 All notable changes to Papertray are documented in this file.
 
+## [0.7.1] - 2026-12-15
+
+### Added
+- **Multi-Document Subfolder Inheritance, `Apply to All` & Per-Document Visibility**: Manually splitting a document (`S` / scissors) now inherits the parent document's selected subfolder, and AI split (`✦ Split`) preserves a single-document pre-split subfolder whenever a split item has no AI subfolder match. Added an **Apply to All** button beside **Subfolder (optional)** in multi-document mode, an inline amber notice when documents in the batch target different folders, and per-document destination folders in document-switcher chip tooltips across all 10 translations.
+
+### Fixed
+- **Accurate Multi-Folder Batch Archiving Status**: `Archive All X PDFs` now inspects every archived file's actual parent directory instead of only the last document, clearly reporting `Archived N PDFs across M folders (...)` whenever a split batch writes to multiple folders while keeping the single-folder message when all documents share one destination.
+- **Multi-Folder `Open Archive Folder` & Batch `Copy N PDFs`**: Added `Archiver::fileManagerRevealGroups()` so **Open Archive Folder** reveals archived PDFs across each target folder via `org.freedesktop.FileManager1.ShowItems` (or falls back to their lowest common ancestor folder), and upgraded post-archive clipboard copying (`Copy N PDFs`) and Wayland `wl-copy` exit handoff to copy every PDF in the archived batch instead of only the last file.
+
 ## [0.7.0] - 2026-12-02
 
 ### Added

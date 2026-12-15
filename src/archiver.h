@@ -139,8 +139,15 @@ public:
     static bool archiveFile(const QString &localPdfPath, const QString &destDir,
                             const QString &desiredFilename, QString *archivedLocationOut,
                             QString *errorOut, bool *authNeededOut = nullptr);
+    struct RevealGroup {
+        QString folder;
+        QStringList uris;
+    };
+
     static bool openLocation(const QString &location, QString *errorOut);
     static QStringList fileManagerRevealUris(const QStringList &locations,
                                              QString *fallbackFolderOut = nullptr);
+    static QList<RevealGroup> fileManagerRevealGroups(const QStringList &locations,
+                                                      QString *commonFolderOut = nullptr);
     static bool revealInFileManager(const QStringList &locations, QString *errorOut);
 };

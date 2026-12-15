@@ -4963,6 +4963,136 @@ private slots:
         QCOMPARE(backend.awaitingBackSides(), false);
     }
 
+    void multiDocSubfolderRevealAndBatchCopy()
+    {
+        QTemporaryDir cfgDir;
+        QTemporaryDir imgDir;
+        QTemporaryDir destDir;
+        QVERIFY(cfgDir.isValid() && imgDir.isValid() && destDir.isValid());
+
+        FakeFilePicker picker;
+        Backend backend(cfgDir.path(), &picker);
+        backend.saveSettings(destDir.path(), {}, QStringLiteral("{date}_{subject}_{sender}"),
+                             false, QStringLiteral("eng"), false, QStringLiteral("auto"),
+                             {}, {}, {}, false);
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy(), 5000);
+
+        const QString p1 = createSampleImage(imgDir.filePath(QStringLiteral("m1.png")), QStringLiteral("Doc1 P1"));
+        const QString p2 = createSampleImage(imgDir.filePath(QStringLiteral("m2.png")), QStringLiteral("Doc1 P2"));
+        const QString p3 = createSampleImage(imgDir.filePath(QStringLiteral("m3.png")), QStringLiteral("Doc2 P1"));
+        const QString p4 = createSampleImage(imgDir.filePath(QStringLiteral("m4.png")), QStringLiteral("Doc2 P2"));
+
+        // 1. Manual split inherits parent doc's custom subfolder; mixed flag stays false
+        backend.addPageImagesForTesting({p1, p2, p3, p4}, 300);
+        backend.setSelectedSubfolder(QStringLiteral("Archive/Mail"));
+        QCOMPARE(backend.documentsHaveMixedSubfolders(), false);
+        backend.toggleSplitAtPage(2);
+        QCOMPARE(backend.documentCount(), 2);
+        QCOMPARE(backend.documentsHaveMixedSubfolders(), false);
+        backend.selectDocument(1);
+        QCOMPARE(backend.selectedSubfolder(), QStringLiteral("Archive/Mail"));
+
+        // 2. Diverging Doc 2 subfolder turns documentsHaveMixedSubfolders() true + models expose subfolders
+        backend.setSelectedSubfolder(QStringLiteral("Tax/2026"));
+        QCOMPARE(backend.documentsHaveMixedSubfolders(), true);
+        const QVariantList docModels = backend.documentsModel();
+        QCOMPARE(docModels.size(), 2);
+        QCOMPARE(docModels.at(0).toMap().value(QStringLiteral("subfolder")).toString(),
+                 QStringLiteral("Archive/Mail"));
+        QCOMPARE(docModels.at(1).toMap().value(QStringLiteral("subfolder")).toString(),
+                 QStringLiteral("Tax/2026"));
+
+        // 3. applySubfolderToAllDocuments() syncs all docs to active doc's subfolder and clears mixed flag
+        backend.selectDocument(0); // Archive/Mail
+        backend.applySubfolderToAllDocuments();
+        QCOMPARE(backend.documentsHaveMixedSubfolders(), false);
+        QVERIFY(backend.statusMessage().contains(QStringLiteral("Archive/Mail")));
+        backend.selectDocument(1);
+        QCOMPARE(backend.selectedSubfolder(), QStringLiteral("Archive/Mail"));
+
+        // 4. AI split inherits single pre-split custom subfolder when sp.subfolder is empty, honors explicit
+        backend.clearAllSplits();
+        QCOMPARE(backend.documentCount(), 1);
+        backend.setSelectedSubfolder(QStringLiteral("Archive/Mail"));
+        QList<AiDocSplit> splits{
+            {1, QStringLiteral("2026-12-07"), QStringLiteral("Trade Confirmation"), QStringLiteral("Broker A"), {}},
+            {3, QStringLiteral("2026-11-30"), QStringLiteral("Account Statement"), QStringLiteral("Bank B"), QStringLiteral("Tax/2026")},
+        };
+        backend.applySplitsForTesting(splits);
+        QCOMPARE(backend.documentCount(), 2);
+        backend.selectDocument(0);
+        QCOMPARE(backend.selectedSubfolder(), QStringLiteral("Archive/Mail"));
+        backend.selectDocument(1);
+        QCOMPARE(backend.selectedSubfolder(), QStringLiteral("Tax/2026"));
+        QCOMPARE(backend.documentsHaveMixedSubfolders(), true);
+
+        // 5. archiveAllDocuments() across root + Archive/Mail reports both folders accurately and copies both
+        backend.selectDocument(0);
+        backend.setSelectedSubfolder(QString()); // root
+        backend.selectDocument(1);
+        backend.setSelectedSubfolder(QStringLiteral("Archive/Mail"));
+        QCOMPARE(backend.documentsHaveMixedSubfolders(), true);
+
+        backend.archiveAllDocuments();
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy(), 10000);
+        QVERIFY2(backend.errorMessage().isEmpty(), qPrintable(backend.errorMessage()));
+
+        const QString pdfRoot = destDir.filePath(QStringLiteral("2026-12-07_Trade Confirmation_Broker A.pdf"));
+        const QString pdfSub = destDir.filePath(QStringLiteral("Archive/Mail/2026-11-30_Account Statement_Bank B.pdf"));
+        QVERIFY(QFileInfo::exists(pdfRoot));
+        QVERIFY(QFileInfo::exists(pdfSub));
+        QVERIFY(backend.statusMessage().contains(QStringLiteral("across 2 folders")));
+        QVERIFY(backend.statusMessage().contains(QStringLiteral("Archive root")));
+        QVERIFY(backend.statusMessage().contains(QStringLiteral("Archive/Mail")));
+        QCOMPARE(backend.lastExportedPdfCount(), 2);
+
+        backend.copyLastArchivedPdf();
+        QCOMPARE(backend.statusMessage(), QStringLiteral("Copied 2 PDFs to clipboard."));
+        const QClipboard *cb = QGuiApplication::clipboard();
+        QVERIFY(cb != nullptr);
+        const QMimeData *mime = cb->mimeData();
+        QVERIFY(mime != nullptr);
+        const QList<QUrl> clipUrls = mime->urls();
+        QCOMPARE(clipUrls.size(), 2);
+        QVERIFY(clipUrls.contains(QUrl::fromLocalFile(QFileInfo(pdfRoot).absoluteFilePath())));
+        QVERIFY(clipUrls.contains(QUrl::fromLocalFile(QFileInfo(pdfSub).absoluteFilePath())));
+
+        // 6. Same-folder archiveAllDocuments() uses clean single-folder message
+        backend.clearDocument();
+        backend.addPageImagesForTesting({p1, p2, p3, p4}, 300);
+        backend.setSelectedSubfolder(QStringLiteral("Archive/Mail"));
+        backend.toggleSplitAtPage(2);
+        backend.selectDocument(0);
+        backend.setSubject(QStringLiteral("FirstDoc"));
+        backend.selectDocument(1);
+        backend.setSubject(QStringLiteral("SecondDoc"));
+        QCOMPARE(backend.documentsHaveMixedSubfolders(), false);
+        backend.archiveAllDocuments();
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy(), 10000);
+        QVERIFY2(backend.errorMessage().isEmpty(), qPrintable(backend.errorMessage()));
+        QVERIFY(backend.statusMessage().startsWith(QStringLiteral("Archived 2 PDFs to ")));
+        QVERIFY(!backend.statusMessage().contains(QStringLiteral("across")));
+
+        // 7. Archiver::fileManagerRevealGroups() handles multi-folder local & SMB sets cleanly
+        const QString rootDoc = destDir.filePath(QStringLiteral("One.pdf"));
+        const QString subDoc = destDir.filePath(QStringLiteral("Archive/Mail/Two.pdf"));
+        QDir().mkpath(destDir.filePath(QStringLiteral("Archive/Mail")));
+        write(rootDoc, "%PDF-1.4\n");
+        write(subDoc, "%PDF-1.4\n");
+        QString commonLocal;
+        const QList<Archiver::RevealGroup> localGroups = Archiver::fileManagerRevealGroups({rootDoc, subDoc}, &commonLocal);
+        QCOMPARE(localGroups.size(), 2);
+        QCOMPARE(QDir::cleanPath(commonLocal), QDir::cleanPath(destDir.path()));
+
+        QString commonSmb;
+        const QList<Archiver::RevealGroup> smbGroups = Archiver::fileManagerRevealGroups({
+            QStringLiteral("smb://files.local/Documents/One.pdf"),
+            QStringLiteral("smb://files.local/Documents/999/999.3/Two.pdf"),
+        }, &commonSmb);
+        QCOMPARE(smbGroups.size(), 2);
+        QCOMPARE(commonSmb, QStringLiteral("smb://files.local/Documents"));
+    }
+
 private:
     static void write(const QString &path, const QByteArray &contents)
     {

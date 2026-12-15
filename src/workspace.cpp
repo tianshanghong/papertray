@@ -293,8 +293,21 @@ bool Workspace::toggleSplitAtPage(int index) {
     if (index <= 0 || index >= m_pages.size())
         return false;
     pushUndoSnapshot();
+    const bool creatingSplit = !m_pages.at(index).startsNewDoc;
+    DocMeta parentMeta;
+    if (creatingSplit) {
+        const QList<DocRange> preRanges = computeDocumentRanges();
+        const int docIdx = docIndexForPage(index, preRanges);
+        if (docIdx >= 0 && docIdx < preRanges.size())
+            parentMeta = m_docMeta.value(preRanges.at(docIdx).anchorPageId);
+    }
     m_pages[index].startsNewDoc = !m_pages[index].startsNewDoc;
     normalizeDocumentBreaks();
+    if (creatingSplit && parentMeta.hasCustomSubfolder) {
+        DocMeta &childMeta = m_docMeta[m_pages.at(index).id];
+        childMeta.subfolder = parentMeta.subfolder;
+        childMeta.hasCustomSubfolder = true;
+    }
     m_archivedCleanly = false;
     return true;
 }
@@ -322,6 +335,10 @@ void Workspace::applyDocumentSplits(const QList<AiDocSplit> &splits) {
     if (m_pages.isEmpty() || splits.isEmpty())
         return;
 
+    const QList<DocRange> preRanges = computeDocumentRanges();
+    const bool inheritSinglePre = (preRanges.size() == 1);
+    const DocMeta preMeta = inheritSinglePre ? m_docMeta.value(preRanges.first().anchorPageId) : DocMeta{};
+
     pushUndoSnapshot();
     for (PageItem &p : m_pages)
         p.startsNewDoc = false;
@@ -347,9 +364,39 @@ void Workspace::applyDocumentSplits(const QList<AiDocSplit> &splits) {
         if (!sp.subfolder.isEmpty()) {
             meta.subfolder = sp.subfolder;
             meta.hasCustomSubfolder = true;
+        } else if (inheritSinglePre && preMeta.hasCustomSubfolder && !meta.hasCustomSubfolder) {
+            meta.subfolder = preMeta.subfolder;
+            meta.hasCustomSubfolder = true;
         }
     }
     m_archivedCleanly = false;
+}
+
+bool Workspace::applySubfolderToAll(const QString &subfolder) {
+    if (m_pages.isEmpty())
+        return false;
+
+    const QList<DocRange> ranges = computeDocumentRanges();
+    bool anyChanged = false;
+    for (const DocRange &r : ranges) {
+        const DocMeta meta = m_docMeta.value(r.anchorPageId);
+        if (!meta.hasCustomSubfolder || meta.subfolder != subfolder) {
+            anyChanged = true;
+            break;
+        }
+    }
+    if (!anyChanged)
+        return false;
+
+    const QString today = QDate::currentDate().toString(QStringLiteral("yyyy-MM-dd"));
+    for (const DocRange &r : ranges) {
+        DocMeta &meta = m_docMeta[r.anchorPageId];
+        if (meta.date.isEmpty())
+            meta.date = today;
+        meta.subfolder = subfolder;
+        meta.hasCustomSubfolder = true;
+    }
+    return true;
 }
 
 bool Workspace::rotatePage(int index, int deltaDegrees) {
@@ -1049,7 +1096,8 @@ QVariantList Workspace::pagesModel() const {
     return list;
 }
 
-QVariantList Workspace::documentsModel(const QString &namingTemplate) const {
+QVariantList Workspace::documentsModel(const QString &namingTemplate,
+                                             const QString &fallbackSubfolder) const {
     const QList<DocRange> ranges = computeDocumentRanges();
     const int activeDoc = activeDocumentIndex();
     QVariantList list;
@@ -1068,6 +1116,7 @@ QVariantList Workspace::documentsModel(const QString &namingTemplate) const {
         map.insert(QStringLiteral("pageRangeLabel"), rangeLabel);
         map.insert(QStringLiteral("title"), meta.title);
         map.insert(QStringLiteral("party"), meta.party);
+        map.insert(QStringLiteral("subfolder"), effectiveSubfolder(meta, fallbackSubfolder));
         map.insert(QStringLiteral("filename"), Archiver::formatFilename(namingTemplate, meta.date, meta.title, meta.party));
         map.insert(QStringLiteral("isActive"), r.docIndex == activeDoc);
         list.append(map);

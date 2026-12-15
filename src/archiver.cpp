@@ -2358,6 +2358,72 @@ bool resolveParentFolderAndUri(const QString &location, QString *folderOut, QStr
     return true;
 }
 
+QString lowestCommonFolder(const QStringList &folders) {
+    if (folders.isEmpty())
+        return {};
+    if (folders.size() == 1)
+        return folders.first();
+
+    const bool anySmb = std::any_of(folders.cbegin(), folders.cend(), [](const QString &f) {
+        return Archiver::isSmbDestination(f);
+    });
+    if (anySmb) {
+        QUrl baseUrl;
+        if (!parseSmbUrl(folders.first(), &baseUrl))
+            return folders.last();
+        QStringList commonSegs = baseUrl.path().split(QLatin1Char('/'), Qt::SkipEmptyParts);
+        if (commonSegs.isEmpty())
+            return folders.last();
+
+        for (int i = 1; i < folders.size(); ++i) {
+            QUrl u;
+            if (!parseSmbUrl(folders.at(i), &u) ||
+                u.scheme().compare(baseUrl.scheme(), Qt::CaseInsensitive) != 0 ||
+                u.host().compare(baseUrl.host(), Qt::CaseInsensitive) != 0 ||
+                u.port() != baseUrl.port() ||
+                u.userName() != baseUrl.userName()) {
+                return folders.last();
+            }
+            const QStringList segs = u.path().split(QLatin1Char('/'), Qt::SkipEmptyParts);
+            int k = 0;
+            while (k < commonSegs.size() && k < segs.size() && commonSegs.at(k) == segs.at(k))
+                ++k;
+            commonSegs.resize(k);
+            if (commonSegs.isEmpty())
+                return folders.last();
+        }
+
+        QUrl commonUrl;
+        commonUrl.setScheme(QStringLiteral("smb"));
+        if (!baseUrl.userName().isEmpty())
+            commonUrl.setUserName(baseUrl.userName());
+        commonUrl.setHost(baseUrl.host());
+        if (baseUrl.port() > 0)
+            commonUrl.setPort(baseUrl.port());
+        commonUrl.setPath(QLatin1Char('/') + commonSegs.join(QLatin1Char('/')));
+        return encodedSmbUrl(commonUrl);
+    }
+
+    const QString firstClean = QDir::cleanPath(folders.first());
+    const bool leadingSlash = firstClean.startsWith(QLatin1Char('/'));
+    QStringList commonSegs = firstClean.split(QLatin1Char('/'), Qt::SkipEmptyParts);
+    for (int i = 1; i < folders.size(); ++i) {
+        const QString clean = QDir::cleanPath(folders.at(i));
+        if (clean.startsWith(QLatin1Char('/')) != leadingSlash)
+            return folders.last();
+        const QStringList segs = clean.split(QLatin1Char('/'), Qt::SkipEmptyParts);
+        int k = 0;
+        while (k < commonSegs.size() && k < segs.size() && commonSegs.at(k) == segs.at(k))
+            ++k;
+        commonSegs.resize(k);
+        if (commonSegs.isEmpty())
+            return leadingSlash ? QStringLiteral("/") : folders.last();
+    }
+    return leadingSlash
+               ? (QLatin1Char('/') + commonSegs.join(QLatin1Char('/')))
+               : commonSegs.join(QLatin1Char('/'));
+}
+
 } // namespace
 
 QStringList Archiver::fileManagerRevealUris(const QStringList &locations, QString *fallbackFolderOut) {
@@ -2390,26 +2456,75 @@ QStringList Archiver::fileManagerRevealUris(const QStringList &locations, QStrin
     return uris;
 }
 
+QList<Archiver::RevealGroup> Archiver::fileManagerRevealGroups(const QStringList &locations,
+                                                               QString *commonFolderOut) {
+    if (commonFolderOut)
+        commonFolderOut->clear();
+
+    QList<RevealGroup> groups;
+    QHash<QString, int> idxByFolder;
+    QStringList folders;
+
+    for (const QString &loc : locations) {
+        QString folder;
+        QString uri;
+        if (!resolveParentFolderAndUri(loc, &folder, &uri) || folder.isEmpty())
+            continue;
+        auto it = idxByFolder.constFind(folder);
+        if (it == idxByFolder.constEnd()) {
+            idxByFolder.insert(folder, groups.size());
+            RevealGroup g;
+            g.folder = folder;
+            if (!uri.isEmpty())
+                g.uris.append(uri);
+            groups.append(g);
+            folders.append(folder);
+        } else {
+            RevealGroup &g = groups[it.value()];
+            if (!uri.isEmpty() && !g.uris.contains(uri))
+                g.uris.append(uri);
+        }
+    }
+
+    if (commonFolderOut && !folders.isEmpty())
+        *commonFolderOut = (folders.size() == 1) ? folders.first() : lowestCommonFolder(folders);
+
+    return groups;
+}
+
 bool Archiver::revealInFileManager(const QStringList &locations, QString *errorOut) {
-    QString fallbackFolder;
-    const QStringList uris = fileManagerRevealUris(locations, &fallbackFolder);
-    if (fallbackFolder.isEmpty()) {
+    QString commonFolder;
+    const QList<RevealGroup> groups = fileManagerRevealGroups(locations, &commonFolder);
+    if (groups.isEmpty() || commonFolder.isEmpty()) {
         if (errorOut)
             *errorOut = QObject::tr("No location to open.");
         return false;
     }
 
-    if (!uris.isEmpty() && QDBusConnection::sessionBus().isConnected()) {
-        QDBusMessage msg = QDBusMessage::createMethodCall(
-            QStringLiteral("org.freedesktop.FileManager1"),
-            QStringLiteral("/org/freedesktop/FileManager1"),
-            QStringLiteral("org.freedesktop.FileManager1"),
-            QStringLiteral("ShowItems"));
-        msg << uris << QString();
-        const QDBusMessage reply = QDBusConnection::sessionBus().call(msg, QDBus::Block, 3000);
-        if (reply.type() == QDBusMessage::ReplyMessage)
+    QList<RevealGroup> uriGroups;
+    for (const RevealGroup &g : groups) {
+        if (!g.uris.isEmpty())
+            uriGroups.append(g);
+    }
+
+    if (!uriGroups.isEmpty() && uriGroups.size() <= 4 && QDBusConnection::sessionBus().isConnected()) {
+        bool allOk = true;
+        for (const RevealGroup &g : uriGroups) {
+            QDBusMessage msg = QDBusMessage::createMethodCall(
+                QStringLiteral("org.freedesktop.FileManager1"),
+                QStringLiteral("/org/freedesktop/FileManager1"),
+                QStringLiteral("org.freedesktop.FileManager1"),
+                QStringLiteral("ShowItems"));
+            msg << g.uris << QString();
+            const QDBusMessage reply = QDBusConnection::sessionBus().call(msg, QDBus::Block, 3000);
+            if (reply.type() != QDBusMessage::ReplyMessage) {
+                allOk = false;
+                break;
+            }
+        }
+        if (allOk)
             return true;
     }
 
-    return openLocation(fallbackFolder, errorOut);
+    return openLocation(commonFolder, errorOut);
 }

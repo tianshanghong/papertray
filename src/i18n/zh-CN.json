@@ -56,12 +56,19 @@
   "Applied crop to current document.": "已将裁剪应用到当前文档。",
   "Applied enhancement to all pages.": "已将画面增强应用到全部页面。",
   "Applied only during PDF OCR export (not shown in preview). Leave off to keep exported PDFs identical to preview.": "仅在导出 OCR PDF 时生效（不会反映在预览中）。关闭可确保导出结果与预览完全一致。",
+  "Applied root archive folder to all %n documents.": {
+    "other": "已将全部 %n 份文档设为保存到归档根目录。"
+  },
   "Applied scan preset: %1": "已切换扫描预设：%1",
+  "Applied subfolder \"%1\" to all %n documents.": {
+    "other": "已将子目录“%1”应用到全部 %n 份文档。"
+  },
   "Applies %1 of 9 settings: %2": "将更改 %1/9 项设置：%2",
   "Applies to current document · Undo with Ctrl+Z": "仅应用于当前文档 · 可按 Ctrl+Z 撤销",
   "Apply All": "应用全部",
   "Apply this crop area to all pages": "将该裁剪区域应用到全部页面",
   "Apply this crop area to all pages in the current document": "将该裁剪区域应用到当前文档的所有页面",
+  "Apply to All": "应用到全部",
   "Apply to Doc": "应用当前文档",
   "Apply to saved PDF pages too": "同时修改最终 PDF 画面",
   "Apply tone mode to all pages": "将该色调增强模式应用到全部页面",
@@ -72,8 +79,12 @@
   "Archive Details": "归档信息",
   "Archive PDF": "OCR 并归档 PDF",
   "Archive only the currently selected document": "仅归档当前选中的这一份文档",
+  "Archive root": "归档根目录",
   "Archived %1 (%n remaining)": {
     "other": "已归档 %1（还剩 %n 份）"
+  },
+  "Archived %n PDFs across %1 folders (%2)": {
+    "other": "已批量归档 %n 份 PDF 至 %1 个目录（%2）"
   },
   "Archived %n PDFs to %1": {
     "other": "已批量归档 %n 份 PDF 至：%1"
@@ -174,13 +185,22 @@
   "Connected to %1": "已连接：%1",
   "Converts pages into high-contrast black and white for crisp text documents.": "转为高对比度黑白画面，文字边缘更清晰锐利。",
   "Copied %1 to clipboard.": "已复制 PDF 文件到剪贴板：%1",
+  "Copied %n PDFs to clipboard.": {
+    "other": "已复制 %n 份 PDF 文件到剪贴板。"
+  },
   "Copied OCR text from page %1 (%2 chars).": "已复制第 %1 页的 OCR 文字（共 %2 字）。",
   "Copied OCR text from page %1.": "已复制第 %1 页的识别文字。",
   "Copied document OCR text (%1 chars).": "已复制整份文档的 OCR 文字（共 %1 字）。",
+  "Copy %n PDFs": {
+    "other": "复制全部 %n 份 PDF"
+  },
   "Copy Document Text (OCR)": "复制整份文档文字 (OCR)",
   "Copy PDF": "复制 PDF",
   "Copy PDF file to clipboard": "复制 PDF 文件到剪贴板",
   "Copy Page Text (OCR)": "复制当前页文字 (OCR)",
+  "Copy all %n archived PDF files to clipboard": {
+    "other": "将本次归档的全部 %n 份 PDF 文件复制到剪贴板"
+  },
   "Copy generated PDF file to clipboard": "将生成的 PDF 文件复制到剪贴板",
   "Copy generated PDF file to clipboard (Ctrl+Shift+C)": "将生成的 PDF 文件复制到剪贴板 (Ctrl+Shift+C)",
   "Cover First (Outer → Center)": "封面先扫（外 → 内）",
@@ -223,6 +243,7 @@
   "Document Languages": "文档语言（点击多选）",
   "Document changed before booklet unfolding completed.": "小册子展开完成前文档内容已发生变化。",
   "Documents (%1)": "文档（共 %1 份）",
+  "Documents in this batch target different folders.": "当前批次内的不同文档保存到了不同的子目录。",
   "Done": "完成",
   "Download": "下载",
   "Downloading...": "下载中...",
@@ -274,6 +295,7 @@
   "Fold": "折痕",
   "Fold Seam & Gutter Trim": "对折中线与折痕裁边",
   "Fold Split: %1% / %2%": "中线位置：%1% / %2%",
+  "Folder: %1": "目录：%1",
   "For narrow booklets loaded upright so the center fold runs top-to-bottom.": "适合窄长型小册子竖直放入进纸槽（中缝折痕呈纵向竖直）。",
   "For wider Letter/A4 spreads rotated 90° to fit through the feeder short-edge first.": "适合较宽的 A4/Letter 对折展开页横转 90° 短边先入进纸槽（最常见）。",
   "Free": "自由",
@@ -669,6 +691,9 @@
   "Unpaired (Fronts, then Backs)": "未配对分组 (全正面 → 全背面)",
   "Updated scan preset \"%1\".": "已更新扫描预设“%1”。",
   "Upright (0°)": "竖直正放 (0°)",
+  "Use this subfolder for all %n documents": {
+    "other": "将当前子目录应用到全部 %n 份文档"
+  },
   "Visibly erases scanner dust, gray spots, and dark borders in the saved PDF itself (may fade stamps or photos).": "会直接修改最终保存的 PDF 图像，抹除扫描灰点与黑边（可能会让印章或照片变淡）。",
   "Whiten": "文档增白",
   "Whiten Paper": "文档增白（去灰底 / 黄底）",

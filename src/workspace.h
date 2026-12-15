@@ -112,6 +112,7 @@ public:
     bool toggleSplitAtPage(int index);
     bool clearAllSplits();
     void applyDocumentSplits(const QList<AiDocSplit> &splits);
+    bool applySubfolderToAll(const QString &subfolder);
 
     bool rotatePage(int index, int deltaDegrees);
     bool setPageFineAngle(int index, double degrees);
@@ -155,7 +156,7 @@ public:
     void clear();
 
     QVariantList pagesModel() const;
-    QVariantList documentsModel(const QString &namingTemplate) const;
+    QVariantList documentsModel(const QString &namingTemplate, const QString &fallbackSubfolder = {}) const;
 
 private:
     void pruneEditableSourceIfOrphaned();

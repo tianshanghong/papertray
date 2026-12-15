@@ -52,12 +52,21 @@
   "Applied crop to all pages.": "Corte aplicado a todas as páginas.",
   "Applied crop to current document.": "Corte aplicado ao documento atual.",
   "Applied only during PDF OCR export (not shown in preview). Leave off to keep exported PDFs identical to preview.": "Aplicado apenas na exportação PDF com OCR (não aparece na pré-visualização). Deixe desativado para manter os PDFs exportados idênticos à pré-visualização.",
+  "Applied root archive folder to all %n documents.": {
+    "one": "Pasta raiz do arquivo aplicada a %n documento.",
+    "other": "Pasta raiz do arquivo aplicada a todos os %n documentos."
+  },
   "Applied scan preset: %1": "Perfil de digitalização aplicado: %1",
+  "Applied subfolder \"%1\" to all %n documents.": {
+    "one": "Subpasta \"%1\" aplicada a %n documento.",
+    "other": "Subpasta \"%1\" aplicada a todos os %n documentos."
+  },
   "Applies %1 of 9 settings: %2": "Aplica %1 de 9 ajustes: %2",
   "Applies to current document · Undo with Ctrl+Z": "Aplica-se ao documento atual · Desfazer com Ctrl+Z",
   "Apply All": "Aplicar a tudo",
   "Apply this crop area to all pages": "Aplicar esta área de corte a todas as páginas",
   "Apply this crop area to all pages in the current document": "Aplicar esta área de corte a todas as páginas do documento atual",
+  "Apply to All": "Aplicar a todos",
   "Apply to Doc": "Aplicar ao doc.",
   "Apply to saved PDF pages too": "Aplicar também às páginas do PDF salvo",
   "Apply tone mode to all pages": "Aplicar modo de tom a todas as páginas",
@@ -69,6 +78,11 @@
   "Archive Details": "Detalhes do arquivo",
   "Archive PDF": "Arquivar PDF",
   "Archive only the currently selected document": "Arquivar apenas o documento selecionado",
+  "Archive root": "Raiz do arquivo",
+  "Archived %n PDFs across %1 folders (%2)": {
+    "one": "%n PDF arquivado em %1 pastas (%2)",
+    "other": "%n PDFs arquivados em %1 pastas (%2)"
+  },
   "Archived file was not found.": "O arquivo arquivado não foi encontrado.",
   "Auto": "Auto",
   "Auto (System / Local)": "Automático (Sistema / Local)",
@@ -157,13 +171,25 @@
   "Compact (3)": "Compacta (3)",
   "Converts pages into high-contrast black and white for crisp text documents.": "Converte as páginas em preto e branco de alto contraste para texto bem nítido.",
   "Copied %1 to clipboard.": "%1 copiado para a área de transferência.",
+  "Copied %n PDFs to clipboard.": {
+    "one": "%n PDF copiado para a área de transferência.",
+    "other": "%n PDFs copiados para a área de transferência."
+  },
   "Copied OCR text from page %1 (%2 chars).": "Texto OCR copiado da página %1 (%2 caracteres).",
   "Copied OCR text from page %1.": "Texto OCR copiado da página %1.",
   "Copied document OCR text (%1 chars).": "Texto OCR do documento copiado (%1 caracteres).",
+  "Copy %n PDFs": {
+    "one": "Copiar %n PDF",
+    "other": "Copiar %n PDFs"
+  },
   "Copy Document Text (OCR)": "Copiar texto do documento (OCR)",
   "Copy PDF": "Copiar PDF",
   "Copy PDF file to clipboard": "Copiar PDF para a área de transferência",
   "Copy Page Text (OCR)": "Copiar texto da página (OCR)",
+  "Copy all %n archived PDF files to clipboard": {
+    "one": "Copiar %n arquivo PDF arquivado para a área de transferência",
+    "other": "Copiar todos os %n arquivos PDF arquivados para a área de transferência"
+  },
   "Copy generated PDF file to clipboard": "Copiar arquivo PDF gerado para a área de transferência",
   "Copy generated PDF file to clipboard (Ctrl+Shift+C)": "Copiar PDF para área de transferência (Ctrl+Shift+C)",
   "Cover First (Outer → Center)": "Capa primeiro (Exterior → Centro)",
@@ -201,6 +227,7 @@
   "Document Languages": "Idiomas do documento",
   "Document changed before booklet unfolding completed.": "O documento foi alterado antes da conclusão do desdobramento do livreto.",
   "Documents (%1)": "Documentos (%1)",
+  "Documents in this batch target different folders.": "Os documentos deste lote apontam para pastas diferentes.",
   "Done": "Concluir",
   "Download": "Baixar",
   "Downloading...": "Baixando...",
@@ -252,6 +279,7 @@
   "Fold": "Dobra",
   "Fold Seam & Gutter Trim": "Linha de dobra e corte central",
   "Fold Split: %1% / %2%": "Divisão da dobra: %1% / %2%",
+  "Folder: %1": "Pasta: %1",
   "For narrow booklets loaded upright so the center fold runs top-to-bottom.": "Para livretos estreitos colocados na vertical (dobra central de cima a baixo).",
   "For wider Letter/A4 spreads rotated 90° to fit through the feeder short-edge first.": "Para folhas A4/Carta giradas a 90° entrando primeiro pela borda curta.",
   "Free": "Livre",
@@ -629,6 +657,10 @@
   "Unpaired (Fronts, then Backs)": "Não pareadas (Frentes e versos)",
   "Updated scan preset \"%1\".": "Predefinição \"%1\" atualizada.",
   "Upright (0°)": "Vertical (0°)",
+  "Use this subfolder for all %n documents": {
+    "one": "Usar esta subpasta para %n documento",
+    "other": "Usar esta subpasta para todos os %n documentos"
+  },
   "Visibly erases scanner dust, gray spots, and dark borders in the saved PDF itself (may fade stamps or photos).": "Apaga visivelmente poeira, manchas cinzas e bordas escuras no próprio PDF salvo (pode clarear carimbos ou fotos).",
   "Whiten": "Clarear",
   "Whiten Paper": "Clarear papel",

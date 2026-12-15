@@ -57,12 +57,21 @@
   "Applied crop to all pages.": "Beskæring anvendt på alle sider.",
   "Applied crop to current document.": "Beskæring anvendt på aktuelt dokument.",
   "Applied only during PDF OCR export (not shown in preview). Leave off to keep exported PDFs identical to preview.": "Anvendes kun ved PDF OCR-eksport (vises ikke i forhåndsvisningen). Lad den være slået fra for at holde eksporterede PDF'er identiske med forhåndsvisningen.",
+  "Applied root archive folder to all %n documents.": {
+    "one": "Anvendte arkivets rodmappe til %n dokument.",
+    "other": "Anvendte arkivets rodmappe til alle %n dokumenter."
+  },
   "Applied scan preset: %1": "Scanningsprofil anvendt: %1",
+  "Applied subfolder \"%1\" to all %n documents.": {
+    "one": "Anvendte undermappen \"%1\" på %n dokument.",
+    "other": "Anvendte undermappen \"%1\" på alle %n dokumenter."
+  },
   "Applies %1 of 9 settings: %2": "Anvender %1 af 9 indstillinger: %2",
   "Applies to current document · Undo with Ctrl+Z": "Gælder kun aktuelt dokument · Fortryd med Ctrl+Z",
   "Apply All": "Anvend på alle",
   "Apply this crop area to all pages": "Anvend denne beskæring på alle sider",
   "Apply this crop area to all pages in the current document": "Anvend denne beskæring på alle sider i det aktuelle dokument",
+  "Apply to All": "Anvend på alle",
   "Apply to Doc": "Anvend på dok.",
   "Apply to saved PDF pages too": "Anvend også på gemte PDF-sider",
   "Apply tone mode to all pages": "Anvend farvetone på alle sider",
@@ -74,9 +83,14 @@
   "Archive Details": "Arkivoplysninger",
   "Archive PDF": "Arkivér PDF",
   "Archive only the currently selected document": "Arkivér kun det valgte dokument",
+  "Archive root": "Arkivrod",
   "Archived %1 (%n remaining)": {
     "one": "Arkiverede %1 (%n tilbage)",
     "other": "Arkiverede %1 (%n tilbage)"
+  },
+  "Archived %n PDFs across %1 folders (%2)": {
+    "one": "Arkiverede %n PDF på tværs af %1 mapper (%2)",
+    "other": "Arkiverede %n PDF'er på tværs af %1 mapper (%2)"
   },
   "Archived %n PDFs to %1": {
     "one": "Arkiverede %n PDF til %1",
@@ -174,13 +188,25 @@
   "Connected to %1": "Forbundet til %1",
   "Converts pages into high-contrast black and white for crisp text documents.": "Konverterer sider til skarp sort/hvid høj kontrast.",
   "Copied %1 to clipboard.": "Kopierede %1 til udklipsholder.",
+  "Copied %n PDFs to clipboard.": {
+    "one": "Kopierede %n PDF til udklipsholder.",
+    "other": "Kopierede %n PDF'er til udklipsholder."
+  },
   "Copied OCR text from page %1 (%2 chars).": "Kopiérede OCR-tekst fra side %1 (%2 tegn).",
   "Copied OCR text from page %1.": "Kopiérede OCR-tekst fra side %1.",
   "Copied document OCR text (%1 chars).": "Kopiérede dokumentets OCR-tekst (%1 tegn).",
+  "Copy %n PDFs": {
+    "one": "Kopiér %n PDF",
+    "other": "Kopiér %n PDF'er"
+  },
   "Copy Document Text (OCR)": "Kopiér dokumenttekst (OCR)",
   "Copy PDF": "Kopiér PDF",
   "Copy PDF file to clipboard": "Kopiér PDF-fil til udklipsholder",
   "Copy Page Text (OCR)": "Kopiér sidetekst (OCR)",
+  "Copy all %n archived PDF files to clipboard": {
+    "one": "Kopiér %n arkiveret PDF-fil til udklipsholder",
+    "other": "Kopiér alle %n arkiverede PDF-filer til udklipsholder"
+  },
   "Copy generated PDF file to clipboard": "Kopiér genereret PDF-fil til udklipsholder",
   "Copy generated PDF file to clipboard (Ctrl+Shift+C)": "Kopiér genereret PDF til udklipsholder (Ctrl+Shift+C)",
   "Cover First (Outer → Center)": "Omslag først (Ydre → Indre)",
@@ -219,6 +245,7 @@
   "Document Languages": "Dokumentsprog",
   "Document changed before booklet unfolding completed.": "Dokumentet blev ændret, før udpakningen af hæftet var færdig.",
   "Documents (%1)": "Dokumenter (%1)",
+  "Documents in this batch target different folders.": "Dokumenter i denne batch gemmes i forskellige undermapper.",
   "Done": "Færdig",
   "Download": "Hent",
   "Downloading...": "Henter...",
@@ -270,6 +297,7 @@
   "Fold": "Fold",
   "Fold Seam & Gutter Trim": "Foldelinje og midterbeskæring",
   "Fold Split: %1% / %2%": "Foldedeling: %1% / %2%",
+  "Folder: %1": "Mappe: %1",
   "For narrow booklets loaded upright so the center fold runs top-to-bottom.": "Til smalle hæfter ilagt oprejst med midterfolden fra top til bund.",
   "For wider Letter/A4 spreads rotated 90° to fit through the feeder short-edge first.": "Til bredere A4/Letter-opslag drejet 90° med den korte kant først.",
   "Free": "Fri",
@@ -666,6 +694,10 @@
   "Unpaired (Fronts, then Backs)": "Uparret (Forsider, så bagsider)",
   "Updated scan preset \"%1\".": "Scanningsforudindstillingen \"%1\" er opdateret.",
   "Upright (0°)": "Oprejst (0°)",
+  "Use this subfolder for all %n documents": {
+    "one": "Brug denne undermappe til %n dokument",
+    "other": "Brug denne undermappe til alle %n dokumenter"
+  },
   "Visibly erases scanner dust, gray spots, and dark borders in the saved PDF itself (may fade stamps or photos).": "Fjerner synligt scannerstøv, grå pletter og mørke kanter i selve den gemte PDF (kan blege stempler og fotos).",
   "Whiten": "Hvidt papir",
   "Whiten Paper": "Gør papir hvidt",

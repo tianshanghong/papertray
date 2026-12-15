@@ -197,7 +197,13 @@ Rectangle {
                                     variant: "secondary"
                                     compact: true
                                     active: modelData.isActive
-                                    tooltipText: modelData.filename
+                                    tooltipText: {
+                                        var _l = translator.language
+                                        var folderLabel = (modelData.subfolder && modelData.subfolder.length > 0)
+                                                          ? modelData.subfolder
+                                                          : qsTr("None (save directly here)")
+                                        return modelData.filename + "\n" + qsTr("Folder: %1").arg(folderLabel)
+                                    }
                                     onClicked: backend.selectDocument(modelData.docIndex)
                                 }
                             }
@@ -713,10 +719,33 @@ Rectangle {
                             elide: Text.ElideMiddle
                         }
 
-                        Label {
-                            text: qsTr("Subfolder (optional)")
-                            font.pixelSize: 11
-                            color: "#7f818d"
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 6
+
+                            Label {
+                                Layout.fillWidth: true
+                                text: qsTr("Subfolder (optional)")
+                                font.pixelSize: 11
+                                color: "#7f818d"
+                                elide: Text.ElideRight
+                                verticalAlignment: Text.AlignVCenter
+                            }
+
+                            AppButton {
+                                objectName: "applySubfolderAllBtn"
+                                visible: backend.documentCount > 1
+                                text: qsTr("Apply to All")
+                                variant: "secondary"
+                                compact: true
+                                implicitHeight: 22
+                                enabled: !backend.busy
+                                tooltipText: {
+                                    var _l = translator.language
+                                    return qsTr("Use this subfolder for all %n documents", "", backend.documentCount)
+                                }
+                                onClicked: backend.applySubfolderToAllDocuments()
+                            }
                         }
 
                         RowLayout {
@@ -1115,6 +1144,33 @@ Rectangle {
                             }
                         }
 
+                        Rectangle {
+                            objectName: "mixedSubfoldersHint"
+                            Layout.fillWidth: true
+                            visible: backend.documentsHaveMixedSubfolders
+                            implicitHeight: mixedSubfolderLabel.implicitHeight + 8
+                            radius: Math.min(5, theme.radius)
+                            color: "#221c12"
+                            border.width: 1
+                            border.color: "#524020"
+
+                            Label {
+                                id: mixedSubfolderLabel
+                                anchors.fill: parent
+                                anchors.leftMargin: 8
+                                anchors.rightMargin: 8
+                                anchors.topMargin: 4
+                                anchors.bottomMargin: 4
+                                text: {
+                                    var _l = translator.language
+                                    return qsTr("Documents in this batch target different folders.")
+                                }
+                                font.pixelSize: 11
+                                color: "#e8be72"
+                                wrapMode: Text.WordWrap
+                            }
+                        }
+
                         RowLayout {
                             Layout.fillWidth: true
                             spacing: 6
@@ -1419,12 +1475,23 @@ Rectangle {
                             }
 
                             AppButton {
-                                text: qsTr("Copy PDF")
+                                objectName: "copyLastArchivedBtn"
+                                text: {
+                                    var _l = translator.language
+                                    return backend.lastExportedPdfCount > 1
+                                           ? qsTr("Copy %n PDFs", "", backend.lastExportedPdfCount)
+                                           : qsTr("Copy PDF")
+                                }
                                 variant: "secondary"
                                 compact: true
                                 visible: backend.lastExportedPdfPath.length > 0
                                 enabled: !backend.busy
-                                tooltipText: qsTr("Copy generated PDF file to clipboard")
+                                tooltipText: {
+                                    var _l = translator.language
+                                    return backend.lastExportedPdfCount > 1
+                                           ? qsTr("Copy all %n archived PDF files to clipboard", "", backend.lastExportedPdfCount)
+                                           : qsTr("Copy generated PDF file to clipboard")
+                                }
                                 onClicked: backend.copyLastArchivedPdf()
                             }
 

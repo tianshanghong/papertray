@@ -479,21 +479,27 @@ Backend::Backend(const QString &configDirectory, FilePicker *picker, QObject *pa
 
 Backend::~Backend() {
     m_sessionSaveTimer.stop();
-    if (!m_lastCopiedClipboardPdf.isEmpty() && QFileInfo::exists(m_lastCopiedClipboardPdf) &&
+    if (!m_lastCopiedClipboardPdfs.isEmpty() &&
         qEnvironmentVariable("QT_QPA_PLATFORM") != QStringLiteral("offscreen")) {
         if (QClipboard *cb = QGuiApplication::clipboard()) {
             if (cb->ownsClipboard()) {
-                const QString wlCopy = Archiver::findExecutable(QStringLiteral("wl-copy"));
-                if (!wlCopy.isEmpty()) {
-                    QProcess proc;
-                    proc.setStandardOutputFile(QProcess::nullDevice());
-                    proc.setStandardErrorFile(QProcess::nullDevice());
-                    proc.start(wlCopy, {QStringLiteral("--type"), QStringLiteral("text/uri-list")});
-                    if (proc.waitForStarted(300)) {
-                        const QByteArray payload = QUrl::fromLocalFile(m_lastCopiedClipboardPdf).toEncoded() + "\r\n";
-                        proc.write(payload);
-                        proc.closeWriteChannel();
-                        proc.waitForFinished(300);
+                QByteArray payload;
+                for (const QString &path : m_lastCopiedClipboardPdfs) {
+                    if (!path.isEmpty() && QFileInfo::exists(path))
+                        payload += QUrl::fromLocalFile(path).toEncoded() + "\r\n";
+                }
+                if (!payload.isEmpty()) {
+                    const QString wlCopy = Archiver::findExecutable(QStringLiteral("wl-copy"));
+                    if (!wlCopy.isEmpty()) {
+                        QProcess proc;
+                        proc.setStandardOutputFile(QProcess::nullDevice());
+                        proc.setStandardErrorFile(QProcess::nullDevice());
+                        proc.start(wlCopy, {QStringLiteral("--type"), QStringLiteral("text/uri-list")});
+                        if (proc.waitForStarted(300)) {
+                            proc.write(payload);
+                            proc.closeWriteChannel();
+                            proc.waitForFinished(300);
+                        }
                     }
                 }
             }
@@ -2708,6 +2714,38 @@ void Backend::setSelectedSubfolder(const QString &subfolder) {
         scheduleSessionSave();
 }
 
+bool Backend::documentsHaveMixedSubfolders() const {
+    const QList<DocRange> ranges = m_workspace.computeDocumentRanges();
+    if (ranges.size() <= 1)
+        return false;
+    const QString firstSub = Workspace::effectiveSubfolder(
+        m_workspace.metaForAnchor(ranges.first().anchorPageId), m_selectedSubfolder);
+    for (int i = 1; i < ranges.size(); ++i) {
+        const QString sub = Workspace::effectiveSubfolder(
+            m_workspace.metaForAnchor(ranges.at(i).anchorPageId), m_selectedSubfolder);
+        if (sub != firstSub)
+            return true;
+    }
+    return false;
+}
+
+void Backend::applySubfolderToAllDocuments() {
+    if (m_busy || m_workspace.isEmpty())
+        return;
+
+    const QString target = selectedSubfolder();
+    m_workspace.applySubfolderToAll(target);
+    emit subfolderChanged();
+    emit documentsChanged();
+    if (m_workspace.hasUnsavedWork())
+        scheduleSessionSave();
+
+    const int count = documentCount();
+    setStatus(target.isEmpty()
+                  ? tr("Applied root archive folder to all %n documents.", "", count)
+                  : tr("Applied subfolder \"%1\" to all %n documents.", "", count).arg(target));
+}
+
 QString Backend::sessionDirPath() const {
     if (m_customConfigDir)
         return QDir(m_configDir).filePath(QStringLiteral("session"));
@@ -4225,7 +4263,7 @@ QString Backend::clipboardStagingDir() const {
 }
 
 QString Backend::stagePdfForClipboard(const QString &sourcePdfPath, const QString &desiredFilename,
-                                      QString *errorOut) const {
+                                      QString *errorOut, int minKeepCount) const {
     const QString dirPath = clipboardStagingDir();
     QDir dir(dirPath);
     if (!dir.mkpath(QStringLiteral("."))) {
@@ -4234,12 +4272,13 @@ QString Backend::stagePdfForClipboard(const QString &sourcePdfPath, const QStrin
         return {};
     }
 
-    // Prune staged PDFs older than 24 hours or beyond the 12 most recent entries.
+    // Prune staged PDFs older than 24 hours or beyond max(12, minKeepCount) recent entries.
+    const int keepLimit = qMax(12, minKeepCount);
     const QDateTime cutoff = QDateTime::currentDateTimeUtc().addSecs(-86400);
     const QFileInfoList existing = dir.entryInfoList({QStringLiteral("*.pdf")}, QDir::Files, QDir::Time);
     for (int i = 0; i < existing.size(); ++i) {
         const QFileInfo &fi = existing.at(i);
-        if (i >= 12 || fi.lastModified().toUTC() < cutoff)
+        if (i >= keepLimit || fi.lastModified().toUTC() < cutoff)
             QFile::remove(fi.absoluteFilePath());
     }
 
@@ -4249,9 +4288,27 @@ QString Backend::stagePdfForClipboard(const QString &sourcePdfPath, const QStrin
     return QFileInfo(targetPath).absoluteFilePath();
 }
 
-bool Backend::copyLocalFileToClipboard(const QString &absFilePath, QString *errorOut) {
-    const QFileInfo fi(absFilePath);
-    if (!fi.exists() || fi.size() <= 0) {
+bool Backend::copyLocalFilesToClipboard(const QStringList &absFilePaths, QString *errorOut) {
+    QList<QUrl> urls;
+    QStringList canonicalPaths;
+    QByteArray gnomeData("copy");
+    QSet<QString> seen;
+
+    for (const QString &rawPath : absFilePaths) {
+        const QFileInfo fi(rawPath);
+        if (!fi.exists() || fi.size() <= 0)
+            continue;
+        const QString canonicalPath = fi.absoluteFilePath();
+        if (seen.contains(canonicalPath))
+            continue;
+        seen.insert(canonicalPath);
+        const QUrl fileUrl = QUrl::fromLocalFile(canonicalPath);
+        urls.append(fileUrl);
+        canonicalPaths.append(canonicalPath);
+        gnomeData += '\n' + fileUrl.toEncoded();
+    }
+
+    if (canonicalPaths.isEmpty()) {
         if (errorOut)
             *errorOut = tr("Generated PDF file is missing or empty.");
         return false;
@@ -4264,31 +4321,70 @@ bool Backend::copyLocalFileToClipboard(const QString &absFilePath, QString *erro
         return false;
     }
 
-    const QString canonicalPath = fi.absoluteFilePath();
-    const QUrl fileUrl = QUrl::fromLocalFile(canonicalPath);
     auto *mime = new QMimeData();
-    mime->setUrls({fileUrl});
-    mime->setData(QStringLiteral("x-special/gnome-copied-files"),
-                  QByteArray("copy\n") + fileUrl.toEncoded());
+    mime->setUrls(urls);
+    mime->setData(QStringLiteral("x-special/gnome-copied-files"), gnomeData);
     mime->setData(QStringLiteral("application/x-kde-cutselection"), QByteArray("0"));
-    mime->setText(canonicalPath);
+    mime->setText(canonicalPaths.join(QLatin1Char('\n')));
     cb->setMimeData(mime);
-    m_lastCopiedClipboardPdf = canonicalPath;
+    m_lastCopiedClipboardPdfs = canonicalPaths;
     return true;
 }
 
+bool Backend::copyLocalFileToClipboard(const QString &absFilePath, QString *errorOut) {
+    return copyLocalFilesToClipboard({absFilePath}, errorOut);
+}
+
+int Backend::lastExportedPdfCount() const {
+    if (!m_lastExportedPdfPaths.isEmpty()) {
+        int count = 0;
+        QSet<QString> seen;
+        for (const QString &p : m_lastExportedPdfPaths) {
+            if (p.isEmpty() || seen.contains(p))
+                continue;
+            const QFileInfo fi(p);
+            if (fi.exists() && fi.size() > 0) {
+                seen.insert(p);
+                ++count;
+            }
+        }
+        return count;
+    }
+    const QFileInfo fi(m_lastExportedPdfPath);
+    return (!m_lastExportedPdfPath.isEmpty() && fi.exists() && fi.size() > 0) ? 1 : 0;
+}
+
 void Backend::copyLastArchivedPdf() {
-    if (m_lastExportedPdfPath.isEmpty() || !QFileInfo::exists(m_lastExportedPdfPath)) {
+    QStringList candidates = m_lastExportedPdfPaths;
+    if (candidates.isEmpty() && !m_lastExportedPdfPath.isEmpty())
+        candidates.append(m_lastExportedPdfPath);
+
+    QStringList validPaths;
+    QSet<QString> seen;
+    for (const QString &p : candidates) {
+        if (p.isEmpty() || seen.contains(p))
+            continue;
+        const QFileInfo fi(p);
+        if (fi.exists() && fi.size() > 0) {
+            seen.insert(p);
+            validPaths.append(p);
+        }
+    }
+
+    if (validPaths.isEmpty()) {
         setError(tr("No generated PDF file is available to copy."));
         return;
     }
     clearMessages();
     QString error;
-    if (!copyLocalFileToClipboard(m_lastExportedPdfPath, &error)) {
+    if (!copyLocalFilesToClipboard(validPaths, &error)) {
         setError(error);
         return;
     }
-    setStatus(tr("Copied %1 to clipboard.").arg(QFileInfo(m_lastExportedPdfPath).fileName()));
+    if (validPaths.size() == 1)
+        setStatus(tr("Copied %1 to clipboard.").arg(QFileInfo(validPaths.first()).fileName()));
+    else
+        setStatus(tr("Copied %n PDFs to clipboard.", "", validPaths.size()));
 }
 
 void Backend::runSingleDocumentExport(ExportMode mode, const QString &saveTargetPath) {
@@ -4394,8 +4490,10 @@ void Backend::runSingleDocumentExport(ExportMode mode, const QString &saveTarget
                 return;
             }
 
-            if (!localCopy.isEmpty())
+            if (!localCopy.isEmpty()) {
                 m_lastExportedPdfPath = localCopy;
+                m_lastExportedPdfPaths = {localCopy};
+            }
 
             if (mode == ExportMode::Clipboard) {
                 QString clipErr;
@@ -4569,7 +4667,7 @@ void Backend::archiveAllDocuments() {
         QSet<int> succeededAnchorIds;
         QStringList archivedLocations;
         QStringList succeededSenders;
-        QString lastLocalCopy;
+        QStringList exportedLocalCopies;
         int failedDocNumber = 0;
 
         for (int i = 0; i < jobs.size(); ++i) {
@@ -4606,14 +4704,17 @@ void Backend::archiveAllDocuments() {
             const bool ok = Archiver::archiveFile(uploadPdf, job.destDir, job.filename,
                                                   &archivedLocation, &error, &authNeeded);
             if (ok) {
+                QString localCopy;
                 if (!Archiver::isSmbDestination(archivedLocation) && QFileInfo::exists(archivedLocation)) {
-                    lastLocalCopy = archivedLocation;
+                    localCopy = archivedLocation;
                 } else {
                     const QString archivedName = QFileInfo(archivedLocation).fileName();
-                    lastLocalCopy = stagePdfForClipboard(uploadPdf,
-                                                         archivedName.isEmpty() ? job.filename : archivedName,
-                                                         nullptr);
+                    localCopy = stagePdfForClipboard(uploadPdf,
+                                                     archivedName.isEmpty() ? job.filename : archivedName,
+                                                     nullptr, qMax(12, totalDocs));
                 }
+                if (!localCopy.isEmpty())
+                    exportedLocalCopies.append(localCopy);
             }
             if (uploadIsTemp)
                 QFile::remove(uploadPdf);
@@ -4629,13 +4730,15 @@ void Backend::archiveAllDocuments() {
 
         const int totalCount = jobs.size();
         QMetaObject::invokeMethod(this, [this, totalCount, failedDocNumber, error, authNeeded,
-                                         succeededAnchorIds, archivedLocations, succeededSenders, lastLocalCopy]() {
+                                         succeededAnchorIds, archivedLocations, succeededSenders, exportedLocalCopies]() {
             m_archiving = false;
             setBusyState(false);
             if (m_shuttingDown.load())
                 return;
-            if (!lastLocalCopy.isEmpty())
-                m_lastExportedPdfPath = lastLocalCopy;
+            if (!exportedLocalCopies.isEmpty()) {
+                m_lastExportedPdfPaths = exportedLocalCopies;
+                m_lastExportedPdfPath = exportedLocalCopies.last();
+            }
             for (const QString &s : succeededSenders)
                 recordRecentSender(s);
 
@@ -4673,12 +4776,54 @@ void Backend::archiveAllDocuments() {
             emit documentStateChanged();
 
             const QString lastLoc = archivedLocations.last();
-            const QString folderLoc = Archiver::isSmbDestination(lastLoc)
-                                          ? lastLoc.left(lastLoc.lastIndexOf(QLatin1Char('/')))
-                                          : QFileInfo(lastLoc).absolutePath();
-            setStatus(tr("Archived %n PDFs to %1", "", archivedLocations.size())
-                          .arg(Archiver::displayDestination(folderLoc)),
-                      lastLoc, archivedLocations);
+            auto parentFolderOf = [](const QString &loc) {
+                if (Archiver::isSmbDestination(loc)) {
+                    QString norm = Archiver::normalizeSmbUri(loc);
+                    while (norm.size() > 7 && norm.endsWith(QLatin1Char('/')))
+                        norm.chop(1);
+                    const int slash = norm.lastIndexOf(QLatin1Char('/'));
+                    return (slash > 6) ? norm.left(slash) : norm;
+                }
+                return QDir::cleanPath(QFileInfo(loc).absolutePath());
+            };
+
+            QStringList uniqueFolders;
+            for (const QString &loc : archivedLocations) {
+                const QString folder = parentFolderOf(loc);
+                if (!folder.isEmpty() && !uniqueFolders.contains(folder))
+                    uniqueFolders.append(folder);
+            }
+
+            QString statusMsg;
+            if (uniqueFolders.size() <= 1) {
+                const QString folderLoc = uniqueFolders.isEmpty() ? parentFolderOf(lastLoc) : uniqueFolders.first();
+                statusMsg = tr("Archived %n PDFs to %1", "", archivedLocations.size())
+                                .arg(Archiver::displayDestination(folderLoc));
+            } else {
+                const bool baseSmb = Archiver::isSmbDestination(m_settings.archiveDestination);
+                const QString baseNorm = baseSmb
+                                             ? Archiver::displayDestination(m_settings.archiveDestination)
+                                             : QDir::cleanPath(m_settings.archiveDestination);
+                QStringList labels;
+                labels.reserve(uniqueFolders.size());
+                for (const QString &folder : uniqueFolders) {
+                    const QString folderCmp = baseSmb ? Archiver::displayDestination(folder) : QDir::cleanPath(folder);
+                    if (!baseNorm.isEmpty() && folderCmp == baseNorm) {
+                        labels.append(tr("Archive root"));
+                    } else if (!baseNorm.isEmpty() && folderCmp.startsWith(baseNorm + QLatin1Char('/'))) {
+                        labels.append(folderCmp.mid(baseNorm.size() + 1));
+                    } else {
+                        labels.append(Archiver::displayDestination(folder));
+                    }
+                }
+                const QString summaryLabels = (labels.size() > 3)
+                                                  ? QStringLiteral("%1, %2, …").arg(labels.at(0), labels.at(1))
+                                                  : labels.join(QStringLiteral(", "));
+                statusMsg = tr("Archived %n PDFs across %1 folders (%2)", "", archivedLocations.size())
+                                .arg(uniqueFolders.size())
+                                .arg(summaryLabels);
+            }
+            setStatus(statusMsg, lastLoc, archivedLocations);
             emit archiveSucceeded(lastLoc);
             pumpPreOcrQueue();
         }, Qt::QueuedConnection);

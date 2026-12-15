@@ -55,12 +55,19 @@
   "Applied crop to current document.": "已將裁切套用到目前文件。",
   "Applied enhancement to all pages.": "已將畫面增強套用至全部頁面。",
   "Applied only during PDF OCR export (not shown in preview). Leave off to keep exported PDFs identical to preview.": "僅在匯出 OCR PDF 時套用（不會顯示在預覽中）。維持關閉可確保匯出的 PDF 與預覽完全一致。",
+  "Applied root archive folder to all %n documents.": {
+    "other": "已將全部 %n 份文件設為儲存至歸檔根目錄。"
+  },
   "Applied scan preset: %1": "已套用掃描預設：%1",
+  "Applied subfolder \"%1\" to all %n documents.": {
+    "other": "已將子目錄「%1」套用到全部 %n 份文件。"
+  },
   "Applies %1 of 9 settings: %2": "將變更 %1/9 項設定：%2",
   "Applies to current document · Undo with Ctrl+Z": "僅套用至目前文件 · 可按 Ctrl+Z 復原",
   "Apply All": "套用全部",
   "Apply this crop area to all pages": "將此裁切區域套用到全部頁面",
   "Apply this crop area to all pages in the current document": "將此裁切區域套用到目前文件的所有頁面",
+  "Apply to All": "套用到全部",
   "Apply to Doc": "套用目前文件",
   "Apply to saved PDF pages too": "同時套用到儲存的 PDF 畫面",
   "Apply tone mode to all pages": "將此增強模式套用至全部頁面",
@@ -71,8 +78,12 @@
   "Archive Details": "歸檔資訊",
   "Archive PDF": "OCR 並歸檔 PDF",
   "Archive only the currently selected document": "僅歸檔目前選取的這一份文件",
+  "Archive root": "歸檔根目錄",
   "Archived %1 (%n remaining)": {
     "other": "已歸檔 %1（尚餘 %n 份）"
+  },
+  "Archived %n PDFs across %1 folders (%2)": {
+    "other": "已批次歸檔 %n 份 PDF 至 %1 個目錄（%2）"
   },
   "Archived %n PDFs to %1": {
     "other": "已批次歸檔 %n 份 PDF 至：%1"
@@ -170,13 +181,22 @@
   "Compact (3)": "高壓縮 (3)",
   "Converts pages into high-contrast black and white for crisp text documents.": "轉為高對比黑白畫面，讓文字更清晰銳利。",
   "Copied %1 to clipboard.": "已複製 PDF 檔案至剪貼簿：%1",
+  "Copied %n PDFs to clipboard.": {
+    "other": "已複製 %n 份 PDF 檔案到剪貼簿。"
+  },
   "Copied OCR text from page %1 (%2 chars).": "已複製第 %1 頁的 OCR 文字（共 %2 字）。",
   "Copied OCR text from page %1.": "已複製第 %1 頁的辨識文字。",
   "Copied document OCR text (%1 chars).": "已複製整份文件的 OCR 文字（共 %1 字）。",
+  "Copy %n PDFs": {
+    "other": "複製全部 %n 份 PDF"
+  },
   "Copy Document Text (OCR)": "複製整份文件文字 (OCR)",
   "Copy PDF": "複製 PDF",
   "Copy PDF file to clipboard": "複製 PDF 檔案到剪貼簿",
   "Copy Page Text (OCR)": "複製目前頁面文字 (OCR)",
+  "Copy all %n archived PDF files to clipboard": {
+    "other": "將本次歸檔的全部 %n 份 PDF 檔案複製到剪貼簿"
+  },
   "Copy generated PDF file to clipboard": "將產生的 PDF 檔案複製到剪貼簿",
   "Copy generated PDF file to clipboard (Ctrl+Shift+C)": "將產生的 PDF 檔案複製到剪貼簿 (Ctrl+Shift+C)",
   "Cover First (Outer → Center)": "封面先掃（外 → 內）",
@@ -216,6 +236,7 @@
   "Document Languages": "文件語言（可複選）",
   "Document changed before booklet unfolding completed.": "小冊子展開完成前文件內容已變更。",
   "Documents (%1)": "文件（共 %1 份）",
+  "Documents in this batch target different folders.": "目前批次內的不同文件指定了不同的子目錄。",
   "Done": "完成",
   "Download": "下載",
   "Downloading...": "下載中...",
@@ -267,6 +288,7 @@
   "Fold": "摺痕",
   "Fold Seam & Gutter Trim": "對折中線與折痕裁邊",
   "Fold Split: %1% / %2%": "中線位置：%1% / %2%",
+  "Folder: %1": "目錄：%1",
   "For narrow booklets loaded upright so the center fold runs top-to-bottom.": "適合窄長型小冊子直立放入進紙槽（中縫摺痕呈縱向直立）。",
   "For wider Letter/A4 spreads rotated 90° to fit through the feeder short-edge first.": "適合較寬的 A4/Letter 對摺展開頁橫轉 90° 短邊先入進紙槽（最常見）。",
   "Free": "自由",
@@ -645,6 +667,9 @@
   "Unpaired (Fronts, then Backs)": "未配對分組 (全正面 → 全背面)",
   "Updated scan preset \"%1\".": "已更新掃描預設「%1」。",
   "Upright (0°)": "直立正放 (0°)",
+  "Use this subfolder for all %n documents": {
+    "other": "將目前子目錄套用到全部 %n 份文件"
+  },
   "Visibly erases scanner dust, gray spots, and dark borders in the saved PDF itself (may fade stamps or photos).": "會直接修改最終儲存的 PDF 影像，抹除掃描雜點與黑邊（可能會讓印章或照片變淡）。",
   "Whiten": "文件增白",
   "Whiten Paper": "文件增白（去灰底 / 黃底）",

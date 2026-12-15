@@ -52,12 +52,21 @@
   "Applied crop to all pages.": "Rognage appliqué à toutes les pages.",
   "Applied crop to current document.": "Rognage appliqué au document actif.",
   "Applied only during PDF OCR export (not shown in preview). Leave off to keep exported PDFs identical to preview.": "Appliqué uniquement lors de l'exportation PDF OCR (non visible dans l'aperçu). Laissez désactivé pour que les PDF exportés restent identiques à l'aperçu.",
+  "Applied root archive folder to all %n documents.": {
+    "one": "Dossier racine appliqué à %n document.",
+    "other": "Dossier racine appliqué aux %n documents."
+  },
   "Applied scan preset: %1": "Profil de numérisation appliqué : %1",
+  "Applied subfolder \"%1\" to all %n documents.": {
+    "one": "Sous-dossier « %1 » appliqué à %n document.",
+    "other": "Sous-dossier « %1 » appliqué aux %n documents."
+  },
   "Applies %1 of 9 settings: %2": "Applique %1 sur 9 réglages : %2",
   "Applies to current document · Undo with Ctrl+Z": "S'applique au document actuel · Annuler avec Ctrl+Z",
   "Apply All": "Tout appliquer",
   "Apply this crop area to all pages": "Appliquer ce rognage à toutes les pages",
   "Apply this crop area to all pages in the current document": "Appliquer ce rognage à toutes les pages du document actif",
+  "Apply to All": "Appliquer à tous",
   "Apply to Doc": "Au doc.",
   "Apply to saved PDF pages too": "Appliquer aussi aux pages du PDF final",
   "Apply tone mode to all pages": "Appliquer le mode de tonalité à toutes les pages",
@@ -69,6 +78,11 @@
   "Archive Details": "Détails d'archivage",
   "Archive PDF": "Archiver le PDF",
   "Archive only the currently selected document": "Archiver uniquement le document sélectionné",
+  "Archive root": "Racine de l'archive",
+  "Archived %n PDFs across %1 folders (%2)": {
+    "one": "%n PDF archivé dans %1 dossiers (%2)",
+    "other": "%n PDF archivés dans %1 dossiers (%2)"
+  },
   "Archived file was not found.": "Le fichier archivé est introuvable.",
   "Auto": "Auto",
   "Auto (System / Local)": "Automatique (Système / Local)",
@@ -157,13 +171,25 @@
   "Compact (3)": "Compacte (3)",
   "Converts pages into high-contrast black and white for crisp text documents.": "Convertit les pages en noir et blanc à fort contraste pour un texte net.",
   "Copied %1 to clipboard.": "%1 copié dans le presse-papiers.",
+  "Copied %n PDFs to clipboard.": {
+    "one": "%n PDF copié dans le presse-papiers.",
+    "other": "%n PDF copiés dans le presse-papiers."
+  },
   "Copied OCR text from page %1 (%2 chars).": "Texte OCR de la page %1 copié (%2 caractères).",
   "Copied OCR text from page %1.": "Texte OCR de la page %1 copié.",
   "Copied document OCR text (%1 chars).": "Texte OCR du document copié (%1 caractères).",
+  "Copy %n PDFs": {
+    "one": "Copier %n PDF",
+    "other": "Copier %n PDF"
+  },
   "Copy Document Text (OCR)": "Copier le texte du document (OCR)",
   "Copy PDF": "Copier PDF",
   "Copy PDF file to clipboard": "Copier le PDF dans le presse-papiers",
   "Copy Page Text (OCR)": "Copier le texte de la page (OCR)",
+  "Copy all %n archived PDF files to clipboard": {
+    "one": "Copier %n fichier PDF archivé dans le presse-papiers",
+    "other": "Copier les %n fichiers PDF archivés dans le presse-papiers"
+  },
   "Copy generated PDF file to clipboard": "Copier le fichier PDF généré dans le presse-papiers",
   "Copy generated PDF file to clipboard (Ctrl+Shift+C)": "Copier le PDF généré dans le presse-papiers (Ctrl+Maj+C)",
   "Cover First (Outer → Center)": "Couverture d'abord (Extérieur → Centre)",
@@ -201,6 +227,7 @@
   "Document Languages": "Langues du document",
   "Document changed before booklet unfolding completed.": "Le document a été modifié avant la fin du dépliage du livret.",
   "Documents (%1)": "Documents (%1)",
+  "Documents in this batch target different folders.": "Les documents de ce lot ciblent différents dossiers.",
   "Done": "Terminé",
   "Download": "Télécharger",
   "Downloading...": "Téléchargement...",
@@ -252,6 +279,7 @@
   "Fold": "Pli",
   "Fold Seam & Gutter Trim": "Ligne de pli et rognage central",
   "Fold Split: %1% / %2%": "Séparation au pli : %1 % / %2 %",
+  "Folder: %1": "Dossier : %1",
   "For narrow booklets loaded upright so the center fold runs top-to-bottom.": "Pour les livrets étroits chargés à la verticale (pli central de haut en bas).",
   "For wider Letter/A4 spreads rotated 90° to fit through the feeder short-edge first.": "Pour les feuilles A4/Lettre pivotées à 90° introduites par le petit côté.",
   "Free": "Libre",
@@ -630,6 +658,10 @@
   "Unpaired (Fronts, then Backs)": "Non appariées (Rectos, puis Versos)",
   "Updated scan preset \"%1\".": "Préréglage « %1 » mis à jour.",
   "Upright (0°)": "Vertical (0°)",
+  "Use this subfolder for all %n documents": {
+    "one": "Utiliser ce sous-dossier pour %n document",
+    "other": "Utiliser ce sous-dossier pour les %n documents"
+  },
   "Visibly erases scanner dust, gray spots, and dark borders in the saved PDF itself (may fade stamps or photos).": "Efface visiblement poussières, taches grises et bordures sombres dans le PDF enregistré (peut atténuer tampons et photos).",
   "Whiten": "Blanchir",
   "Whiten Paper": "Blanchir le papier",

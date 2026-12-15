@@ -94,5 +94,33 @@
   "Running OCR (%n pages)...": {
     "one": "Running OCR (%n page)...",
     "other": "Running OCR (%n pages)..."
+  },
+  "Use this subfolder for all %n documents": {
+    "one": "Use this subfolder for %n document",
+    "other": "Use this subfolder for all %n documents"
+  },
+  "Copy %n PDFs": {
+    "one": "Copy %n PDF",
+    "other": "Copy %n PDFs"
+  },
+  "Copy all %n archived PDF files to clipboard": {
+    "one": "Copy %n archived PDF file to clipboard",
+    "other": "Copy all %n archived PDF files to clipboard"
+  },
+  "Applied root archive folder to all %n documents.": {
+    "one": "Applied root archive folder to %n document.",
+    "other": "Applied root archive folder to all %n documents."
+  },
+  "Applied subfolder \"%1\" to all %n documents.": {
+    "one": "Applied subfolder \"%1\" to %n document.",
+    "other": "Applied subfolder \"%1\" to all %n documents."
+  },
+  "Archived %n PDFs across %1 folders (%2)": {
+    "one": "Archived %n PDF across %1 folders (%2)",
+    "other": "Archived %n PDFs across %1 folders (%2)"
+  },
+  "Copied %n PDFs to clipboard.": {
+    "one": "Copied %n PDF to clipboard.",
+    "other": "Copied %n PDFs to clipboard."
   }
 }

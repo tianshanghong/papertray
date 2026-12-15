@@ -102,6 +102,7 @@ class Backend : public QObject {
     Q_PROPERTY(int activeDocPageCount READ activeDocPageCount NOTIFY documentsChanged)
     Q_PROPERTY(QString activeDocFingerprint READ activeDocFingerprint NOTIFY documentsChanged)
     Q_PROPERTY(QVariantList documentsModel READ documentsModel NOTIFY documentsChanged)
+    Q_PROPERTY(bool documentsHaveMixedSubfolders READ documentsHaveMixedSubfolders NOTIFY documentsChanged)
     Q_PROPERTY(bool canSplitAtSelected READ canSplitAtSelected NOTIFY documentsChanged)
     Q_PROPERTY(bool selectedStartsNewDoc READ selectedStartsNewDoc NOTIFY documentsChanged)
     Q_PROPERTY(bool canUnfoldBooklet READ canUnfoldBooklet NOTIFY documentsChanged)
@@ -154,6 +155,7 @@ class Backend : public QObject {
     Q_PROPERTY(QString statusMessage READ statusMessage NOTIFY statusChanged)
     Q_PROPERTY(QString lastArchivedLocation READ lastArchivedLocation NOTIFY statusChanged)
     Q_PROPERTY(QString lastExportedPdfPath READ lastExportedPdfPath NOTIFY statusChanged)
+    Q_PROPERTY(int lastExportedPdfCount READ lastExportedPdfCount NOTIFY statusChanged)
 
 public:
     explicit Backend(const QString &configDirectory = {}, FilePicker *picker = nullptr,
@@ -233,7 +235,8 @@ public:
     int activeDocumentIndex() const { return m_workspace.activeDocumentIndex(); }
     int activeDocPageCount() const;
     QString activeDocFingerprint() const;
-    QVariantList documentsModel() const { return m_workspace.documentsModel(m_settings.namingTemplate); }
+    QVariantList documentsModel() const { return m_workspace.documentsModel(m_settings.namingTemplate, m_selectedSubfolder); }
+    bool documentsHaveMixedSubfolders() const;
     bool canSplitAtSelected() const;
     bool selectedStartsNewDoc() const;
     bool canUnfoldBooklet() const;
@@ -296,6 +299,7 @@ public:
     QString statusMessage() const { return m_statusMessage; }
     QString lastArchivedLocation() const { return m_lastArchivedLocation; }
     QString lastExportedPdfPath() const { return m_lastExportedPdfPath; }
+    int lastExportedPdfCount() const;
 
     Q_INVOKABLE void initialize();
     Q_INVOKABLE void refreshScanners();
@@ -376,6 +380,7 @@ public:
     Q_INVOKABLE void saveAllSettings(const QVariantMap &settings);
     Q_INVOKABLE void refreshSubfolders();
     Q_INVOKABLE void createSubfolder(const QString &name);
+    Q_INVOKABLE void applySubfolderToAllDocuments();
     Q_INVOKABLE void testConnection(const QString &overrideDest = {});
     Q_INVOKABLE void openSmbSignIn();
     Q_INVOKABLE void refreshOcrLanguages();
@@ -556,7 +561,8 @@ private:
     void runSingleDocumentExport(ExportMode mode, const QString &saveTargetPath = {});
     QString clipboardStagingDir() const;
     QString stagePdfForClipboard(const QString &sourcePdfPath, const QString &desiredFilename,
-                                 QString *errorOut) const;
+                                 QString *errorOut, int minKeepCount = 12) const;
+    bool copyLocalFilesToClipboard(const QStringList &absFilePaths, QString *errorOut);
     bool copyLocalFileToClipboard(const QString &absFilePath, QString *errorOut);
     void saveDocumentPdfToPath(const QString &targetPath);
     void savePageImageToPath(int pageIndex, const QString &targetPath);
@@ -664,7 +670,8 @@ private:
     QString m_lastArchivedLocation;
     QStringList m_lastArchivedBatchLocations;
     QString m_lastExportedPdfPath;
-    QString m_lastCopiedClipboardPdf;
+    QStringList m_lastExportedPdfPaths;
+    QStringList m_lastCopiedClipboardPdfs;
 
     bool m_pdfEncryptEnabled = false;
     QString m_pdfPassword;
