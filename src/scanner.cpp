@@ -240,9 +240,48 @@ bool Scanner::geometryForPageSize(const QString &pageSize, const ScannerOptions 
     } else if (normalized == QStringLiteral("a5")) {
         w = 148.0;
         h = 210.0;
+    } else if (normalized == QStringLiteral("a6")) {
+        w = 105.0;
+        h = 148.0;
+    } else if (normalized == QStringLiteral("b5")) {
+        w = 176.0;
+        h = 250.0;
+    } else if (normalized == QStringLiteral("a3")) {
+        w = 297.0;
+        h = 420.0;
     } else if (normalized == QStringLiteral("legal")) {
         w = 215.9;
         h = 355.6;
+    } else if (normalized == QStringLiteral("env10") || normalized == QStringLiteral("#10") ||
+               normalized == QStringLiteral("10") || normalized == QStringLiteral("envelope10") ||
+               normalized == QStringLiteral("us10")) {
+        w = 104.8;
+        h = 241.3;
+    } else if (normalized == QStringLiteral("env9") || normalized == QStringLiteral("#9") ||
+               normalized == QStringLiteral("9") || normalized == QStringLiteral("envelope9")) {
+        w = 98.4;
+        h = 225.4;
+    } else if (normalized == QStringLiteral("env6_75") || normalized == QStringLiteral("env6.75") ||
+               normalized == QStringLiteral("#6.75") || normalized == QStringLiteral("#6¾") ||
+               normalized == QStringLiteral("6_75") || normalized == QStringLiteral("6.75")) {
+        w = 92.1;
+        h = 165.1;
+    } else if (normalized == QStringLiteral("env6x9") || normalized == QStringLiteral("env_6x9") ||
+               normalized == QStringLiteral("6x9") || normalized == QStringLiteral("6×9")) {
+        w = 152.4;
+        h = 228.6;
+    } else if (normalized == QStringLiteral("dl") || normalized == QStringLiteral("env_dl") ||
+               normalized == QStringLiteral("envdl")) {
+        w = 110.0;
+        h = 220.0;
+    } else if (normalized == QStringLiteral("c5") || normalized == QStringLiteral("env_c5") ||
+               normalized == QStringLiteral("envc5")) {
+        w = 162.0;
+        h = 229.0;
+    } else if (normalized == QStringLiteral("c6") || normalized == QStringLiteral("env_c6") ||
+               normalized == QStringLiteral("envc6")) {
+        w = 114.0;
+        h = 162.0;
     } else {
         return false; // "Auto" leaves scanner geometry at hardware/auto defaults.
     }

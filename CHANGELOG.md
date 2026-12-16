@@ -2,6 +2,12 @@
 
 All notable changes to Papertray are documented in this file.
 
+## [0.7.2] - 2026-12-15
+
+### Added
+- **Common Envelope & ISO 216 Scan Page Sizes**: Added 7 envelope sizes (`Env10`, `Env9`, `Env6_75`, `Env6x9`, `DL`, `C5`, `C6`) and 3 ISO 216 paper sizes (`A6`, `B5`, `A3`) to the scan-bar page size selector, Scan Profile **Preset Editor**, and headless `--size` CLI flag (15 page sizes total with hardware boundary clamping and CLI aliases across all 10 UI languages).
+- **Expanded Envelope & ISO 216 Physical Crop Presets (41 Total Presets)**: Expanded the Crop mode **Envelopes** category and `--crop-preset` CLI flag from 4 to 15 international envelope standards—adding US #9 (`env9`), US #6¾ (`env6_75`), Monarch (`env_monarch`), 6×9 Catalog (`env_6x9`), 9×12 Catalog (`env_9x12`), A7 Greeting (`env_a7`), A2 Invitation (`env_a2`), ISO C4 (`c4`), ISO C6/C5 (`c65`), ISO B6 (`b6_env`), and Japanese Chou #3 (`env_chou3`) alongside existing US #10, DL, C5, and C6—and added ISO 216 `A3`, `B4`, and `B6` paper presets (plus corrected the EU business card standard label to `EU 85×55 mm`), bringing total searchable physical crop presets to 41 across all 10 UI languages.
+
 ## [0.7.1] - 2026-12-15
 
 ### Added

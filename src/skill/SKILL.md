@@ -57,7 +57,8 @@ papertray open [file]
 
 - Settings live in `~/.config/papertray/settings.json` and default to `~/Documents/Archive`.
 - `--duplex` automatically uses the scanner's hardware 2-sided ADF feeder option when supported.
-- `--crop-preset <key>` center-crops to standard physical sizes (e.g. `id1`, `id2`, `biz_us`, `biz_iso`, `biz_cn`, `passport_page`, `passport_spread`, `check_personal`, `check_business`, `receipt_80`, `receipt_58`, `env10`, `dl`, `c5`, `c6`, `photo_4x6`, `photo_passport_iso`, `letter`, `a4`, `legal`, `a5`, `a6`, `b5`, `statement`).
+- `--size <key>` sets scanner capture geometry (`Auto`, `Letter`, `Legal`, `A4`, `A5`, `A6`, `B5`, `A3`, `Env10`, `Env9`, `Env6_75`, `Env6x9`, `DL`, `C5`, `C6`).
+- `--crop-preset <key>` center-crops to standard physical sizes (e.g. `id1`, `id2`, `biz_us`, `biz_iso`, `biz_cn`, `passport_page`, `passport_spread`, `check_personal`, `check_business`, `receipt_80`, `receipt_58`, `env10`, `env9`, `env6_75`, `env_monarch`, `env_6x9`, `env_9x12`, `env_a7`, `env_a2`, `dl`, `c4`, `c5`, `c65`, `c6`, `b6_env`, `env_chou3`, `photo_4x6`, `photo_passport_iso`, `letter`, `a4`, `legal`, `a3`, `a5`, `a6`, `b4`, `b5`, `b6`, `statement`).
 - `--subfolder <path>` supports nested archive paths (e.g. `"Medical/Dental"` or `"Taxes/2026"`), creating missing parent/child folders on archive.
 - `--password <pw>` encrypts the output PDF with AES-256 via `qpdf`.
 - SMB destinations (`smb://server/share/folder`) are mounted automatically via `gio mount` using desktop keyring credentials.

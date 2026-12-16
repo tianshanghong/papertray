@@ -55,6 +55,18 @@ ApplicationWindow {
         }
     }
 
+    function pageSizeDisplayLabel(key) {
+        if (key === "Auto") return qsTr("Auto")
+        if (key === "Env10") return qsTr("#10 Envelope")
+        if (key === "Env9") return qsTr("#9 Envelope")
+        if (key === "Env6_75") return qsTr("#6¾ Envelope")
+        if (key === "Env6x9") return qsTr("6×9\" Envelope")
+        if (key === "DL") return qsTr("DL Envelope")
+        if (key === "C5") return qsTr("C5 Envelope")
+        if (key === "C6") return qsTr("C6 Envelope")
+        return key
+    }
+
     function requestClearWorkspace() {
         if (backend.busy || backend.pageCount <= 0)
             return
@@ -762,7 +774,7 @@ ApplicationWindow {
                             if (p.scanDpi && p.scanDpi > 0)
                                 parts.push(p.scanDpi + " DPI")
                             if (p.pageSize && p.pageSize.length > 0 && (verbose || p.pageSize !== "Auto" || !p.builtIn))
-                                parts.push(p.pageSize === "Auto" ? qsTr("Auto") : p.pageSize)
+                                parts.push(win.pageSizeDisplayLabel(p.pageSize))
                             if (p.enhanceMode && p.enhanceMode.length > 0)
                                 parts.push(enhanceLabel(p.enhanceMode))
 
@@ -1181,13 +1193,18 @@ ApplicationWindow {
 
                     AppCombo {
                         id: pageSizeCombo
+                        objectName: "pageSizeCombo"
                         compact: true
-                        width: 94
+                        width: 126
+                        popupMinWidth: 190
                         enabled: !backend.busy
-                        readonly property var sizeKeys: ["Auto", "Letter", "A4", "A5", "Legal"]
+                        readonly property var sizeKeys: ["Auto", "Letter", "Legal", "A4", "A5", "A6", "B5", "A3", "Env10", "Env9", "Env6_75", "Env6x9", "DL", "C5", "C6"]
                         model: {
                             var _l = translator.language
-                            return [qsTr("Auto"), "Letter", "A4", "A5", "Legal"]
+                            var out = []
+                            for (var i = 0; i < sizeKeys.length; ++i)
+                                out.push(win.pageSizeDisplayLabel(sizeKeys[i]))
+                            return out
                         }
                         function syncIndex() {
                             var idx = sizeKeys.indexOf(backend.pageSize)

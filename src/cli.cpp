@@ -48,7 +48,7 @@ void printUsage() {
         "    --duplex                          Use hardware 2-sided ADF feeder when supported\n"
         "    --mode <Color|Gray>               Color mode\n"
         "    --resolution <dpi>                Scan resolution in DPI\n"
-        "    --size <Auto|Letter|A4|A5|Legal>  Page size crop\n"
+        "    --size <Auto|Letter|Legal|A4|A5|A6|B5|A3|Env10|Env9|Env6_75|Env6x9|DL|C5|C6>  Page size crop\n"
         "    --crop-preset <key>               Center-crop to ISO/standard size (e.g. id1, passport_page, dl)\n"
         "    --date <YYYY-MM-DD>               Document date (default today)\n"
         "    --subject <text>                  Document subject\n"

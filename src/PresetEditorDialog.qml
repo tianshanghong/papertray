@@ -67,10 +67,22 @@ Dialog {
     }
 
     readonly property var pageSizeOptions: {
-        var list = ["Auto", "Letter", "A4", "A5", "Legal"]
+        var list = ["Auto", "Letter", "Legal", "A4", "A5", "A6", "B5", "A3", "Env10", "Env9", "Env6_75", "Env6x9", "DL", "C5", "C6"]
         if (valPageSize.length > 0 && list.indexOf(valPageSize) < 0)
             list.push(valPageSize)
         return list
+    }
+
+    function pageSizeDisplayLabel(key) {
+        if (key === "Auto") return qsTr("Auto")
+        if (key === "Env10") return qsTr("#10 Envelope")
+        if (key === "Env9") return qsTr("#9 Envelope")
+        if (key === "Env6_75") return qsTr("#6¾ Envelope")
+        if (key === "Env6x9") return qsTr("6×9\" Envelope")
+        if (key === "DL") return qsTr("DL Envelope")
+        if (key === "C5") return qsTr("C5 Envelope")
+        if (key === "C6") return qsTr("C6 Envelope")
+        return key
     }
 
     function enhanceDisplayLabel(mode) {
@@ -93,7 +105,7 @@ Dialog {
         if (useDpi)
             parts.push(valDpi + " DPI")
         if (usePageSize)
-            parts.push(valPageSize === "Auto" ? qsTr("Auto") : valPageSize)
+            parts.push(dialog.pageSizeDisplayLabel(valPageSize))
         if (useEnhance)
             parts.push(enhanceDisplayLabel(valEnhance))
         if (useAutoCrop)
@@ -577,13 +589,14 @@ Dialog {
                 AppCombo {
                     id: pageSizeCombo
                     compact: true
-                    implicitWidth: 118
+                    implicitWidth: 148
+                    popupMinWidth: 190
                     model: {
                         var _l = translator.language
                         var keys = dialog.pageSizeOptions
                         var out = []
                         for (var i = 0; i < keys.length; ++i)
-                            out.push(keys[i] === "Auto" ? qsTr("Auto") : keys[i])
+                            out.push(dialog.pageSizeDisplayLabel(keys[i]))
                         return out
                     }
                     function syncIndex() {

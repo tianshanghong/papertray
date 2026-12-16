@@ -15,7 +15,7 @@ struct ScanProfile {
     QString scanSource;        // "" = keep current, "Flatbed", "ADF"
     QString scanMode;          // "" = keep current, "Color", "Gray"
     int scanDpi = 0;           // 0 = keep current
-    QString pageSize;          // "" = keep current, "Auto", "Letter", "A4", "A5", "Legal"
+    QString pageSize;          // "" = keep current, "Auto", "Letter", "Legal", "A4", "A5", "A6", "B5", "A3", "Env10", "Env9", "Env6_75", "Env6x9", "DL", "C5", "C6"
     int duplexMode = -1;       // -1 = keep current, 0 = 1-Sided, 1 = 2-Sided
     int autoDeskew = -1;       // -1 = keep current, 0 = off, 1 = on
     int autoCrop = -1;         // -1 = keep current, 0 = off, 1 = on

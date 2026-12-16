@@ -39,7 +39,7 @@ Papertray is written in **C++17 & Qt 6** to bridge the gap between bare-bones sc
 | **Streaming ADF & Live Pre-OCR** | **Live stream + batched multi-core pre-OCR & status pill** | Basic | No | Server queue only |
 | **Saddle-Stitch Booklet Unfolding** | **Guided scan + 2-step studio + auto-orient & fold crop** | No | No | No |
 | **Lossless Native PDF Editing** | **Yes — `qpdf` passthrough, drag reorder, rescan/replace & Save Original** | Re-encodes | Re-encodes | Ingest only |
-| **Smart Crop, Split & Redaction** | **27 ISO presets, flatbed multi-item split, 2-up ID & pixel-burned blackout** | Basic crop | Basic crop | No |
+| **Smart Crop, Split & Redaction** | **41 ISO/ANSI presets (incl. 15 envelopes), flatbed multi-item split, 2-up ID & pixel-burned blackout** | Basic crop | Basic crop | No |
 | **AI Naming, Routing & Batch Split** | **Built-in (`agy` / `claude` / `codex` / Ollama / API) + nested subfolders** | No | No | Server-side AI plugins |
 | **NAS / SMB, AES-256 & Recovery** | **Native `gio` SMB + session AES-256 + draft crash recovery** | Local only | Local only | Is the archive server |
 | **Scriptable `--json` CLI & Agents** | **Yes (`papertray skill install`)** | No | Partial (`naps2.console`) | REST API only |
@@ -61,13 +61,13 @@ Unfold center-stapled mail booklets (insurance policies, member handbooks, finan
 - **Fast C++ + OSD auto-orientation**: Dual-axis projection profiles across inner spreads find upright vs. sideways orientation first, using Tesseract OSD strictly to disambiguate 180° flips with confidence guarding and dense-spread outer-margin detection.
 - **Verify & split safely**: **Step 2 (Verify Order & Split)** previews the 4 resulting corners (`Page 1`, `Page 2`, `Page N-1`, `Page N`) with *Outer ↔ Center*, *Swap Front / Back*, RTL reading order, trailing blank trimming, and single-step atomic `Ctrl+Z` / `Ctrl+Shift+Z` Undo/Redo.
 
-### Smart Crop, 27 ISO Presets & Irreversible Redaction
+### Smart Crop, 41 Standard Size Presets & Irreversible Redaction
 
 <table>
   <tr>
     <td width="50%" align="center" valign="top">
-      <img src="assets/crop-presets.png" alt="Searchable 27 ISO physical size presets dropdown alongside ID-1 cropped flatbed scan" width="100%" />
-      <sub><b>27 Searchable ISO/ANSI Size Presets</b> — Keyboard-filtered cards, passports, checks, receipts &amp; envelopes with live <code>mm / in</code> dimensions</sub>
+      <img src="assets/crop-presets.png" alt="Searchable 41 ISO/ANSI physical size presets dropdown alongside ID-1 cropped flatbed scan" width="100%" />
+      <sub><b>41 Searchable ISO/ANSI Size Presets</b> — Keyboard-filtered cards, passports, checks, receipts, 15 envelopes &amp; ISO 216 paper sizes with live <code>mm / in</code> dimensions</sub>
     </td>
     <td width="50%" align="center" valign="top">
       <img src="assets/redact-mode.png" alt="Irreversible pixel-burned redaction mode with AES-256 encryption and live OCR readiness pill" width="100%" />
@@ -76,7 +76,7 @@ Unfold center-stapled mail booklets (insurance policies, member handbooks, finan
   </tr>
 </table>
 
-- **27 standard physical presets + auto-crop**: Keyboard-searchable `C` crop overlay (`ISO/IEC 7810 ID-1/ID-2`, `ICAO 9303 TD3` single & 2-page passports, `ANSI X9.100` checks, 80/58 mm POS receipts, `ISO 269` / `USPS` envelopes, photos, `US Letter` / `Legal` / `ISO 216`), zero-border flatbed auto-crop with paper-edge straightening, and live `0.1°` tilt alignment.
+- **41 standard physical presets + envelope & ISO 216 scan sizes + auto-crop**: Keyboard-searchable `C` crop overlay (`ISO/IEC 7810 ID-1/ID-2`, `ICAO 9303 TD3` single & 2-page passports, `ANSI X9.100` checks, 80/58 mm POS receipts, 15 `USPS` / `ISO 269` / `JIS` envelopes including `#10`, `#9`, `#6¾`, `Monarch`, `6×9`, `9×12`, `A7`, `A2`, `DL`, `C4`, `C5`, `C6/C5`, `C6`, `B6`, `Chou #3`, photos, `US Letter` / `Legal` / `ISO 216` `A3–A6` & `B4–B6`), direct scan-bar/CLI page sizes (`A6`, `B5`, `A3`, `Env10`, `Env9`, `Env6_75`, `Env6x9`, `DL`, `C5`, `C6`), zero-border flatbed auto-crop with paper-edge straightening, and live `0.1°` tilt alignment.
 - **Multi-item flatbed split & 2-up ID merge**: Drop multiple receipts or cards on a single flatbed pass and run **Split Items** to extract individually cropped, edge-straightened pages, or press `M` to combine two sides onto one scale-accurate A4/Letter sheet.
 - **Irreversible pixel-burned redaction**: Press `R` to drag blackouts over SSNs, account numbers, or medical IDs — boxes burn directly into raster pixels **before** OCR and PDF/image export so hidden text can never leak underneath.
 - **Live scan bar & partial-override profiles**: Switch **Auto-Process** (`Whiten`, `Crisp B&W`, `Auto-Crop`, `Deskew`, `Skip Blanks`) on the fly, or save custom **Scan Profiles** that override only selected capture parameters.

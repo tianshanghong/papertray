@@ -1161,7 +1161,7 @@ QList<CropSizePreset> PageEnhancer::standardCropPresets() {
         {QStringLiteral("biz_us"), QStringLiteral("cards"), QStringLiteral("Business Card (US)"),
          QStringLiteral("3.5×2 in"), 88.9, 50.8},
         {QStringLiteral("biz_iso"), QStringLiteral("cards"), QStringLiteral("Business Card (EU / ISO)"),
-         QStringLiteral("ISO 7810"), 85.0, 55.0},
+         QStringLiteral("EU 85×55 mm"), 85.0, 55.0},
         {QStringLiteral("biz_cn"), QStringLiteral("cards"), QStringLiteral("Business Card (CN / JP)"),
          QStringLiteral("90×54 mm"), 90.0, 54.0},
 
@@ -1180,13 +1180,35 @@ QList<CropSizePreset> PageEnhancer::standardCropPresets() {
          QStringLiteral("POS 58 mm"), 58.0, 150.0},
 
         {QStringLiteral("env10"), QStringLiteral("envelopes"), QStringLiteral("#10 Envelope (US)"),
-         QStringLiteral("USPS #10"), 241.3, 104.8},
+         QStringLiteral("USPS #10 / 9.5×4.125 in"), 241.3, 104.8},
+        {QStringLiteral("env9"), QStringLiteral("envelopes"), QStringLiteral("#9 Envelope (US)"),
+         QStringLiteral("USPS #9 / 8.875×3.875 in"), 225.4, 98.4},
+        {QStringLiteral("env6_75"), QStringLiteral("envelopes"), QStringLiteral("#6¾ Envelope (US)"),
+         QStringLiteral("USPS #6¾ / 6.5×3.625 in"), 165.1, 92.1},
+        {QStringLiteral("env_monarch"), QStringLiteral("envelopes"), QStringLiteral("Monarch Envelope (US)"),
+         QStringLiteral("7.5×3.875 in"), 190.5, 98.4},
+        {QStringLiteral("env_6x9"), QStringLiteral("envelopes"), QStringLiteral("6×9\" Booklet Envelope"),
+         QStringLiteral("USPS 6×9 in"), 228.6, 152.4},
+        {QStringLiteral("env_9x12"), QStringLiteral("envelopes"), QStringLiteral("9×12\" Catalog Envelope"),
+         QStringLiteral("USPS 9×12 in"), 304.8, 228.6},
+        {QStringLiteral("env_a7"), QStringLiteral("envelopes"), QStringLiteral("A7 Invitation Envelope"),
+         QStringLiteral("5.25×7.25 in"), 184.2, 133.4},
+        {QStringLiteral("env_a2"), QStringLiteral("envelopes"), QStringLiteral("A2 Invitation Envelope"),
+         QStringLiteral("4.375×5.75 in"), 146.1, 111.1},
         {QStringLiteral("dl"), QStringLiteral("envelopes"), QStringLiteral("DL Envelope"),
-         QStringLiteral("ISO 269 DL"), 220.0, 110.0},
+         QStringLiteral("ISO 269 DL / GB ZL"), 220.0, 110.0},
+        {QStringLiteral("c4"), QStringLiteral("envelopes"), QStringLiteral("C4 Envelope"),
+         QStringLiteral("ISO 269 C4"), 324.0, 229.0},
         {QStringLiteral("c5"), QStringLiteral("envelopes"), QStringLiteral("C5 Envelope"),
          QStringLiteral("ISO 269 C5"), 229.0, 162.0},
+        {QStringLiteral("c65"), QStringLiteral("envelopes"), QStringLiteral("C6/C5 Envelope"),
+         QStringLiteral("ISO 269 C6/C5"), 229.0, 114.0},
         {QStringLiteral("c6"), QStringLiteral("envelopes"), QStringLiteral("C6 Envelope"),
          QStringLiteral("ISO 269 C6"), 162.0, 114.0},
+        {QStringLiteral("b6_env"), QStringLiteral("envelopes"), QStringLiteral("B6 Envelope"),
+         QStringLiteral("ISO 269 B6 / GB #2"), 176.0, 125.0},
+        {QStringLiteral("env_chou3"), QStringLiteral("envelopes"), QStringLiteral("Chou 3 Envelope (JP)"),
+         QStringLiteral("JIS 長形3号"), 235.0, 120.0},
 
         {QStringLiteral("photo_4x6"), QStringLiteral("photos"), QStringLiteral("4×6\" Photo / Postcard"),
          QStringLiteral("4R / 4×6 in"), 152.4, 101.6},
@@ -1205,12 +1227,18 @@ QList<CropSizePreset> PageEnhancer::standardCropPresets() {
          QStringLiteral("ISO 216"), 210.0, 297.0},
         {QStringLiteral("legal"), QStringLiteral("paper"), QStringLiteral("US Legal"),
          QStringLiteral("8.5×14 in"), 215.9, 355.6},
+        {QStringLiteral("a3"), QStringLiteral("paper"), QStringLiteral("A3"),
+         QStringLiteral("ISO 216"), 297.0, 420.0},
         {QStringLiteral("a5"), QStringLiteral("paper"), QStringLiteral("A5"),
          QStringLiteral("ISO 216"), 148.0, 210.0},
         {QStringLiteral("a6"), QStringLiteral("paper"), QStringLiteral("A6"),
          QStringLiteral("ISO 216"), 105.0, 148.0},
+        {QStringLiteral("b4"), QStringLiteral("paper"), QStringLiteral("B4"),
+         QStringLiteral("ISO 216"), 250.0, 353.0},
         {QStringLiteral("b5"), QStringLiteral("paper"), QStringLiteral("B5"),
          QStringLiteral("ISO 216"), 176.0, 250.0},
+        {QStringLiteral("b6"), QStringLiteral("paper"), QStringLiteral("B6"),
+         QStringLiteral("ISO 216"), 125.0, 176.0},
         {QStringLiteral("statement"), QStringLiteral("paper"), QStringLiteral("Half Letter (Statement)"),
          QStringLiteral("ANSI A/2"), 139.7, 215.9},
     };
@@ -1227,6 +1255,18 @@ CropSizePreset PageEnhancer::findCropPreset(const QString &key) {
         norm = QStringLiteral("letter");
     else if (norm == QStringLiteral("us_legal") || norm == QStringLiteral("us-legal"))
         norm = QStringLiteral("legal");
+    else if (norm == QStringLiteral("env6x9") || norm == QStringLiteral("6x9"))
+        norm = QStringLiteral("env_6x9");
+    else if (norm == QStringLiteral("env9x12") || norm == QStringLiteral("9x12"))
+        norm = QStringLiteral("env_9x12");
+    else if (norm == QStringLiteral("monarch"))
+        norm = QStringLiteral("env_monarch");
+    else if (norm == QStringLiteral("chou3"))
+        norm = QStringLiteral("env_chou3");
+    else if (norm == QStringLiteral("c6_c5") || norm == QStringLiteral("c6-c5"))
+        norm = QStringLiteral("c65");
+    else if (norm == QStringLiteral("b6-env") || norm == QStringLiteral("env_b6"))
+        norm = QStringLiteral("b6_env");
 
     for (const CropSizePreset &p : standardCropPresets()) {
         if (p.key == norm)

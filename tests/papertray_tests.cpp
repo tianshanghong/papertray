@@ -323,6 +323,56 @@ private slots:
         QVERIFY(Scanner::geometryForPageSize("A5", opts, &w, &h));
         QCOMPARE(w, 148.0);
         QCOMPARE(h, 210.0);
+
+        QVERIFY(Scanner::geometryForPageSize("A6", opts, &w, &h));
+        QCOMPARE(w, 105.0);
+        QCOMPARE(h, 148.0);
+
+        QVERIFY(Scanner::geometryForPageSize("B5", opts, &w, &h));
+        QCOMPARE(w, 176.0);
+        QCOMPARE(h, 250.0);
+
+        // A3 clamps to Letter/A4 feeder bounds on standard scanners, and keeps full size on A3 scanners.
+        QVERIFY(Scanner::geometryForPageSize("A3", opts, &w, &h));
+        QCOMPARE(w, 215.9);
+        QCOMPARE(h, 296.926);
+
+        ScannerOptions a3Opts = opts;
+        a3Opts.maxWidthMm = 304.8;
+        a3Opts.maxHeightMm = 431.8;
+        QVERIFY(Scanner::geometryForPageSize("A3", a3Opts, &w, &h));
+        QCOMPARE(w, 297.0);
+        QCOMPARE(h, 420.0);
+
+        struct EnvCase {
+            const char *input;
+            double w;
+            double h;
+        };
+        static constexpr EnvCase kEnvCases[] = {
+            {"Env10", 104.8, 241.3},
+            {"#10", 104.8, 241.3},
+            {"Env9", 98.4, 225.4},
+            {"Env6_75", 92.1, 165.1},
+            {"Env6x9", 152.4, 228.6},
+            {"6x9", 152.4, 228.6},
+            {"DL", 110.0, 220.0},
+            {"env_dl", 110.0, 220.0},
+            {"C5", 162.0, 229.0},
+            {"C6", 114.0, 162.0},
+        };
+        for (const EnvCase &tc : kEnvCases) {
+            QVERIFY2(Scanner::geometryForPageSize(QString::fromUtf8(tc.input), opts, &w, &h), tc.input);
+            QCOMPARE(w, tc.w);
+            QCOMPARE(h, tc.h);
+        }
+
+        // Clamps safely to small beds too
+        ScannerOptions smallOpts = opts;
+        smallOpts.maxHeightMm = 200.0;
+        QVERIFY(Scanner::geometryForPageSize("Env10", smallOpts, &w, &h));
+        QCOMPARE(w, 104.8);
+        QCOMPARE(h, 200.0);
     }
 
     void manualDuplexReversedAndForward()
@@ -2157,13 +2207,17 @@ private slots:
     void standardSizePresetsAndHardwareDuplexParsing()
     {
         const QList<CropSizePreset> presets = PageEnhancer::standardCropPresets();
-        QVERIFY(presets.size() >= 20);
+        QCOMPARE(presets.size(), 41);
 
         const CropSizePreset id1 = PageEnhancer::findCropPreset(QStringLiteral("id1"));
         QCOMPARE(id1.category, QStringLiteral("cards"));
         QCOMPARE(id1.widthMm, 85.6);
         QCOMPARE(id1.heightMm, 54.0);
         QCOMPARE(id1.standard, QStringLiteral("ISO/IEC 7810 ID-1"));
+
+        const CropSizePreset bizIso = PageEnhancer::findCropPreset(QStringLiteral("biz_iso"));
+        QCOMPARE(bizIso.category, QStringLiteral("cards"));
+        QCOMPARE(bizIso.standard, QStringLiteral("EU 85×55 mm"));
 
         const CropSizePreset passport = PageEnhancer::findCropPreset(QStringLiteral("passport_page"));
         QCOMPARE(passport.category, QStringLiteral("passports"));
@@ -2173,6 +2227,28 @@ private slots:
         const CropSizePreset dl = PageEnhancer::findCropPreset(QStringLiteral("dl"));
         QCOMPARE(dl.widthMm, 220.0);
         QCOMPARE(dl.heightMm, 110.0);
+
+        int envelopeCount = 0;
+        for (const CropSizePreset &p : presets) {
+            if (p.category == QStringLiteral("envelopes"))
+                ++envelopeCount;
+        }
+        QCOMPARE(envelopeCount, 15);
+        QCOMPARE(PageEnhancer::findCropPreset(QStringLiteral("env9")).widthMm, 225.4);
+        QCOMPARE(PageEnhancer::findCropPreset(QStringLiteral("env6_75")).widthMm, 165.1);
+        QCOMPARE(PageEnhancer::findCropPreset(QStringLiteral("monarch")).key, QStringLiteral("env_monarch"));
+        QCOMPARE(PageEnhancer::findCropPreset(QStringLiteral("6x9")).key, QStringLiteral("env_6x9"));
+        QCOMPARE(PageEnhancer::findCropPreset(QStringLiteral("9x12")).key, QStringLiteral("env_9x12"));
+        QCOMPARE(PageEnhancer::findCropPreset(QStringLiteral("c4")).widthMm, 324.0);
+        QCOMPARE(PageEnhancer::findCropPreset(QStringLiteral("c6-c5")).key, QStringLiteral("c65"));
+        QCOMPARE(PageEnhancer::findCropPreset(QStringLiteral("b6_env")).key, QStringLiteral("b6_env"));
+        QCOMPARE(PageEnhancer::findCropPreset(QStringLiteral("env_b6")).key, QStringLiteral("b6_env"));
+        QCOMPARE(PageEnhancer::findCropPreset(QStringLiteral("chou3")).key, QStringLiteral("env_chou3"));
+
+        const CropSizePreset b6Env = PageEnhancer::findCropPreset(QStringLiteral("b6_env"));
+        QCOMPARE(b6Env.category, QStringLiteral("envelopes"));
+        QCOMPARE(b6Env.widthMm, 176.0);
+        QCOMPARE(b6Env.heightMm, 125.0);
 
         const CropSizePreset letter = PageEnhancer::findCropPreset(QStringLiteral("letter"));
         QCOMPARE(letter.category, QStringLiteral("paper"));
@@ -2184,6 +2260,21 @@ private slots:
         const CropSizePreset a4 = PageEnhancer::findCropPreset(QStringLiteral("a4"));
         QCOMPARE(a4.widthMm, 210.0);
         QCOMPARE(a4.heightMm, 297.0);
+
+        const CropSizePreset a3 = PageEnhancer::findCropPreset(QStringLiteral("a3"));
+        QCOMPARE(a3.category, QStringLiteral("paper"));
+        QCOMPARE(a3.widthMm, 297.0);
+        QCOMPARE(a3.heightMm, 420.0);
+
+        const CropSizePreset b4 = PageEnhancer::findCropPreset(QStringLiteral("b4"));
+        QCOMPARE(b4.category, QStringLiteral("paper"));
+        QCOMPARE(b4.widthMm, 250.0);
+        QCOMPARE(b4.heightMm, 353.0);
+
+        const CropSizePreset b6 = PageEnhancer::findCropPreset(QStringLiteral("b6"));
+        QCOMPARE(b6.category, QStringLiteral("paper"));
+        QCOMPARE(b6.widthMm, 125.0);
+        QCOMPARE(b6.heightMm, 176.0);
 
         const CropSizePreset legal = PageEnhancer::findCropPreset(QStringLiteral("legal"));
         QCOMPARE(legal.widthMm, 215.9);
